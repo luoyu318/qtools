@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Qtools · 交互设计原型</title>
+  <style>
+    :root{--bg:#eff1f5;--surface:#fff;--subtle:#f6f7f9;--hover:#f0f2f7;--text:#242938;--muted:#7d8597;--border:#e7eaf0;--accent:#6257d9;--accent-soft:#efedfc;--shadow:0 28px 90px #252f501a,0 3px 14px #252f5008;--danger:#bd4453}
+    *{box-sizing:border-box}body{margin:0;font-family:Inter,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--text);background:var(--bg);font-size:14px;min-height:100vh;transition:background .15s,color .15s}
+    body.dark{--bg:#171a22;--surface:#232733;--subtle:#292e3b;--hover:#303647;--text:#ecedf4;--muted:#9ca6bb;--border:#363d4e;--accent:#ada4ff;--accent-soft:#38334e;--shadow:0 28px 90px #0004}
+    button,input,textarea,select{font:inherit}button{cursor:pointer;color:inherit}button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}button{border:0;background:none}a{color:var(--accent)}[hidden]{display:none!important}
+    .topbar{height:86px;padding:0 42px;display:flex;align-items:center;justify-content:space-between;gap:18px}.brand{display:flex;align-items:center;gap:11px;font-size:19px;font-weight:700;letter-spacing:-.5px}.brand small{font-size:11px;color:var(--muted);font-weight:500;letter-spacing:.4px;border-left:1px solid var(--border);padding-left:12px;margin-left:4px}.logo{width:30px;height:30px;background:#6658df;color:white;border-radius:9px;display:inline-grid;place-items:center;font-size:19px;font-weight:700}.top-actions{display:flex;gap:10px;align-items:center}.quiet-button{padding:9px 12px;border-radius:8px;color:var(--muted)}.quiet-button:hover{background:var(--hover);color:var(--text)}.outline-button{padding:9px 13px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+    main{padding:8vh 24px 45px;max-width:1140px;margin:auto}.intro{text-align:center;margin-bottom:28px}.eyebrow{color:var(--accent);letter-spacing:2px;font-size:11px;font-weight:700;text-transform:uppercase}.intro h1{font-size:27px;font-weight:600;letter-spacing:-1px;margin:12px 0}.intro p{font-size:13px;color:var(--muted);line-height:1.8;margin:0}.launcher{width:min(660px,100%);margin:auto;border:1px solid var(--border);border-radius:16px;background:var(--surface);box-shadow:var(--shadow);overflow:hidden}.searchbar{height:77px;display:flex;align-items:center;padding:0 23px;gap:16px}.search-icon{width:21px;height:21px;color:var(--muted);flex-shrink:0}.searchbar input{min-width:0;flex:1;border:0;background:none;color:var(--text);font-size:22px;outline:none;padding:10px 0}.searchbar input::placeholder{color:var(--muted);opacity:.8}.searchbar input:focus-visible{outline:none}.key{font-size:10px;border:1px solid var(--border);border-radius:4px;min-width:21px;padding:2px 5px;text-align:center;color:var(--muted);background:var(--subtle);font-family:inherit;white-space:nowrap}.search-divider{height:1px;background:var(--border);margin:0 18px}.section-title{font-size:11px;letter-spacing:.6px;color:var(--muted);padding:17px 23px 10px;display:flex;justify-content:space-between}.app-icon{width:34px;height:34px;border-radius:10px;display:inline-grid;place-items:center;flex-shrink:0;font-size:17px;font-weight:650;line-height:1;letter-spacing:-1px}.green{background:#e2f4e9;color:#298858}.blue{background:#e3eeff;color:#397dce}.orange{background:#fff0dc;color:#bf8130}.purple{background:#eeebff;color:#7261c5}.slate{background:#e9edf5;color:#667994}.red{background:#ffe8e8;color:#c86666}.results{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;padding:0 16px 12px;margin:0;list-style:none;max-height:410px;overflow-y:auto}.result{position:relative;display:flex;aspect-ratio:1;min-width:0;border-radius:10px}.result:hover{background:var(--hover)}.result.selected{background:var(--accent-soft)}.result-action{width:100%;height:100%;padding:11px 4px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-width:0;text-align:center}.result .app-icon{width:38px;height:38px;border-radius:11px}.result-name{max-width:100%;font-size:11px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.footer{border-top:1px solid var(--border);height:39px;padding:0 18px;display:flex;align-items:center;justify-content:space-between;font-size:10px;color:var(--muted);gap:8px}.hints{display:flex;gap:12px;align-items:center}.hints span{display:inline-flex;align-items:center;gap:4px}.settings-trigger{display:flex;align-items:center;gap:6px;color:var(--muted);padding:6px;border-radius:5px}.settings-trigger:hover{color:var(--accent);background:var(--accent-soft)}.status-dot{width:5px;height:5px;border-radius:50%;background:#6bae8d;display:inline-block;margin-right:5px}.empty{padding:44px 20px;text-align:center;color:var(--muted);font-size:13px;line-height:1.9}.empty strong{display:block;color:var(--text);font-size:15px;margin-bottom:4px}.demo-note{text-align:center;max-width:650px;margin:23px auto 0;color:var(--muted);font-size:11px;line-height:1.9}.scenarios{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:13px}.chip{border:1px solid var(--border);border-radius:20px;padding:6px 12px;background:var(--surface);color:var(--muted);font-size:11px}.chip:hover{color:var(--accent);border-color:var(--accent)}.reopen{width:min(660px,100%);height:220px;margin:auto;border:1px dashed var(--border);border-radius:16px;display:grid;place-content:center;text-align:center;color:var(--muted);gap:14px}.primary-button{border-radius:7px;background:#6658df;color:#fff;padding:9px 15px}.secondary-button{padding:9px 14px;border:1px solid var(--border);background:var(--surface);border-radius:7px}.tool-header{height:64px;padding:0 20px;display:flex;align-items:center;gap:11px;border-bottom:1px solid var(--border)}.back{font-size:21px;padding:5px 9px;border-radius:6px;color:var(--muted)}.back:hover{background:var(--hover)}.tool-header strong{font-size:14px}.badge{font-size:10px;border-radius:4px;padding:4px 6px;background:var(--subtle);color:var(--muted)}.tool-body{padding:20px}.tool-label{display:block;color:var(--muted);font-size:12px;margin:0 0 9px}.tool-input{width:100%;border:1px solid var(--border);border-radius:8px;color:var(--text);background:var(--subtle);padding:12px;line-height:1.65;resize:vertical;font:12px/1.7 Consolas,monospace}.tool-actions{display:flex;gap:8px;margin-top:12px;align-items:center}.tool-status{font-size:11px;color:var(--muted);line-height:1.7;overflow-wrap:anywhere;margin:12px 0 0}.tool-status.error{color:var(--danger)}.time-output{display:grid;grid-template-columns:105px 1fr;gap:12px;margin:18px 0 0;padding:16px;background:var(--subtle);border-radius:8px;font-size:12px}.time-output dt{color:var(--muted)}.time-output dd{margin:0;overflow-wrap:anywhere;font-family:Consolas,monospace}.calc-answer{font-size:35px;font-weight:550;margin:20px 0;color:var(--accent);overflow-wrap:anywhere}.calc-examples{color:var(--muted);font-size:12px;line-height:1.9}.modal-backdrop{position:fixed;inset:0;background:#10182848;backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;z-index:10;padding:20px}.settings{width:850px;max-width:100%;height:570px;max-height:90vh;background:var(--surface);border:1px solid var(--border);border-radius:15px;box-shadow:var(--shadow);display:flex;overflow:hidden}.sidebar{width:185px;background:var(--subtle);border-right:1px solid var(--border);padding:24px 12px;flex-shrink:0}.sidebar .brand{font-size:16px;padding:0 10px 23px}.nav{display:flex;flex-direction:column;gap:5px}.nav button{padding:11px 14px;text-align:left;color:var(--muted);border-radius:7px;font-size:12px}.nav button.active{background:var(--accent-soft);color:var(--accent)}.settings-main{flex:1;padding:28px;overflow:auto;min-width:0}.settings-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:9px}.settings-title h2{font-size:20px;margin:0;font-weight:600}.settings-desc{color:var(--muted);font-size:12px;line-height:1.8;margin:0 0 22px}.setting-row{display:flex;align-items:center;justify-content:space-between;gap:15px;border-bottom:1px solid var(--border);padding:18px 0;font-size:12px}.setting-row small{display:block;color:var(--muted);font-size:11px;line-height:1.7;margin-top:5px}.setting-control{border:1px solid var(--border);background:var(--subtle);border-radius:6px;color:var(--text);padding:7px 9px;max-width:155px}.switch{width:31px;height:18px;border-radius:20px;background:#b8bfcc;padding:2px;display:flex;align-items:center;flex-shrink:0}.switch::before{content:"";width:14px;height:14px;background:white;border-radius:50%;transition:transform .15s}.switch[aria-checked=true]{background:#7568df}.switch[aria-checked=true]::before{transform:translateX(13px)}.info-box{padding:13px;background:var(--accent-soft);border-radius:8px;font-size:11px;line-height:1.8;color:var(--accent);margin:20px 0}.mini-entry{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 0;border-bottom:1px solid var(--border);font-size:12px}.mini-entry small{display:block;color:var(--muted);margin-top:5px}.toast{position:fixed;bottom:30px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--surface);padding:12px 20px;border-radius:9px;font-size:12px;z-index:30;box-shadow:var(--shadow);max-width:calc(100% - 30px);text-align:center}.page-footer{text-align:center;margin-top:35px;color:var(--muted);font-size:10px;letter-spacing:.7px}
+    @media(max-width:700px){.topbar{padding:0 18px;height:70px}.brand small{display:none}.top-actions{gap:1px}.quiet-button{padding:8px}.outline-button{padding:8px}main{padding:28px 12px}.intro h1{font-size:23px}.searchbar{padding:0 17px}.searchbar input{font-size:19px}.settings{height:85vh}.sidebar{width:115px;padding:20px 7px}.sidebar .brand{font-size:13px;padding:0 5px 20px;gap:6px}.sidebar .logo{width:23px;height:23px;font-size:15px}.nav button{padding:11px 9px}.settings-main{padding:20px 15px}.setting-row{align-items:flex-start}.hints{gap:7px}.hints span:last-child{display:none}.modal-backdrop{padding:10px}.tool-body{padding:16px}.setting-control{max-width:110px}.page-footer{margin-top:22px}}
+    .tool-window-actions{margin-left:auto;flex-shrink:0}.detach-button{display:flex;align-items:center;gap:6px;white-space:nowrap;font-size:12px;padding:8px 10px}.detach-button span{font-size:16px}.detached .topbar,.detached .intro,.detached .demo-note,.detached .scenarios,.detached .page-footer,.detached .footer,.detached #back-search{display:none}.detached main{padding:0;max-width:none}.detached .launcher{width:100%;min-height:100vh;border:0;border-radius:0;box-shadow:none}.detached .tool-body textarea{min-height:42vh}.detached .tool-header{padding:0 18px}.detached .tool-header .badge{white-space:nowrap}
+    @media(max-width:700px){.results{grid-template-columns:repeat(3,minmax(0,1fr))}.tool-header{gap:8px;padding:0 12px}.tool-header .badge{display:none}.detach-button{padding:8px}.tool-header strong{font-size:13px}}
+    @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo" aria-hidden="true">Q</span> Qtools <small>交互设计原型 · 0.1</small></div>
+    <div class="top-actions"><button class="quiet-button" id="theme-toggle" aria-label="切换深浅主题">◐ 主题</button><button class="outline-button" id="toggle-launcher">呼出 / 收起</button></div>
+  </header>
+  <main>
+    <div class="intro"><div class="eyebrow">Your everyday shortcut</div><h1>想到，即可到达。</h1><p>应用、快捷入口、随手可用的工具，汇聚在一个搜索框。</p></div>
+    <section class="launcher" id="launcher" aria-label="Qtools 搜索面板">
+      <div id="search-view">
+        <div class="searchbar">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.7" cy="10.7" r="6.7"/><path d="m16 16 4.5 4.5"/></svg>
+          <input id="query" type="text" placeholder="搜索应用、快捷入口和工具…" aria-label="搜索应用、快捷入口和工具" aria-controls="results" autocomplete="off" spellcheck="false">
+          <kbd class="key">Alt Space</kbd>
+        </div>
+        <div class="search-divider"></div>
+        <div class="section-title"><span id="result-label">历史记录</span><span id="result-count"></span></div>
+        <ul class="results" id="results" aria-label="搜索结果"></ul>
+        <div class="empty" id="empty" hidden><strong id="empty-title">还没有使用记录</strong><span id="empty-description">搜索并打开应用或工具后，会显示在这里。</span></div>
+      </div>
+      <div id="tool-view" hidden>
+        <div class="tool-header"><button class="back" id="back-search" aria-label="返回搜索">‹</button><span class="app-icon purple" id="tool-icon" aria-hidden="true">{ }</span><strong id="tool-title">JSON 格式化</strong><span class="badge" id="tool-mode">内置工具 · 原型</span><div class="tool-window-actions"><button class="secondary-button detach-button" id="detach-tool" title="将当前工具和内容移至独立窗口"><span aria-hidden="true">↗</span> 独立窗口</button></div></div>
+        <div class="tool-body" id="tool-body"></div>
+      </div>
+      <footer class="footer"><div class="hints"><span><kbd class="key" id="selection-keys">← ↑ ↓ →</kbd> 选择</span><span><kbd class="key">↵</kbd> 执行</span><span><kbd class="key">esc</kbd> 返回 / 收起</span></div><button class="settings-trigger" id="open-settings" aria-label="打开设置"><span class="status-dot"></span>演示数据 <span aria-hidden="true">⚙</span></button></footer>
+    </section>
+    <div id="reopen" class="reopen" hidden><span>搜索面板已收起，工具草稿将保留。</span><button class="primary-button" id="show-launcher">呼出 Qtools</button></div>
+    <div class="demo-note">这是浏览器交互原型，应用与索引均为示例，不会打开本机应用或修改系统设置。<br>进入内置工具后，点击右上角「独立窗口」可分离使用；浏览器可能需要允许弹出窗口。</div>
+    <div class="scenarios"><button class="chip" data-query="wx">wx → 微信</button><button class="chip" data-query="chrome">chrome → 浏览器</button><button class="chip" data-query="json">JSON 格式化</button><button class="chip" data-query="时间">时间戳转换</button><button class="chip" data-query="计算">计算器</button><button class="chip" data-query="没有这个应用">无结果状态</button></div>
+    <div class="page-footer">LOCAL FIRST · QUICK ACCESS · EXTENSIBLE TOOLS</div>
+  </main>
+  <div class="modal-backdrop" id="settings-modal" hidden>
+    <section class="settings" role="dialog" aria-modal="true" aria-labelledby="settings-heading">
+      <aside class="sidebar"><div class="brand"><span class="logo" aria-hidden="true">Q</span> Qtools</div><nav class="nav" aria-label="设置导航"><button class="active" data-page="general">通用</button><button data-page="search">搜索</button><button data-page="shortcuts">快捷入口</button><button data-page="tools">工具管理</button><button data-page="about">数据与关于</button></nav></aside>
+      <div class="settings-main"><div class="settings-title"><h2 id="settings-heading">通用</h2><button class="quiet-button" id="close-settings" aria-label="关闭设置">✕</button></div><div id="settings-content"></div></div>
+    </section>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <script>
+    'use strict';
+    const $ = id => document.getElementById(id);
+    const apps = [
+      {id:'wechat',name:'微信',subtitle:'与朋友和工作保持连接',kind:'应用',icon:'聊',color:'green',keys:['wx','weixin','微信']},
+      {id:'chrome',name:'Google Chrome',subtitle:'网页浏览器',kind:'应用',icon:'C',color:'orange',keys:['chrome','google','谷歌','浏览器']},
+      {id:'code',name:'Visual Studio Code',subtitle:'代码编辑器',kind:'应用',icon:'〈〉',color:'blue',keys:['code','vscode','编辑器']},
+      {id:'files',name:'文件资源管理器',subtitle:'浏览文件和文件夹',kind:'应用',icon:'▰',color:'orange',keys:['files','explorer','wenjian','wj','文件']},
+      {id:'json',name:'JSON 格式化',subtitle:'格式化、压缩和校验 JSON',kind:'工具',icon:'{ }',color:'purple',keys:['json','格式化','geshihua','gsh'],tool:true},
+      {id:'time',name:'时间戳转换',subtitle:'秒 / 毫秒与日期时间互转',kind:'工具',icon:'◷',color:'slate',keys:['time','timestamp','时间','时间戳','shijian','sjc'],tool:true},
+      {id:'calc',name:'计算器',subtitle:'即时计算常用算式',kind:'工具',icon:'±',color:'purple',keys:['计算器','计算','calc','jisuan','jsq'],tool:true},
+      {id:'project',name:'项目文件夹',subtitle:'自定义入口 · D:\\Workspace\\Tauri\\Qtools',kind:'文件夹',icon:'▰',color:'blue',keys:['项目','qtools','xiangmu','xm']},
+      {id:'site',name:'GitHub',subtitle:'自定义入口 · https://github.com',kind:'网址',icon:'G',color:'slate',keys:['github','代码托管']},
+      {id:'notepad',name:'记事本',subtitle:'轻量文本编辑',kind:'应用',icon:'▤',color:'blue',keys:['记事本','notepad','jishiben','jsb']}
+    ];
+    let recent = ['code','wechat','chrome','project','notepad'];
+    let filtered = [], selected = 0, tool = null, isComposing = false, compositionEndedAt = -Infinity, toastTimer, settingsPage = 'general';
+    const drafts = {json:'{\n  "name": "Qtools",\n  "message": "想到，即可到达。",\n  "features": ["应用启动", "快捷入口", "工具"]\n}',time:String(Math.floor(Date.now()/1000)),calc:'(128 + 36) * 2'};
+    const preferences = {startup:false,blur:true,pinyin:true,screen:'mouse'};
+    const windowParams = new URLSearchParams(window.location.hash.slice(1));
+    const detachedToolId = windowParams.get('tool');
+    const isDetached = apps.some(item=>item.id===detachedToolId&&item.tool);
+    const windowSession = windowParams.get('session');
+    const detachedWindows = new Map();
+    // 本地文件的消息 origin 为 null，即使 location.origin 显示为 file://。
+    // 本地预览通过消息来源窗口与随机会话标识校验消息。
+    const messageOrigin = window.location.protocol==='file:'||window.location.origin==='null'?'*':window.location.origin;
+    const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+    function icon(item){return `<span class="app-icon ${item.color}" aria-hidden="true">${escapeHtml(item.icon)}</span>`;}
+    function toast(text){clearTimeout(toastTimer);$('toast').textContent=text;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,3300);}
+    function matchScore(item,query){
+      const candidates=[item.name,...item.keys].map(value=>value.toLowerCase());
+      if(candidates.includes(query))return 0;
+      if(candidates.some(value=>value.startsWith(query)))return 1;
+      if(candidates.some(value=>value.includes(query)))return 2;
+      return 99;
+    }
+    function render(){
+      const query=$('query').value.trim().toLowerCase();
+      filtered=query ? apps.filter(item=>matchScore(item,query)<99).sort((a,b)=>matchScore(a,query)-matchScore(b,query)||a.id.localeCompare(b.id)) : [...new Set(recent)].map(id=>apps.find(item=>item.id===id)).filter(Boolean);
+      selected=Math.max(0,Math.min(selected,filtered.length-1));
+      $('result-label').textContent=query?'搜索结果':'历史记录';
+      $('result-count').textContent=`${filtered.length} 项`;
+      $('results').setAttribute('aria-label',query?'搜索结果':'历史记录');
+      $('results').innerHTML=filtered.map((item,index)=>`<li class="result ${index===selected?'selected':''}" data-index="${index}" aria-current="${index===selected}"><button class="result-action" data-open="${item.id}" title="${escapeHtml(item.name)} · ${item.kind}\n${escapeHtml(item.subtitle)}" aria-label="${escapeHtml(item.name)}，${item.kind}，${escapeHtml(item.subtitle)}">${icon(item)}<span class="result-name">${escapeHtml(item.name)}</span></button></li>`).join('');
+      $('results').hidden=filtered.length===0;
+      $('empty').hidden=filtered.length>0;
+      $('empty-title').textContent=query?'没有找到匹配项':'还没有使用记录';
+      $('empty-description').textContent=query?'试试应用名称、拼音或别名；也可以在设置中添加快捷入口。':'搜索并打开应用或工具后，会显示在这里。';
+    }
+    function showLauncher(){ $('launcher').hidden=false;$('reopen').hidden=true; if(tool){$('tool-input')?.focus();}else{$('query').focus();} }
+    function hideLauncher(){saveDraft();$('launcher').hidden=true;$('reopen').hidden=false;$('show-launcher').focus();}
+    function saveDraft(){
+      if(tool&&$('tool-input')){
+        drafts[tool]=$('tool-input').value;
+        if(isDetached)notifyOpener('tool-draft',{draft:drafts[tool]});
+      }
+    }
+    function activate(id){
+      const item=apps.find(entry=>entry.id===id);if(!item)return;
+      recent=[id,...recent.filter(previous=>previous!==id)].slice(0,5);
+      if(item.tool){openTool(id);}else{hideLauncher();render();toast(`演示：已选择「${item.name}」。真实桌面版将在此提交打开请求。`);}
+    }
+    function backToSearch(){saveDraft();tool=null;$('tool-view').hidden=true;$('search-view').hidden=false;render();$('query').focus();}
+    function setToolStatus(text,isError=false){$('tool-status').textContent=text;$('tool-status').classList.toggle('error',isError);}
+    function openTool(id){
+      if(!isDetached&&focusDetachedTool(id))return;
+      saveDraft();tool=id;const item=apps.find(entry=>entry.id===id);$('search-view').hidden=true;$('tool-view').hidden=false;$('tool-title').textContent=item.name;$('tool-icon').textContent=item.icon;$('tool-icon').className=`app-icon ${item.color}`;
+      if(!isDetached)resetDetachButton();
+      if(id==='json'){
+        $('tool-body').innerHTML='<label class="tool-label" for="tool-input">JSON 内容</label><textarea id="tool-input" class="tool-input" rows="11" spellcheck="false"></textarea><div class="tool-actions"><button class="primary-button" id="format-json">格式化</button><button class="secondary-button" id="compact-json">压缩</button><button class="secondary-button" id="copy-json">复制</button></div><p class="tool-status" id="tool-status" role="status">内容仅保留在原型本次会话内。</p>';
+        $('tool-input').value=drafts.json;
+        const transform=spacing=>{try{$('tool-input').value=JSON.stringify(JSON.parse($('tool-input').value),null,spacing);saveDraft();setToolStatus(spacing?'格式化完成':'压缩完成');}catch(error){setToolStatus(`JSON 无效：${error.message}`,true);}};
+        $('format-json').onclick=()=>transform(2);$('compact-json').onclick=()=>transform(0);
+        $('copy-json').onclick=async()=>{try{await navigator.clipboard.writeText($('tool-input').value);setToolStatus('已复制到剪贴板');}catch{setToolStatus('当前浏览器不允许复制，请选中文本后手动复制。',true);}};
+      }else if(id==='time'){
+        $('tool-body').innerHTML='<label class="tool-label" for="tool-input">输入 10 位秒 / 13 位毫秒时间戳，或含时区的 ISO 日期时间</label><input id="tool-input" class="tool-input" spellcheck="false"><div class="tool-actions"><button class="primary-button" id="convert-time">转换</button><button class="secondary-button" id="current-time">使用当前时间</button></div><dl class="time-output" id="time-output"></dl><p class="tool-status" id="tool-status" role="status">日期示例：2026-12-02T10:00:00+08:00。当地时区取决于浏览器。</p>';
+        $('tool-input').value=drafts.time;$('convert-time').onclick=convertTime;$('current-time').onclick=()=>{$('tool-input').value=String(Math.floor(Date.now()/1000));convertTime();};convertTime();
+      }else{
+        $('tool-body').innerHTML='<label class="tool-label" for="tool-input">算式</label><input id="tool-input" class="tool-input" spellcheck="false"><div class="calc-answer" id="calc-answer" aria-live="polite">—</div><div class="tool-actions"><button class="primary-button" id="calculate">计算</button></div><p class="tool-status" id="tool-status" role="status">支持 + − × ÷、小数和括号。</p><p class="calc-examples">示例：(128 + 36) * 2<br>此原型使用受限算式解析，不执行输入的脚本。</p>';
+        $('tool-input').value=drafts.calc;$('calculate').onclick=calculate;calculate();
+      }
+      $('tool-input').addEventListener('input',saveDraft);$('tool-input').focus();
+    }
+    function notifyOpener(type,payload={}){
+      if(window.opener&&!window.opener.closed)window.opener.postMessage({channel:'qtools-tool',type,toolId:detachedToolId,session:windowSession,...payload},messageOrigin);
+    }
+    function postToTool(entry,type,payload={}){
+      if(!entry.window.closed)entry.window.postMessage({channel:'qtools-tool',type,toolId:entry.toolId,session:entry.session,...payload},messageOrigin);
+    }
+    function resetDetachButton(){
+      $('detach-tool').disabled=false;
+      $('detach-tool').innerHTML='<span aria-hidden="true">↗</span> 独立窗口';
+    }
+    function focusDetachedTool(id){
+      const entry=detachedWindows.get(id);
+      if(!entry)return false;
+      if(entry.window.closed){clearTimeout(entry.timer);detachedWindows.delete(id);return false;}
+      entry.window.focus();
+      toast(`「${apps.find(item=>item.id===id).name}」已在独立窗口中打开。`);
+      return true;
+    }
+    function detachTool(){
+      if(!tool||isDetached)return;
+      if(focusDetachedTool(tool))return;
+      saveDraft();
+      const id=tool,session=window.crypto.randomUUID();
+      const target=new URL(window.location.href);
+      target.hash=new URLSearchParams({tool:id,session}).toString();
+      const popup=window.open(target.href,`qtools-${id}-${session}`,'popup,width=720,height=640,resizable=yes,scrollbars=yes');
+      if(!popup){toast('浏览器拦截了独立窗口，请允许此页面弹出窗口后重试。');return;}
+      $('detach-tool').disabled=true;$('detach-tool').textContent='正在分离…';
+      const entry={window:popup,toolId:id,session,ready:false,timer:null};
+      detachedWindows.set(id,entry);
+      entry.timer=setTimeout(()=>{
+        if(entry.ready)return;
+        detachedWindows.delete(id);popup.close();resetDetachButton();
+        toast('独立窗口未能就绪，当前工具与内容已保留，请重试。');
+      },8000);
+    }
+    function returnToMain(){
+      if(!window.opener||window.opener.closed){toast('主页面已关闭，当前工具仍可独立使用。');return;}
+      saveDraft();notifyOpener('tool-return',{draft:drafts[detachedToolId]});
+    }
+    window.addEventListener('message',event=>{
+      const data=event.data;
+      if(!data||data.channel!=='qtools-tool'||(messageOrigin!=='*'&&event.origin!==messageOrigin))return;
+      if(isDetached){
+        if(event.source!==window.opener||data.session!==windowSession||data.toolId!==detachedToolId)return;
+        if(data.type==='tool-init'&&typeof data.draft==='string'){
+          drafts[detachedToolId]=data.draft;setTheme(data.theme);openTool(detachedToolId);
+          notifyOpener('tool-opened');
+        }else if(data.type==='theme')setTheme(data.theme);
+        else if(data.type==='tool-returned')window.close();
+        return;
+      }
+      const entry=detachedWindows.get(data.toolId);
+      if(!entry||event.source!==entry.window||data.session!==entry.session)return;
+      if(data.type==='tool-ready'){
+        saveDraft();postToTool(entry,'tool-init',{draft:drafts[data.toolId],theme:document.body.classList.contains('dark')?'dark':'light'});
+      }else if(data.type==='tool-opened'){
+        entry.ready=true;clearTimeout(entry.timer);resetDetachButton();
+        if(tool===data.toolId)backToSearch();
+        toast('工具已移至独立窗口，主面板可以继续搜索。');
+      }else if(data.type==='tool-draft'&&typeof data.draft==='string')drafts[data.toolId]=data.draft;
+      else if(data.type==='tool-return'&&typeof data.draft==='string'){
+        drafts[data.toolId]=data.draft;clearTimeout(entry.timer);detachedWindows.delete(data.toolId);
+        if(!$('settings-modal').hidden)closeSettings();
+        showLauncher();openTool(data.toolId);window.focus();postToTool(entry,'tool-returned');
+      }else if(data.type==='tool-closed'){
+        if(typeof data.draft==='string')drafts[data.toolId]=data.draft;
+        clearTimeout(entry.timer);detachedWindows.delete(data.toolId);resetDetachButton();
+      }
+    });
+    window.addEventListener('pagehide',()=>{saveDraft();if(isDetached&&tool)notifyOpener('tool-closed',{draft:drafts[detachedToolId]});});
+    function convertTime(){
+      const input=$('tool-input').value.trim();let date;
+      if(/^\d{10}$/.test(input))date=new Date(Number(input)*1000);
+      else if(/^\d{13}$/.test(input))date=new Date(Number(input));
+      else if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(input))date=new Date(input);
+      if(!date||!Number.isFinite(date.getTime())){$('time-output').innerHTML='';setToolStatus('请输入 10 位秒、13 位毫秒时间戳，或含时区的 ISO 日期时间。',true);return;}
+      const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const fields=[['秒时间戳',Math.floor(date.getTime()/1000)],['毫秒时间戳',date.getTime()],['UTC',date.toISOString()],['当地时间',date.toLocaleString('zh-CN',{hour12:false})],['当地时区',zone]];
+      $('time-output').innerHTML=fields.map(([name,value])=>`<dt>${name}</dt><dd>${escapeHtml(value)}</dd>`).join('');saveDraft();setToolStatus('转换完成。时间戳表示同一个时刻，显示日期受时区影响。');
+    }
+    function evaluateExpression(source){
+      if(source.length>200)throw new Error('算式过长，请控制在 200 个字符以内');
+      const text=source.replace(/\s/g,'').replace(/×/g,'*').replace(/[÷]/g,'/').replace(/−/g,'-');let position=0;
+      function atom(){if(text[position]==='+'){position++;return atom();}if(text[position]==='-'){position++;return -atom();}if(text[position]==='('){position++;const value=sum();if(text[position++]!==')')throw new Error('括号不匹配');return value;}const match=text.slice(position).match(/^(?:\d+(?:\.\d*)?|\.\d+)/);if(!match)throw new Error('请检查数字和运算符');position+=match[0].length;return Number(match[0]);}
+      function product(){let value=atom();while(text[position]==='*'||text[position]==='/'){const op=text[position++],right=atom();if(op==='/'&&right===0)throw new Error('不能除以零');value=op==='*'?value*right:value/right;}return value;}
+      function sum(){let value=product();while(text[position]==='+'||text[position]==='-'){const op=text[position++],right=product();value=op==='+'?value+right:value-right;}return value;}
+      const value=sum();if(position!==text.length)throw new Error('存在不支持的字符');if(!Number.isFinite(value))throw new Error('结果超出范围');return Number(value.toPrecision(12));
+    }
+    function calculate(){try{const value=evaluateExpression($('tool-input').value);$('calc-answer').textContent=String(value);saveDraft();setToolStatus('计算完成；采用普通浮点数计算，不适用于精确财务计算。');}catch(error){$('calc-answer').textContent='—';setToolStatus(error.message,true);}}
+    const switchButton=(key,label)=>`<button class="switch" role="switch" aria-label="${label}" aria-checked="${preferences[key]}" data-pref="${key}"></button>`;
+    function renderSettings(page){
+      settingsPage=page;document.querySelectorAll('[data-page]').forEach(button=>button.classList.toggle('active',button.dataset.page===page));
+      const titles={general:'通用',search:'搜索',shortcuts:'快捷入口',tools:'工具管理',about:'数据与关于'};$('settings-heading').textContent=titles[page];
+      const notice='<div class="info-box">原型设置仅影响本次演示，不会注册快捷键、扫描应用或更改系统配置。</div>';
+      if(page==='general')$('settings-content').innerHTML='<p class="settings-desc">让 Qtools 适应你的使用习惯。</p><div class="setting-row"><div>呼出快捷键<small>桌面版支持修改与冲突检测</small></div><button class="setting-control" id="hotkey-demo">Alt + Space</button></div><div class="setting-row"><div>开机启动<small>登录后在后台准备就绪</small></div>'+switchButton('startup','开机启动')+'</div><div class="setting-row"><div>搜索面板失焦隐藏<small>编辑工具默认保留草稿</small></div>'+switchButton('blur','搜索面板失焦隐藏')+'</div><div class="setting-row"><div>外观</div><select class="setting-control" id="theme-select" aria-label="外观主题"><option value="light">浅色</option><option value="dark">深色</option></select></div><div class="setting-row"><div>显示位置</div><select class="setting-control" id="screen-select" aria-label="显示位置"><option value="mouse">鼠标所在屏幕</option><option value="last">上次使用屏幕</option></select></div>'+notice;
+      if(page==='search')$('settings-content').innerHTML='<p class="settings-desc">统一管理应用索引与匹配方式。</p><div class="setting-row"><div>应用索引<small>'+apps.filter(item=>item.kind==='应用').length+' 个演示应用 · 不代表本机应用</small></div><button class="secondary-button" id="refresh-demo">刷新索引</button></div><div class="setting-row"><div>拼音与首字母<small>示例支持 wx、jsq、sjc 等关键词</small></div>'+switchButton('pinyin','拼音与首字母')+'</div><div class="setting-row"><div>排序规则<small>匹配等级 → 精确度 → 使用习惯</small></div><span class="badge">方案预览</span></div><div class="setting-row"><div>隐藏应用与别名<small>将在实际搜索管理中提供编辑入口</small></div><span class="badge">V0.1</span></div>'+notice;
+      if(page==='shortcuts')$('settings-content').innerHTML='<p class="settings-desc">把常用目录、文件和网址变成可搜索入口。</p><div class="mini-entry"><div>项目文件夹<small>D:\\Workspace\\Tauri\\Qtools</small></div><span class="badge">文件夹</span></div><div class="mini-entry"><div>GitHub<small>https://github.com</small></div><span class="badge">网址</span></div><div class="tool-actions"><button class="primary-button" id="add-shortcut-demo">＋ 添加快捷入口</button></div>'+notice;
+      if(page==='tools')$('settings-content').innerHTML='<p class="settings-desc">内置工具支持分离窗口，可与主搜索面板同时使用。</p>'+apps.filter(item=>item.tool).map(item=>`<div class="mini-entry"><div style="display:flex;align-items:center;gap:12px">${icon(item)}<div>${escapeHtml(item.name)}<small>支持独立窗口 · 桌面版计划 V0.2</small></div></div><button class="secondary-button" data-try-tool="${item.id}">试用</button></div>`).join('')+'<div class="info-box">进入工具后，点击右上角「独立窗口」；分离时保留内容，可随时返回主窗口。原版 uTools 插件兼容需另行验证。</div>';
+      if(page==='about')$('settings-content').innerHTML='<p class="settings-desc">Qtools · 产品设计原型 0.1</p><div class="setting-row"><div>本地优先<small>此页面不发送网络请求，输入保留在当前页面会话</small></div><span class="badge">设计原则</span></div><div class="setting-row"><div>使用记录<small>清空本次原型的最近使用</small></div><button class="secondary-button" id="clear-recent">清空记录</button></div><div class="setting-row"><div>设计方案<small>完整范围、架构、接口与验收标准</small></div><a href="../product-design.md" target="_blank" rel="noopener">打开文档 ↗</a></div>'+notice;
+      if($('theme-select')){$('theme-select').value=document.body.classList.contains('dark')?'dark':'light';$('theme-select').onchange=event=>setTheme(event.target.value);}
+      if($('screen-select')){$('screen-select').value=preferences.screen;$('screen-select').onchange=event=>{preferences.screen=event.target.value;toast('仅保存原型选项；显示器定位由桌面版实现。');};}
+      if($('hotkey-demo'))$('hotkey-demo').onclick=()=>toast('快捷键录制与系统冲突检查将在桌面版实现。');
+      if($('refresh-demo'))$('refresh-demo').onclick=()=>toast('原型使用固定示例数据；真实索引由桌面版后台刷新。');
+      if($('add-shortcut-demo'))$('add-shortcut-demo').onclick=()=>toast('入口编辑流程已纳入 V0.1；当前仅展示示例入口。');
+      if($('clear-recent'))$('clear-recent').onclick=()=>{recent=[];render();toast('已清空本次原型的最近使用。');};
+    }
+    function setTheme(theme){document.body.classList.toggle('dark',theme==='dark');if(!isDetached)detachedWindows.forEach(entry=>postToTool(entry,'theme',{theme}));}
+    function openSettings(){$('settings-modal').hidden=false;renderSettings(settingsPage);$('close-settings').focus();}
+    function closeSettings(){$('settings-modal').hidden=true;if(!$('launcher').hidden)$('open-settings').focus();else $('show-launcher').focus();}
+    $('query').addEventListener('input',()=>{selected=0;render();});
+    document.addEventListener('compositionstart',()=>isComposing=true);
+    document.addEventListener('compositionend',()=>{isComposing=false;compositionEndedAt=performance.now();});
+    document.addEventListener('keydown',event=>{
+      if(isComposing||event.isComposing||event.keyCode===229)return;
+      if(event.key==='Enter'&&performance.now()-compositionEndedAt<80)return;
+      if(!$('settings-modal').hidden){
+        if(event.key==='Escape'){event.preventDefault();closeSettings();}
+        if(event.key==='Tab'){const focusable=Array.from($('settings-modal').querySelectorAll('button:not(:disabled),select,input,a[href]')).filter(element=>!element.hidden);const first=focusable[0],last=focusable[focusable.length-1];if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}}
+        return;
+      }
+      if(isDetached){
+        if(event.key==='Enter'&&document.activeElement===$('tool-input')&&tool!=='json'){event.preventDefault();tool==='calc'?calculate():convertTime();}
+        return;
+      }
+      if(event.altKey&&event.code==='Space'){event.preventDefault();if(!event.repeat)($('launcher').hidden?showLauncher:hideLauncher)();return;}
+      if($('launcher').hidden)return;
+      if(event.key==='Escape'){event.preventDefault();if(tool)backToSearch();else if($('query').value){$('query').value='';selected=0;render();$('query').focus();}else hideLauncher();return;}
+      if(tool){if(event.key==='Enter'&&document.activeElement===$('tool-input')&&tool!=='json'){event.preventDefault();tool==='calc'?calculate():convertTime();}return;}
+      if(document.activeElement!==$('query'))return;
+      if(['ArrowDown','ArrowUp','ArrowLeft','ArrowRight'].includes(event.key)){
+        event.preventDefault();if(!filtered.length)return;
+        const columns=getComputedStyle($('results')).gridTemplateColumns.split(/\s+/).length;
+        const delta={ArrowDown:columns,ArrowUp:-columns,ArrowRight:1,ArrowLeft:-1}[event.key];
+        selected=Math.max(0,Math.min(filtered.length-1,selected+delta));render();document.querySelector(`[data-index="${selected}"]`)?.scrollIntoView({block:'nearest'});
+      }
+      if(event.key==='Enter'&&filtered[selected]){event.preventDefault();activate(filtered[selected].id);}
+    });
+    document.addEventListener('click',event=>{
+      const open=event.target.closest('[data-open]');if(open){activate(open.dataset.open);return;}
+      const chip=event.target.closest('[data-query]');if(chip){if(tool)backToSearch();showLauncher();$('query').value=chip.dataset.query;selected=0;render();return;}
+      const nav=event.target.closest('[data-page]');if(nav){renderSettings(nav.dataset.page);return;}
+      const pref=event.target.closest('[data-pref]');if(pref){const key=pref.dataset.pref;preferences[key]=!preferences[key];pref.setAttribute('aria-checked',String(preferences[key]));toast('仅更新原型控件，系统能力与搜索配置将在桌面版生效。');return;}
+      const tryTool=event.target.closest('[data-try-tool]');if(tryTool){closeSettings();showLauncher();activate(tryTool.dataset.tryTool);}
+    });
+    $('results').addEventListener('pointermove',event=>{if(event.pointerType==='touch')return;const row=event.target.closest('[data-index]');if(!row)return;const next=Number(row.dataset.index);if(next===selected)return;selected=next;document.querySelectorAll('[data-index]').forEach(element=>{const active=Number(element.dataset.index)===selected;element.classList.toggle('selected',active);element.setAttribute('aria-current',String(active));});});
+    $('toggle-launcher').onclick=()=>$('launcher').hidden?showLauncher():hideLauncher();$('show-launcher').onclick=showLauncher;$('back-search').onclick=backToSearch;$('open-settings').onclick=openSettings;$('close-settings').onclick=closeSettings;
+    $('settings-modal').addEventListener('click',event=>{if(event.target===$('settings-modal'))closeSettings();});
+    $('theme-toggle').onclick=()=>{setTheme(document.body.classList.contains('dark')?'light':'dark');if(!$('settings-modal').hidden&&settingsPage==='general')renderSettings('general');};
+    $('detach-tool').onclick=()=>isDetached?returnToMain():detachTool();
+    if(isDetached){
+      const item=apps.find(entry=>entry.id===detachedToolId);
+      document.body.classList.add('detached');document.title=`${item.name} · Qtools`;
+      $('search-view').hidden=true;$('tool-view').hidden=false;
+      $('tool-title').textContent=item.name;$('tool-icon').textContent=item.icon;$('tool-icon').className=`app-icon ${item.color}`;
+      $('tool-mode').textContent='独立窗口';
+      $('detach-tool').innerHTML='<span aria-hidden="true">↙</span> 返回主窗口';
+      $('detach-tool').title='保留当前内容并移回主搜索窗口';
+      $('tool-body').innerHTML='<div class="empty">正在恢复工具内容…</div>';
+      if(window.opener&&!window.opener.closed)notifyOpener('tool-ready');
+      else{openTool(detachedToolId);toast('主页面不可用，已打开独立工具。');}
+    }else{render();$('query').focus();}
+  </script>
+</body>
+</html>

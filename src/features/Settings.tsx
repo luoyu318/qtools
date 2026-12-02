@@ -1,0 +1,153 @@
+import { useEffect, useState } from 'react';
+import { ArrowLeft, Braces, Check, ChevronRight, Clock3, Command, Database, ExternalLink, Folder, Keyboard, LoaderCircle, Plus, RefreshCw, Search, Settings2, Trash2, Wrench, X } from 'lucide-react';
+import { AppIcon } from '../components/AppIcon';
+import { desktop, errorText, request } from '../services/api';
+import { useEvent } from '../hooks';
+import { toolInfo, type Bootstrap, type Entry, type Preferences, type ShortcutInput, type ToolId } from '../types';
+
+type Page = 'general' | 'search' | 'shortcuts' | 'tools' | 'about';
+const pages = [
+  { id: 'general', title: '通用', icon: Settings2, description: '让 Qtools 适应你的使用习惯。' },
+  { id: 'search', title: '搜索', icon: Search, description: '管理应用、搜索别名和可见性。' },
+  { id: 'shortcuts', title: '快捷入口', icon: Folder, description: '把常用文件、目录和网址变成可搜索入口。' },
+  { id: 'tools', title: '工具管理', icon: Wrench, description: '随手可用的工具，支持分离为独立窗口。' },
+  { id: 'about', title: '数据与关于', icon: Database, description: '你的设置、历史和草稿保存在本机。' },
+] as const;
+
+function Toggle({ checked, onChange, label, disabled }: { checked: boolean; onChange: () => void; label: string; disabled?: boolean }) {
+  return <button className="toggle" role="switch" aria-checked={checked} aria-label={label} onClick={onChange} disabled={disabled}><span /></button>;
+}
+function Row({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
+  return <div className="setting-row"><div><div className="setting-name">{title}</div>{description && <div className="setting-description">{description}</div>}</div><div className="setting-control">{children}</div></div>;
+}
+
+export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
+  bootstrap: Bootstrap; notify: (message: string) => void; onBack?: () => void; onTryTool?: (id: ToolId) => void;
+}) {
+  const [page, setPage] = useState<Page>('general');
+  const [preferences, setPreferences] = useState(bootstrap.preferences);
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [status, setStatus] = useState(bootstrap.status);
+  const [filter, setFilter] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [hotkey, setHotkey] = useState(bootstrap.preferences.hotkey);
+  const [recording, setRecording] = useState(false);
+  const [editing, setEditing] = useState<Entry | null>(null);
+  const [aliasText, setAliasText] = useState('');
+  const [shortcut, setShortcut] = useState<ShortcutInput | null>(null);
+  const [shortcutAliases, setShortcutAliases] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const loadEntries = () => request<Entry[]>('list_entries').then(setEntries).catch(error => notify(errorText(error)));
+  useEffect(() => { void loadEntries(); }, []);
+  useEvent('entries-changed', () => { void loadEntries(); });
+  useEvent<Bootstrap['status']>('index-state', setStatus);
+  useEvent<Preferences>('preferences-changed', prefs => { setPreferences(prefs); setHotkey(prefs.hotkey); });
+  const save = async (changes: Partial<Preferences>) => {
+    setBusy(true);
+    try {
+      const updated = await request<Preferences>('save_preferences', { preferences: { ...preferences, ...changes } });
+      setPreferences(updated); setHotkey(updated.hotkey); setStatus(current => ({ ...current, shortcutError: null }));
+      notify('设置已保存');
+    } catch (error) { setHotkey(preferences.hotkey); notify(errorText(error)); }
+    finally { setBusy(false); }
+  };
+  const changeVisibility = async (entry: Entry) => {
+    try { await request('set_entry_state', { id: entry.id, hidden: !entry.hidden, aliases: entry.aliases }); await loadEntries(); }
+    catch (error) { notify(errorText(error)); }
+  };
+  const saveAliases = async () => {
+    if (!editing) return;
+    try {
+      await request('set_entry_state', { id: editing.id, hidden: editing.hidden, aliases: aliasText.split(/[,，\n]/).map(value => value.trim()).filter(Boolean) });
+      setEditing(null); await loadEntries(); notify('别名已保存');
+    } catch (error) { notify(errorText(error)); }
+  };
+  const saveShortcut = async () => {
+    if (!shortcut) return;
+    setBusy(true);
+    try {
+      await request('save_shortcut', { input: { ...shortcut, aliases: shortcutAliases.split(/[,，\n]/).map(value => value.trim()).filter(Boolean) } });
+      setShortcut(null); await loadEntries(); notify('快捷入口已保存，现在可以搜索打开');
+    } catch (error) { notify(errorText(error)); }
+    finally { setBusy(false); }
+  };
+  const tryTool = async (id: ToolId) => {
+    if (!desktop) { onTryTool?.(id); return; }
+    try {
+      await request('open_tool_from_settings', { id });
+    } catch (error) { notify(errorText(error)); }
+  };
+  const current = pages.find(item => item.id === page)!;
+  const filtered = entries.filter(entry => entry.kind !== 'tool' && [entry.title, ...entry.aliases].some(text => text.toLowerCase().includes(filter.toLowerCase())));
+  return <div className="settings-shell">
+    <aside className="settings-sidebar">
+      <div className="settings-brand"><span className="brand-icon">Q</span><strong>Qtools</strong><span className="badge">设置</span></div>
+      <nav aria-label="设置导航">{pages.map(item => <button key={item.id} className={page === item.id ? 'active' : ''} onClick={() => setPage(item.id)}><item.icon size={16} />{item.title}</button>)}</nav>
+      <div className="sidebar-bottom"><Keyboard size={14} />{preferences.hotkey.replaceAll('+', ' + ')}</div>
+    </aside>
+    <main className="settings-main">
+      <header className="settings-heading"><div><h1>{current.title}</h1><p>{current.description}</p></div>{onBack && <button className="button small" onClick={onBack}><ArrowLeft size={14} />返回搜索</button>}</header>
+      {!desktop && <div className="notice">浏览器预览使用示例应用。系统快捷键、索引和独立窗口请在桌面版体验。</div>}
+      {page === 'general' && <>
+        {status.shortcutError && <div className="notice error">{status.shortcutError}</div>}
+        <div className="settings-group">
+          <Row title="呼出快捷键" description="点击录制，再按下新的组合键；发生冲突时保留旧组合。">
+            <button className={`hotkey-recorder ${recording ? 'recording' : ''}`} onClick={() => setRecording(true)} onBlur={() => setRecording(false)} disabled={busy}
+              onKeyDown={event => {
+                if (!recording) return;
+                event.preventDefault(); event.stopPropagation();
+                if (event.key === 'Escape') { setRecording(false); return; }
+                if (['Alt', 'Control', 'Shift', 'Meta'].includes(event.key)) return;
+                const parts = [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Super'].filter(Boolean);
+                if (!parts.length) { notify('请至少使用 Ctrl、Alt、Shift 或 Win 中的一个修饰键'); return; }
+                const key = event.code === 'Space' ? 'Space' : event.code.startsWith('Key') ? event.code.slice(3) : event.code.startsWith('Digit') ? event.code.slice(5) : event.code;
+                const next = [...parts, key].join('+'); setHotkey(next); setRecording(false); void save({ hotkey: next });
+              }}><Command size={14} />{recording ? '请按下组合键…' : hotkey.replaceAll('+', ' + ')}</button>
+          </Row>
+          <Row title="开机启动" description="登录 Windows 后在后台运行，不打断当前工作。"><Toggle checked={preferences.autostart} onChange={() => void save({ autostart: !preferences.autostart })} label="开机启动" disabled={busy} /></Row>
+          <Row title="失去焦点后隐藏" description="仅作用于搜索面板，编辑中的工具和独立窗口会保留。"><Toggle checked={preferences.hideOnBlur} onChange={() => void save({ hideOnBlur: !preferences.hideOnBlur })} label="失去焦点后隐藏" disabled={busy} /></Row>
+          <Row title="外观"><select value={preferences.theme} onChange={event => void save({ theme: event.target.value as Preferences['theme'] })} disabled={busy} aria-label="外观"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></Row>
+          <Row title="显示位置"><select value={preferences.screen} onChange={event => void save({ screen: event.target.value as Preferences['screen'] })} disabled={busy} aria-label="显示位置"><option value="mouse">鼠标所在屏幕</option><option value="last">上次使用屏幕</option></select></Row>
+        </div>
+      </>}
+      {page === 'search' && <>
+        <div className="index-summary"><div className="summary-icon"><Search size={21} /></div><div><strong>{status.scanning ? '正在更新应用列表' : `已收录 ${status.count} 个应用`}</strong><p>{status.updatedAt ? `最近更新 ${new Date(status.updatedAt).toLocaleTimeString('zh-CN')}` : '从开始菜单和 Windows 应用列表发现应用'}</p></div><button className="button small" disabled={status.scanning} onClick={() => void request('refresh_index').catch(error => notify(errorText(error)))}>{status.scanning ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}刷新</button></div>
+        {status.error && <div className="notice error">{status.error}</div>}
+        <Row title="拼音与首字母匹配" description="例如输入 wx 搜索微信，jsq 搜索计算器。"><Toggle label="拼音与首字母匹配" checked={preferences.pinyin} onChange={() => void save({ pinyin: !preferences.pinyin })} disabled={busy} /></Row>
+        <label className="filter-input"><Search size={15} /><input placeholder="筛选应用或别名…" value={filter} onChange={event => setFilter(event.target.value)} aria-label="筛选应用或别名" /></label>
+        <div className="entry-list">{filtered.slice(0, 150).map(entry => <div className="entry-row" key={entry.id}><AppIcon entry={entry} /><div className="entry-copy"><strong>{entry.title}</strong><span title={entry.subtitle}>{entry.aliases.length ? entry.aliases.join('、') : entry.subtitle}</span></div><button className="text-button" onClick={() => { setEditing(entry); setAliasText(entry.aliases.join(', ')); }}>别名</button><Toggle label={`显示${entry.title}`} checked={!entry.hidden} onChange={() => void changeVisibility(entry)} /></div>)}</div>
+        {filtered.length > 150 && <p className="helper">仅展示前 150 项，请输入名称缩小范围。</p>}
+      </>}
+      {page === 'shortcuts' && <>
+        <div className="section-actions"><span>{entries.filter(entry => entry.source === 'custom').length} 个自定义入口</span><button className="button primary" onClick={() => { setShortcut({ title: '', kind: 'directory', target: '', aliases: [] }); setShortcutAliases(''); }}><Plus size={15} />添加入口</button></div>
+        <div className="entry-list">{entries.filter(entry => entry.source === 'custom').map(entry => <div className="entry-row" key={entry.id}><AppIcon entry={entry} /><div className="entry-copy"><strong>{entry.title}</strong><span title={entry.subtitle}>{entry.subtitle}</span></div><button className="text-button" onClick={() => { setShortcut({ id: entry.id, title: entry.title, kind: entry.kind as ShortcutInput['kind'], target: entry.target.type === 'url' ? entry.target.url : entry.target.type === 'shell' ? entry.target.path : '', aliases: entry.aliases }); setShortcutAliases(entry.aliases.join(', ')); }}>编辑</button><button className="icon-button" aria-label={`删除${entry.title}`} onClick={() => void request('delete_shortcut', { id: entry.id }).then(loadEntries).catch(error => notify(errorText(error)))}><Trash2 size={15} /></button></div>)}</div>
+        {!entries.some(entry => entry.source === 'custom') && <div className="empty-state settings-empty"><Folder size={30} /><strong>把常用入口放进搜索框</strong><span>添加文件夹、便携程序、文件或网址。</span></div>}
+      </>}
+      {page === 'tools' && <div className="tool-catalog">{(Object.keys(toolInfo) as ToolId[]).map(id => {
+        const entry = entries.find(item => item.id === `tool:${id}`);
+        const Glyph = id === 'json' ? Braces : id === 'time' ? Clock3 : Command;
+        return <article className="catalog-card" key={id}><div className="catalog-icon"><Glyph size={24} /></div><div><h2>{toolInfo[id].title}</h2><p>{toolInfo[id].description}</p><span className="badge">支持独立窗口</span></div><button className="button small" onClick={() => void tryTool(id)}>打开<ExternalLink size={13} /></button>{entry && <Toggle checked={!entry.hidden} onChange={() => void changeVisibility(entry)} label={`启用${entry.title}`} />}</article>;
+      })}</div>}
+      {page === 'about' && <>
+        <div className="about-brand"><span className="brand-icon large">Q</span><h2>Qtools</h2><span>版本 {bootstrap.version}</span><p>想到，即可到达。</p></div>
+        <Row title="历史记录" description="只保存已执行入口的使用次数与时间，不保存原始搜索词。"><button className="button small" onClick={() => setConfirmClear(true)}><Trash2 size={14} />清空记录</button></Row>
+        <Row title="本地数据" description="设置、快捷入口、使用记录和工具草稿保存在本机 SQLite 数据库。"><span className="badge"><Check size={12} />本地优先</span></Row>
+        <Row title="退出 Qtools" description="退出后全局快捷键和托盘入口将停止工作。"><button className="button small" onClick={() => void request('quit').catch(error => notify(errorText(error)))}>退出<ChevronRight size={14} /></button></Row>
+      </>}
+    </main>
+    {(editing || shortcut || confirmClear) && <div className="dialog-backdrop" onKeyDown={event => { if (event.key === 'Escape') { setEditing(null); setShortcut(null); setConfirmClear(false); } }}>
+      <section className="edit-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+        <header><h2 id="dialog-title">{editing ? `编辑别名 · ${editing.title}` : shortcut ? shortcut.id ? '编辑快捷入口' : '添加快捷入口' : '清空历史记录'}</h2><button className="icon-button" aria-label="关闭" onClick={() => { setEditing(null); setShortcut(null); setConfirmClear(false); }}><X size={17} /></button></header>
+        {editing && <><label className="field-label" htmlFor="aliases">使用逗号分隔多个别名</label><input id="aliases" autoFocus className="text-input" value={aliasText} onChange={event => setAliasText(event.target.value)} /><div className="dialog-actions"><button className="button primary" onClick={() => void saveAliases()}>保存别名</button></div></>}
+        {shortcut && <form onSubmit={event => { event.preventDefault(); void saveShortcut(); }}>
+          <label className="field-label" htmlFor="shortcut-title">名称</label><input id="shortcut-title" className="text-input" autoFocus required maxLength={80} value={shortcut.title} onChange={event => setShortcut({ ...shortcut, title: event.target.value })} />
+          <label className="field-label" htmlFor="shortcut-kind">类型</label><select id="shortcut-kind" value={shortcut.kind} onChange={event => setShortcut({ ...shortcut, kind: event.target.value as ShortcutInput['kind'] })}><option value="directory">文件夹</option><option value="file">文件 / 应用</option><option value="url">网址</option></select>
+          <label className="field-label" htmlFor="shortcut-target">{shortcut.kind === 'url' ? '完整网址（http / https）' : '完整路径'}</label><input id="shortcut-target" className="text-input" required value={shortcut.target} placeholder={shortcut.kind === 'url' ? 'https://example.com' : 'D:\\Workspace'} onChange={event => setShortcut({ ...shortcut, target: event.target.value })} />
+          <label className="field-label" htmlFor="shortcut-aliases">别名（可选，逗号分隔）</label><input id="shortcut-aliases" className="text-input" value={shortcutAliases} onChange={event => setShortcutAliases(event.target.value)} />
+          <div className="dialog-actions"><button className="button primary" disabled={busy}>{busy ? '保存中…' : '保存入口'}</button></div>
+        </form>}
+        {confirmClear && <><p className="helper">这会清空使用记录，快捷入口、设置和工具草稿会保留。</p><div className="dialog-actions"><button className="button" onClick={() => setConfirmClear(false)}>取消</button><button className="button primary" onClick={() => void request('clear_history').then(() => { setConfirmClear(false); notify('历史记录已清空'); }).catch(error => notify(errorText(error)))}>确认清空</button></div></>}
+      </section>
+    </div>}
+  </div>;
+}
