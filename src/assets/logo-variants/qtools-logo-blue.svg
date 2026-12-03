@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Qtools</title>
+  <!-- 圆角方形底板 -->
+  <rect width="1024" height="1024" rx="228" fill="#1D1D1F"/>
+  <!-- Q 圆环：右下角沿 45° 方向切开，两侧切口边与彩色胶囊平行 -->
+  <path fill="#F5F5F5" d="M 782.63 675.15 A 316.0 316.0 0 1 0 675.15 782.63 L 588.31 695.79 A 199.0 199.0 0 1 1 695.79 588.31 Z"/>
+  <!-- Q 尾巴：彩色圆角胶囊 -->
+  <rect x="0" y="0" width="290.0" height="82.0" rx="41.0" fill="#5D9DFF" transform="translate(605.34 547.36) rotate(45)"/>
+</svg>

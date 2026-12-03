@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
+import { BrandLogo } from './components/BrandLogo';
 import { Launcher } from './features/Launcher';
 import { SettingsView } from './features/Settings';
 import { ToolView } from './features/Tools';
@@ -36,7 +37,7 @@ export function App() {
   if (fatal) return <main className="fatal-error"><AlertCircle /><h1>Qtools 未能加载</h1><p>{fatal}</p><button className="button primary" onClick={() => location.reload()}>重新加载</button></main>;
   if (!bootstrap) return <div className="startup-state">正在准备 Qtools…</div>;
   return <>
-    {!desktop && !isSettings && !tool && <header className="preview-heading"><span className="brand-icon">Q</span><strong>Qtools</strong><span>浏览器预览 · 桌面功能请运行桌面版</span></header>}
+    {!desktop && !isSettings && !tool && <header className="preview-heading"><BrandLogo /><strong>Qtools</strong><span>浏览器预览 · 桌面功能请运行桌面版</span></header>}
     {isSettings ? <SettingsView bootstrap={bootstrap} notify={notify} onBack={!desktop ? () => setPreviewPage('launcher') : undefined} onTryTool={id => setPreviewPage(id)} />
       : tool ? <ToolView key={tool} id={tool} detached={desktop && isToolId(detachedId)} onBack={() => setPreviewPage('launcher')} onError={notify} />
       : <Launcher bootstrap={bootstrap} notify={notify} onPreviewSettings={() => setPreviewPage('settings')} />}

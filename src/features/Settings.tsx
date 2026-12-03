@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ArrowLeft, Braces, Check, ChevronRight, Clock3, Command, Database, ExternalLink, Folder, Keyboard, LoaderCircle, Palette, Plus, RefreshCw, Search, Settings2, Trash2, Wrench, X } from 'lucide-react';
 import { AppIcon } from '../components/AppIcon';
+import { BrandLogo } from '../components/BrandLogo';
 import { WindowControls } from '../components/WindowControls';
 import { desktop, errorText, request } from '../services/api';
 import { useEvent } from '../hooks';
@@ -106,7 +107,7 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
     }}><span className="settings-window-title">Qtools 设置</span><WindowControls /></header>
     <div className="settings-layout">
     <aside className="settings-sidebar">
-      <div className="settings-brand"><span className="brand-icon">Q</span><strong>Qtools</strong><span className="badge">设置</span></div>
+      <div className="settings-brand"><BrandLogo /><strong>Qtools</strong><span className="badge">设置</span></div>
       <nav aria-label="设置导航">{pages.map(item => <button key={item.id} className={page === item.id ? 'active' : ''} onClick={() => setPage(item.id)}><item.icon size={16} />{item.title}</button>)}</nav>
       <div className="sidebar-bottom"><Keyboard size={14} />{preferences.hotkey.replaceAll('+', ' + ')}</div>
     </aside>
@@ -185,7 +186,7 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
         return <article className="catalog-card" key={id}><div className="catalog-icon"><Glyph size={24} /></div><div><h2>{toolInfo[id].title}</h2><p>{toolInfo[id].description}</p><span className="badge">支持独立窗口</span></div><button className="button small" onClick={() => void tryTool(id)}>打开<ExternalLink size={13} /></button>{entry && <Toggle checked={!entry.hidden} onChange={() => void changeVisibility(entry)} label={`启用${entry.title}`} />}</article>;
       })}</div>}
       {page === 'about' && <>
-        <div className="about-brand"><span className="brand-icon large">Q</span><h2>Qtools</h2><span>版本 {bootstrap.version}</span><p>想到，即可到达。</p></div>
+        <div className="about-brand"><BrandLogo large /><h2>Qtools</h2><span>版本 {bootstrap.version}</span><p>想到，即可到达。</p></div>
         <Row title="历史记录" description="只保存已执行入口的使用次数与时间，不保存原始搜索词。"><button className="button small" onClick={() => setConfirmClear(true)}><Trash2 size={14} />清空记录</button></Row>
         <Row title="本地数据" description="设置、快捷入口、使用记录和工具草稿保存在本机 SQLite 数据库。"><span className="badge"><Check size={12} />本地优先</span></Row>
         <Row title="退出 Qtools" description="退出后全局快捷键和托盘入口将停止工作。"><button className="button small" onClick={() => void request('quit').catch(error => notify(errorText(error)))}>退出<ChevronRight size={14} /></button></Row>

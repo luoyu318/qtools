@@ -34,7 +34,9 @@
 :root[data-theme=dark]{--accent:var(--qtools-accent,#b1a7ff)}
 .button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-contrast,#fff)}
 .button.primary:hover{background:color-mix(in srgb,var(--accent) 88%,var(--text));border-color:color-mix(in srgb,var(--accent) 88%,var(--text))}
-.brand-icon{background:var(--accent)}
+.brand-icon{display:block;object-fit:contain;background:transparent;border-radius:0}
+.brand-icon.large{border-radius:0}
+.about-brand .brand-icon{margin-inline:auto}
 .toggle[aria-checked=true]{background:var(--accent)}
 :root[data-skin=ocean]{--bg:#f8fbff;--page:#eff5fb;--subtle:#f2f7fc;--hover:#e7f0fa;--border:#dce7f2}
 :root[data-skin=forest]{--bg:#f8fcf8;--page:#f0f6f0;--subtle:#f3f8f3;--hover:#e8f1e8;--border:#dce8dc}
