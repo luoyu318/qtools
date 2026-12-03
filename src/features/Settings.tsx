@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Braces, Check, ChevronRight, Clock3, Command, Database, ExternalLink, Folder, Keyboard, LoaderCircle, Plus, RefreshCw, Search, Settings2, Trash2, Wrench, X } from 'lucide-react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { ArrowLeft, Braces, Check, ChevronRight, Clock3, Command, Database, ExternalLink, Folder, Keyboard, LoaderCircle, Palette, Plus, RefreshCw, Search, Settings2, Trash2, Wrench, X } from 'lucide-react';
 import { AppIcon } from '../components/AppIcon';
+import { WindowControls } from '../components/WindowControls';
 import { desktop, errorText, request } from '../services/api';
 import { useEvent } from '../hooks';
-import { toolInfo, type Bootstrap, type Entry, type Preferences, type ShortcutInput, type ToolId } from '../types';
+import { accentColors, themeSkins, toolInfo, type Bootstrap, type Entry, type Preferences, type ShortcutInput, type ToolId } from '../types';
 
-type Page = 'general' | 'search' | 'shortcuts' | 'tools' | 'about';
+type Page = 'general' | 'appearance' | 'search' | 'shortcuts' | 'tools' | 'about';
 const pages = [
   { id: 'general', title: '通用', icon: Settings2, description: '让 Qtools 适应你的使用习惯。' },
+  { id: 'appearance', title: '主题与外观', icon: Palette, description: '更换界面风格与主题颜色。' },
   { id: 'search', title: '搜索', icon: Search, description: '管理应用、搜索别名和可见性。' },
   { id: 'shortcuts', title: '快捷入口', icon: Folder, description: '把常用文件、目录和网址变成可搜索入口。' },
   { id: 'tools', title: '工具管理', icon: Wrench, description: '随手可用的工具，支持分离为独立窗口。' },
@@ -26,6 +29,7 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
 }) {
   const [page, setPage] = useState<Page>('general');
   const [preferences, setPreferences] = useState(bootstrap.preferences);
+  const [accentDraft, setAccentDraft] = useState(bootstrap.preferences.accentColor);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [status, setStatus] = useState(bootstrap.status);
   const [filter, setFilter] = useState('');
@@ -41,12 +45,12 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
   useEffect(() => { void loadEntries(); }, []);
   useEvent('entries-changed', () => { void loadEntries(); });
   useEvent<Bootstrap['status']>('index-state', setStatus);
-  useEvent<Preferences>('preferences-changed', prefs => { setPreferences(prefs); setHotkey(prefs.hotkey); });
+  useEvent<Preferences>('preferences-changed', prefs => { setPreferences(prefs); setAccentDraft(prefs.accentColor); setHotkey(prefs.hotkey); });
   const save = async (changes: Partial<Preferences>) => {
     setBusy(true);
     try {
       const updated = await request<Preferences>('save_preferences', { preferences: { ...preferences, ...changes } });
-      setPreferences(updated); setHotkey(updated.hotkey); setStatus(current => ({ ...current, shortcutError: null }));
+      setPreferences(updated); setAccentDraft(updated.accentColor); setHotkey(updated.hotkey); setStatus(current => ({ ...current, shortcutError: null }));
       notify('设置已保存');
     } catch (error) { setHotkey(preferences.hotkey); notify(errorText(error)); }
     finally { setBusy(false); }
@@ -79,14 +83,40 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
   };
   const current = pages.find(item => item.id === page)!;
   const filtered = entries.filter(entry => entry.kind !== 'tool' && [entry.title, ...entry.aliases].some(text => text.toLowerCase().includes(filter.toLowerCase())));
+  const hasModal = Boolean(editing || shortcut || confirmClear);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (hasModal) { setEditing(null); setShortcut(null); setConfirmClear(false); return; }
+      if (recording) { setRecording(false); return; }
+      if (desktop) void getCurrentWindow().close().catch(error => notify(errorText(error)));
+      else onBack?.();
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [hasModal, recording, onBack, notify]);
   return <div className="settings-shell">
+    <header className="settings-windowbar" onMouseDown={event => {
+      if (!desktop || event.button !== 0) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+      void getCurrentWindow().startDragging().catch(error => notify(errorText(error)));
+    }}><span className="settings-window-title">Qtools 设置</span><WindowControls /></header>
+    <div className="settings-layout">
     <aside className="settings-sidebar">
       <div className="settings-brand"><span className="brand-icon">Q</span><strong>Qtools</strong><span className="badge">设置</span></div>
       <nav aria-label="设置导航">{pages.map(item => <button key={item.id} className={page === item.id ? 'active' : ''} onClick={() => setPage(item.id)}><item.icon size={16} />{item.title}</button>)}</nav>
       <div className="sidebar-bottom"><Keyboard size={14} />{preferences.hotkey.replaceAll('+', ' + ')}</div>
     </aside>
     <main className="settings-main">
-      <header className="settings-heading"><div><h1>{current.title}</h1><p>{current.description}</p></div>{onBack && <button className="button small" onClick={onBack}><ArrowLeft size={14} />返回搜索</button>}</header>
+      <header className="settings-heading" onMouseDown={event => {
+        if (!desktop || event.button !== 0) return;
+        const target = event.target;
+        if (target instanceof Element && target.closest('button, a, input, select, textarea, [role="button"]')) return;
+        void getCurrentWindow().startDragging().catch(error => notify(errorText(error)));
+      }}><div><h1>{current.title}</h1><p>{current.description}</p></div>{onBack && <button className="button small" onClick={onBack}><ArrowLeft size={14} />返回搜索</button>}</header>
       {!desktop && <div className="notice">浏览器预览使用示例应用。系统快捷键、索引和独立窗口请在桌面版体验。</div>}
       {page === 'general' && <>
         {status.shortcutError && <div className="notice error">{status.shortcutError}</div>}
@@ -106,9 +136,35 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
           </Row>
           <Row title="开机启动" description="登录 Windows 后在后台运行，不打断当前工作。"><Toggle checked={preferences.autostart} onChange={() => void save({ autostart: !preferences.autostart })} label="开机启动" disabled={busy} /></Row>
           <Row title="失去焦点后隐藏" description="仅作用于搜索面板，编辑中的工具和独立窗口会保留。"><Toggle checked={preferences.hideOnBlur} onChange={() => void save({ hideOnBlur: !preferences.hideOnBlur })} label="失去焦点后隐藏" disabled={busy} /></Row>
-          <Row title="外观"><select value={preferences.theme} onChange={event => void save({ theme: event.target.value as Preferences['theme'] })} disabled={busy} aria-label="外观"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></Row>
           <Row title="显示位置"><select value={preferences.screen} onChange={event => void save({ screen: event.target.value as Preferences['screen'] })} disabled={busy} aria-label="显示位置"><option value="mouse">鼠标所在屏幕</option><option value="last">上次使用屏幕</option></select></Row>
         </div>
+      </>}
+      {page === 'appearance' && <>
+        <Row title="界面模式" description="跟随 Windows 深浅色设置，或固定使用浅色、深色界面。">
+          <select value={preferences.theme} onChange={event => void save({ theme: event.target.value as Preferences['theme'] })} disabled={busy} aria-label="界面模式"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select>
+        </Row>
+        <section className="appearance-section" aria-labelledby="skin-heading">
+          <div className="appearance-section-heading"><div><h2 id="skin-heading">主题皮肤</h2><p>选择一款预设界面风格，后续会增加自定义皮肤。</p></div></div>
+          <div className="theme-skin-grid">
+            {themeSkins.map(skin => <button key={skin.id} type="button" className={`theme-skin-card${preferences.skin === skin.id ? ' selected' : ''}`} aria-pressed={preferences.skin === skin.id} onClick={() => void save({ skin: skin.id })} disabled={busy}>
+              <span className="theme-skin-preview" aria-hidden="true" style={{ background: skin.colors[0] }}><span style={{ background: skin.colors[1] }} /><i style={{ background: skin.colors[2] }} /><i style={{ background: skin.colors[1] }} /></span>
+              <span className="theme-skin-copy"><strong>{skin.name}</strong><span>{skin.description}</span></span>
+              {preferences.skin === skin.id && <Check className="theme-skin-check" size={15} />}
+            </button>)}
+          </div>
+        </section>
+        <section className="appearance-section accent-section" aria-labelledby="accent-heading">
+          <div className="appearance-section-heading"><div><h2 id="accent-heading">主题颜色</h2><p>选择一款预设颜色，或选取自定义颜色后应用。</p></div><div className="accent-actions"><code className="accent-value">{accentDraft.toUpperCase()}</code><button type="button" className="button primary small" disabled={busy || accentDraft.toLowerCase() === preferences.accentColor.toLowerCase()} onClick={() => void save({ accentColor: accentDraft })}>应用颜色</button></div></div>
+          <div className="accent-options" role="group" aria-label="预设主题颜色">
+            {accentColors.map(color => <button type="button" key={color.value} className={`accent-swatch${accentDraft.toLowerCase() === color.value.toLowerCase() ? ' selected' : ''}`} aria-label={`主题颜色：${color.name}`} aria-pressed={accentDraft.toLowerCase() === color.value.toLowerCase()} title={color.name} onClick={() => { setAccentDraft(color.value); void save({ accentColor: color.value }); }} disabled={busy}>
+              <span style={{ background: color.value }} />{color.name}
+            </button>)}
+            <label className={`accent-custom${!accentColors.some(color => color.value.toLowerCase() === accentDraft.toLowerCase()) ? ' selected' : ''}`} title="自定义主题颜色">
+              <input type="color" value={accentDraft} onChange={event => setAccentDraft(event.target.value.toUpperCase())} disabled={busy} aria-label="自定义主题颜色" />
+              <span className="accent-custom-chip"><Palette size={15} /></span><span>自定义</span>
+            </label>
+          </div>
+        </section>
       </>}
       {page === 'search' && <>
         <div className="index-summary"><div className="summary-icon"><Search size={21} /></div><div><strong>{status.scanning ? '正在更新应用列表' : `已收录 ${status.count} 个应用`}</strong><p>{status.updatedAt ? `最近更新 ${new Date(status.updatedAt).toLocaleTimeString('zh-CN')}` : '从开始菜单和 Windows 应用列表发现应用'}</p></div><button className="button small" disabled={status.scanning} onClick={() => void request('refresh_index').catch(error => notify(errorText(error)))}>{status.scanning ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}刷新</button></div>
@@ -135,7 +191,8 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
         <Row title="退出 Qtools" description="退出后全局快捷键和托盘入口将停止工作。"><button className="button small" onClick={() => void request('quit').catch(error => notify(errorText(error)))}>退出<ChevronRight size={14} /></button></Row>
       </>}
     </main>
-    {(editing || shortcut || confirmClear) && <div className="dialog-backdrop" onKeyDown={event => { if (event.key === 'Escape') { setEditing(null); setShortcut(null); setConfirmClear(false); } }}>
+    </div>
+    {(editing || shortcut || confirmClear) && <div className="dialog-backdrop">
       <section className="edit-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
         <header><h2 id="dialog-title">{editing ? `编辑别名 · ${editing.title}` : shortcut ? shortcut.id ? '编辑快捷入口' : '添加快捷入口' : '清空历史记录'}</h2><button className="icon-button" aria-label="关闭" onClick={() => { setEditing(null); setShortcut(null); setConfirmClear(false); }}><X size={17} /></button></header>
         {editing && <><label className="field-label" htmlFor="aliases">使用逗号分隔多个别名</label><input id="aliases" autoFocus className="text-input" value={aliasText} onChange={event => setAliasText(event.target.value)} /><div className="dialog-actions"><button className="button primary" onClick={() => void saveAliases()}>保存别名</button></div></>}

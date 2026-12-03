@@ -1,5 +1,20 @@
 export type ToolId = 'json' | 'time' | 'calc';
 export type Theme = 'light' | 'dark' | 'system';
+export const themeSkins = [
+  { id: 'classic', name: '经典', description: '清爽中性色', colors: ['#ffffff', '#f3f4f8', '#695cdb'] },
+  { id: 'ocean', name: '海盐蓝', description: '清凉蓝灰', colors: ['#ffffff', '#edf4fb', '#3478c8'] },
+  { id: 'forest', name: '森野绿', description: '柔和自然', colors: ['#ffffff', '#eef5ef', '#38845c'] },
+  { id: 'sunset', name: '暖霞', description: '温暖柔和', colors: ['#ffffff', '#fbf1ed', '#c85d4a'] },
+] as const;
+export type ThemeSkin = (typeof themeSkins)[number]['id'];
+export const accentColors = [
+  { name: '紫罗兰', value: '#695CDB' },
+  { name: '海盐蓝', value: '#3478C8' },
+  { name: '青绿', value: '#16866F' },
+  { name: '暖橙', value: '#D97732' },
+  { name: '玫瑰', value: '#D34F72' },
+  { name: '石墨', value: '#596579' },
+] as const;
 export interface Entry {
   id: string;
   title: string;
@@ -14,6 +29,8 @@ export interface Entry {
 export interface Preferences {
   hotkey: string;
   theme: Theme;
+  skin: ThemeSkin;
+  accentColor: string;
   hideOnBlur: boolean;
   autostart: boolean;
   pinyin: boolean;

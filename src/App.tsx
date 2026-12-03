@@ -17,9 +17,10 @@ export function App() {
   const [previewPage, setPreviewPage] = useState<'launcher' | 'settings' | ToolId>('launcher');
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const notify = useCallback((message: string) => { clearTimeout(toastTimer.current); setToast(message); toastTimer.current = setTimeout(() => setToast(''), 5000); }, []);
-  useTheme(bootstrap?.preferences.theme ?? 'system');
+  useTheme(bootstrap?.preferences.theme ?? 'system', bootstrap?.preferences.skin ?? 'classic', bootstrap?.preferences.accentColor ?? '#695CDB');
   useEvent<Preferences>('preferences-changed', preferences => setBootstrap(current => current ? { ...current, preferences } : current));
   useEvent<string>('quit-cancelled', notify);
+  useEvent<string>('launch-error', notify);
   useEffect(() => {
     document.body.classList.toggle('browser-preview', !desktop);
     request<Bootstrap>('bootstrap').then(setBootstrap).catch(error => setFatal(errorText(error)));

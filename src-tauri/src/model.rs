@@ -30,6 +30,8 @@ pub struct Entry {
 pub struct Preferences {
     pub hotkey: String,
     pub theme: String,
+    pub skin: String,
+    pub accent_color: String,
     pub hide_on_blur: bool,
     pub autostart: bool,
     pub pinyin: bool,
@@ -41,11 +43,27 @@ impl Default for Preferences {
         Self {
             hotkey: "Alt+Space".into(),
             theme: "system".into(),
+            skin: "classic".into(),
+            accent_color: "#695CDB".into(),
             hide_on_blur: true,
             autostart: false,
             pinyin: true,
             screen: "mouse".into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Preferences;
+
+    #[test]
+    fn preferences_saved_before_appearance_options_get_new_defaults() {
+        let previous = r#"{"hotkey":"Alt+Space","theme":"dark","hideOnBlur":true,"autostart":false,"pinyin":true,"screen":"mouse"}"#;
+        let preferences: Preferences = serde_json::from_str(previous).unwrap();
+        assert_eq!(preferences.theme, "dark");
+        assert_eq!(preferences.skin, "classic");
+        assert_eq!(preferences.accent_color, "#695CDB");
     }
 }
 

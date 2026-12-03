@@ -85,8 +85,8 @@ fn start_index(app: tauri::AppHandle) {
     }
     std::thread::spawn(move || {
         let outcome = (|| -> Result<(), String> {
-            let mut entries = platform::scan()?;
             let state = app.state::<AppState>();
+            let mut entries = platform::scan(&state.icon_directory)?;
             // Publish names before extracting icons so queries remain usable during indexing.
             for entry in &mut entries {
                 let icon = state
@@ -146,7 +146,7 @@ fn show_launcher(app: &tauri::AppHandle) -> Result<(), String> {
     if let Some(monitor) = monitor {
         let area = monitor.work_area();
         let scale = monitor.scale_factor();
-        let width = (660.0_f64.min(area.size.width as f64 / scale - 24.0)).max(300.0);
+        let width = (800.0_f64.min(area.size.width as f64 / scale - 24.0)).max(300.0);
         let current = window.inner_size().map_err(error)?;
         let height = (current.height as f64 / scale)
             .min(area.size.height as f64 / scale - 24.0)
@@ -189,6 +189,11 @@ fn bootstrap(state: State<AppState>) -> Result<Bootstrap, String> {
     })
 }
 #[tauri::command]
+fn read_clipboard(window: WebviewWindow) -> Result<Option<String>, String> {
+    host(&window)?;
+    platform::clipboard_text()
+}
+#[tauri::command]
 fn search(
     window: WebviewWindow,
     state: State<AppState>,
@@ -215,11 +220,7 @@ fn search(
     })
 }
 #[tauri::command]
-async fn execute_entry(
-    app: tauri::AppHandle,
-    window: WebviewWindow,
-    id: String,
-) -> Result<(), String> {
+fn execute_entry(app: tauri::AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
     host(&window)?;
     let entry = app
         .state::<AppState>()
@@ -237,33 +238,48 @@ async fn execute_entry(
     {
         return Err("正在打开，请稍候".into());
     }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.hide();
+    }
     let handle = app.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    std::thread::spawn(move || {
         let target = match entry.target {
             LaunchTarget::Shell { path } => path,
             LaunchTarget::Url { url } => url,
-            LaunchTarget::Tool { .. } => return Err("请通过工具入口打开".into()),
+            LaunchTarget::Tool { .. } => {
+                let _ = handle.emit("launch-error", "请通过工具入口打开");
+                handle
+                    .state::<AppState>()
+                    .executing
+                    .store(false, Ordering::SeqCst);
+                return;
+            }
         };
-        platform::launch(&target)?;
+        let result = platform::launch(&target).and_then(|()| {
+            handle
+                .state::<AppState>()
+                .database
+                .lock()
+                .map_err(error)?
+                .record_use(&id)
+        });
+        match result {
+            Ok(()) => {
+                let _ = handle.emit("entries-changed", ());
+            }
+            Err(message) => {
+                let _ = handle.emit("launch-error", message);
+                if handle.get_webview_window("main").is_some() {
+                    let _ = show_launcher(&handle);
+                }
+            }
+        }
         handle
             .state::<AppState>()
-            .database
-            .lock()
-            .map_err(error)?
-            .record_use(&id)?;
-        if let Some(main) = handle.get_webview_window("main") {
-            let _ = main.hide();
-        }
-        let _ = handle.emit("entries-changed", ());
-        Ok(())
-    })
-    .await
-    .map_err(error)
-    .and_then(|result| result);
-    app.state::<AppState>()
-        .executing
-        .store(false, Ordering::SeqCst);
-    result
+            .executing
+            .store(false, Ordering::SeqCst);
+    });
+    Ok(())
 }
 #[tauri::command]
 fn record_tool_use(
@@ -313,6 +329,15 @@ fn save_preferences(
 ) -> Result<Preferences, String> {
     host(&window)?;
     if !matches!(preferences.theme.as_str(), "system" | "light" | "dark")
+        || !matches!(
+            preferences.skin.as_str(),
+            "classic" | "ocean" | "forest" | "sunset"
+        )
+        || preferences.accent_color.len() != 7
+        || !preferences.accent_color.starts_with('#')
+        || !preferences.accent_color[1..]
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
         || !matches!(preferences.screen.as_str(), "mouse" | "last")
     {
         return Err("设置选项无效".into());
@@ -539,6 +564,7 @@ async fn detach_tool(
     .title(format!("{title} · Qtools"))
     .inner_size(720.0, 640.0)
     .min_inner_size(380.0, 380.0)
+    .decorations(false)
     .visible(false)
     .center()
     .build()
@@ -554,6 +580,9 @@ fn tool_ready(app: tauri::AppHandle, window: WebviewWindow, id: String) -> Resul
     window.show().map_err(error)?;
     window.set_focus().map_err(error)?;
     let _ = app.emit_to("main", "tool-detached", &id);
+    if let Some(main) = app.get_webview_window("main") {
+        main.hide().map_err(error)?;
+    }
     Ok(())
 }
 #[derive(Clone, serde::Serialize)]
@@ -667,6 +696,7 @@ async fn open_tool_from_settings(
     .title(format!("{title} · Qtools"))
     .inner_size(720.0, 640.0)
     .min_inner_size(380.0, 380.0)
+    .decorations(false)
     .visible(false)
     .center()
     .build()
@@ -677,6 +707,9 @@ async fn open_tool_from_settings(
 fn resize_main(app: tauri::AppHandle, window: WebviewWindow, height: f64) -> Result<(), String> {
     if window.label() != "main" || !height.is_finite() {
         return Err("窗口参数无效".into());
+    }
+    if window.is_maximized().map_err(error)? {
+        return Ok(());
     }
     let monitor = window
         .current_monitor()
@@ -710,6 +743,7 @@ async fn open_settings(app: tauri::AppHandle, window: WebviewWindow) -> Result<(
         .title("Qtools 设置")
         .inner_size(940.0, 680.0)
         .min_inner_size(680.0, 500.0)
+        .decorations(false)
         .center()
         .build()
         .map_err(error)?;
@@ -941,6 +975,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            read_clipboard,
             search,
             execute_entry,
             record_tool_use,

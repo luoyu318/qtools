@@ -17,7 +17,7 @@ const previewEntries: Entry[] = [
     kind: 'app', source: 'preview', target: { type: 'shell', path: '' }, aliases: aliases as string[], hidden: false, icon: null,
   })),
 ];
-const defaultPrefs: Preferences = { hotkey: 'Alt+Space', theme: 'system', hideOnBlur: true, autostart: false, pinyin: true, screen: 'mouse' };
+const defaultPrefs: Preferences = { hotkey: 'Alt+Space', theme: 'system', skin: 'classic', accentColor: '#695CDB', hideOnBlur: true, autostart: false, pinyin: true, screen: 'mouse' };
 let previewPrefs = defaultPrefs;
 let previewRecent: string[] = [];
 try {
@@ -35,6 +35,7 @@ export async function request<T>(command: string, args: Record<string, unknown> 
   let result: unknown;
   switch (command) {
     case 'bootstrap': result = { preferences: previewPrefs, status: previewStatus, version: '0.1.0-preview' } satisfies Bootstrap; break;
+    case 'read_clipboard': result = null; break;
     case 'search': {
       const query = String(args.query || '').trim().toLowerCase();
       const items = query ? previewEntries.filter(entry => !entry.hidden && [entry.title, ...entry.aliases].some(name => name.toLowerCase().includes(query)))

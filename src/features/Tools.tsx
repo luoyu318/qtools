@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, ArrowDownLeft, Check, Copy, Minimize2, RotateCcw } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { WindowControls } from '../components/WindowControls';
 import { desktop, errorText, request } from '../services/api';
 import { evaluateExpression } from '../services/calculator';
 import { useEvent } from '../hooks';
@@ -29,7 +30,7 @@ export function ToolView({ id, detached = false, initialDraft, onBack, onError, 
   const input = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const readyCallback = useRef(onReady);
   readyCallback.current = onReady;
-  latest.current = value;
+  const updateDraft = useCallback((draft: string) => { latest.current = draft; setValue(draft); }, []);
   const save = useCallback((draft: string) => {
     const operation = saveQueue.current.catch(() => {}).then(() => request<void>('save_draft', { id, draft }));
     saveQueue.current = operation;
@@ -47,12 +48,12 @@ export function ToolView({ id, detached = false, initialDraft, onBack, onError, 
       try {
         const draft = initialDraft ?? await request<string | null>('get_draft', { id }) ?? defaults[id]();
         if (cancelled) return;
-        latest.current = draft; setValue(draft); loadedRef.current = true; setLoaded(true);
+        updateDraft(draft); loadedRef.current = true; setLoaded(true);
       } catch (error) { if (!cancelled) onError(errorText(error)); }
     };
     void prepare();
     return () => { cancelled = true; if (loadedRef.current) void save(latest.current).catch(error => onError(errorText(error))); };
-  }, [id, detached, initialDraft, onError, save]);
+  }, [id, detached, initialDraft, onError, save, updateDraft]);
 
   useEffect(() => {
     if (!loaded) return;
@@ -80,12 +81,12 @@ export function ToolView({ id, detached = false, initialDraft, onBack, onError, 
   }, [detached, id, onError, save]);
 
   const report = (text: string, isError = false) => { setMessage(text); setProblem(isError); };
-  const format = (spacing: number) => {
-    try { setValue(JSON.stringify(JSON.parse(value), null, spacing)); report(spacing ? '格式化完成' : '压缩完成'); }
+  const format = (spacing: number, source = value) => {
+    try { updateDraft(JSON.stringify(JSON.parse(source), null, spacing)); report(spacing ? '格式化完成' : '压缩完成'); }
     catch (error) { report(`JSON 无效：${errorText(error)}`, true); }
   };
-  const calculate = () => {
-    try { setAnswer(String(evaluateExpression(value))); report('普通浮点计算，结果保留至多 12 位有效数字。'); }
+  const calculate = (source = value) => {
+    try { setAnswer(String(evaluateExpression(source))); report('普通浮点计算，结果保留至多 12 位有效数字。'); }
     catch (error) { setAnswer(''); report(errorText(error), true); }
   };
   const convertTime = (source = value) => {
@@ -101,6 +102,12 @@ export function ToolView({ id, detached = false, initialDraft, onBack, onError, 
     ]);
     report('转换完成。日期显示已明确区分 UTC 和当地时区。');
   };
+  useEffect(() => {
+    if (!loaded || initialDraft === undefined) return;
+    if (id === 'json') format(2, initialDraft);
+    else if (id === 'calc') calculate(initialDraft);
+    else convertTime(initialDraft);
+  }, [loaded, initialDraft, id]);
   const copy = async () => {
     try { await navigator.clipboard.writeText(id === 'calc' ? answer : value); setCopied(true); setTimeout(() => setCopied(false), 1600); }
     catch (error) { report(`复制失败：${errorText(error)}`, true); }
@@ -124,24 +131,28 @@ export function ToolView({ id, detached = false, initialDraft, onBack, onError, 
     } catch (error) { onError(errorText(error)); setBusy(false); }
   };
   return <section className={`tool-view ${detached ? 'is-detached' : ''}`} aria-label={toolInfo[id].title}>
-    <header className="tool-header">
+    <header className="tool-header" onMouseDown={event => {
+      const target = event.target;
+      if (desktop && (target === event.currentTarget || target instanceof HTMLElement && target.closest('.tool-title, .tool-header .badge'))) void getCurrentWindow().startDragging();
+    }}>
       {!detached && <button className="icon-button" aria-label="返回搜索" onClick={() => void leave()} disabled={busy}><ArrowLeft size={18} /></button>}
       <span className="tool-title">{toolInfo[id].title}</span><span className="badge">{detached ? '独立窗口' : '内置工具'}</span>
       <button className="button small detach-button" onClick={() => void move()} disabled={busy || !loaded}>
         {detached ? <ArrowDownLeft size={15} /> : <ArrowUpRight size={15} />}{busy ? '正在迁移…' : detached ? '返回主窗口' : '独立窗口'}
       </button>
+      {detached && <WindowControls />}
     </header>
     <div className="tool-content">
       {!loaded ? <div className="empty-state">正在恢复工具内容…</div> : <>
         <label className="field-label" htmlFor="tool-input">{id === 'json' ? 'JSON 内容' : id === 'time' ? '时间戳或含时区的日期时间' : '输入算式'}</label>
-        {id === 'json' ? <textarea id="tool-input" ref={element => { input.current = element; }} className="editor" spellCheck={false} value={value} onChange={event => setValue(event.target.value)} />
-          : <input id="tool-input" ref={element => { input.current = element; }} className="text-input mono" spellCheck={false} value={value} onChange={event => setValue(event.target.value)}
+        {id === 'json' ? <textarea id="tool-input" ref={element => { input.current = element; }} className="editor" spellCheck={false} value={value} onChange={event => updateDraft(event.target.value)} />
+          : <input id="tool-input" ref={element => { input.current = element; }} className="text-input mono" spellCheck={false} value={value} onChange={event => updateDraft(event.target.value)}
             onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { id === 'calc' ? calculate() : convertTime(); } }} />}
         {id === 'calc' && <output className="calc-answer">{answer || '—'}</output>}
         <div className="tool-actions">
           {id === 'json' && <><button className="button primary" onClick={() => format(2)}>格式化</button><button className="button" onClick={() => format(0)}><Minimize2 size={14} />压缩</button></>}
-          {id === 'calc' && <button className="button primary" onClick={calculate}>计算</button>}
-          {id === 'time' && <><button className="button primary" onClick={() => convertTime()}>转换</button><button className="button" onClick={() => { const now = String(Math.floor(Date.now() / 1000)); setValue(now); convertTime(now); }}><RotateCcw size={14} />当前时间</button></>}
+          {id === 'calc' && <button className="button primary" onClick={() => calculate()}>计算</button>}
+          {id === 'time' && <><button className="button primary" onClick={() => convertTime()}>转换</button><button className="button" onClick={() => { const now = String(Math.floor(Date.now() / 1000)); updateDraft(now); convertTime(now); }}><RotateCcw size={14} />当前时间</button></>}
           {id !== 'time' && <button className="button" onClick={() => void copy()} disabled={id === 'calc' && !answer}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? '已复制' : '复制'}</button>}
         </div>
         {id === 'time' && (timeRows.length ? <dl className="time-results">{timeRows.map(([label, text]) => <div key={label}><dt>{label}</dt><dd>{text}</dd></div>)}</dl> : <p className="helper">日期示例：2026-12-02T10:00:00+08:00</p>)}
