@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 1,
+  "id": "dev.qtools.base64",
+  "version": "0.1.0",
+  "name": "Base64 文本转换",
+  "description": "在 UTF-8 文本与标准 Base64 之间转换，并支持超级面板文本上下文。",
+  "publisher": "Qtools",
+  "engines": { "qtools": ">=0.1.0, <1.0.0" },
+  "entry": "dist/index.html",
+  "contributes": {
+    "commands": [
+      {
+        "id": "encode-text",
+        "title": "Base64 编码",
+        "description": "将 UTF-8 文本编码为标准 Base64",
+        "keywords": ["base64", "编码", "encode", "文本"],
+        "accepts": { "textMimeTypes": ["text/plain", "application/json"] }
+      },
+      {
+        "id": "decode-text",
+        "title": "Base64 解码",
+        "description": "将标准 Base64 解码为 UTF-8 文本",
+        "keywords": ["base64", "解码", "decode", "文本"],
+        "accepts": { "textMimeTypes": ["text/plain"] }
+      }
+    ]
+  },
+  "permissions": [
+    { "id": "context.text", "reason": "处理用户明确选中此命令时提供的文本上下文" }
+  ]
+}

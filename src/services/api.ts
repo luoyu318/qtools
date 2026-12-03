@@ -36,6 +36,11 @@ export async function request<T>(command: string, args: Record<string, unknown> 
   switch (command) {
     case 'bootstrap': result = { preferences: previewPrefs, status: previewStatus, version: '0.1.0-preview' } satisfies Bootstrap; break;
     case 'read_clipboard': result = null; break;
+    case 'list_plugins': result = []; break;
+    case 'match_plugin_context': result = []; break;
+    case 'inspect_plugin': case 'install_plugin': case 'set_plugin_enabled': case 'set_plugin_permissions':
+    case 'uninstall_plugin': case 'start_plugin_session': case 'plugin_session_ready': case 'plugin_request':
+    case 'end_plugin_session': throw new Error('插件安装与运行需要在 Qtools 桌面版中使用。');
     case 'search': {
       const query = String(args.query || '').trim().toLowerCase();
       const items = query ? previewEntries.filter(entry => !entry.hidden && [entry.title, ...entry.aliases].some(name => name.toLowerCase().includes(query)))

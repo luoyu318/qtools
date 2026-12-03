@@ -1,0 +1,987 @@
+use crate::model::{Entry, LaunchTarget};
+use semver::{Version, VersionReq};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    fs,
+    io::{Cursor, Read, Write},
+    path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use zip::ZipArchive;
+
+pub const MAX_PACKAGE_BYTES: usize = 25 * 1024 * 1024;
+pub const MAX_UNPACKED_BYTES: u64 = 20 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_FILES: usize = 256;
+pub const MAX_STORAGE_BYTES: usize = 1024 * 1024;
+pub const MAX_STORAGE_VALUE_BYTES: usize = 64 * 1024;
+pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManifestV1 {
+    pub manifest_version: u8,
+    pub id: String,
+    pub version: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub publisher: String,
+    pub engines: Engines,
+    pub entry: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    pub contributes: Contributions,
+    #[serde(default)]
+    pub permissions: Vec<Permission>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Engines {
+    pub qtools: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contributions {
+    pub commands: Vec<PluginCommand>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginCommand {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub accepts: Option<AcceptedContext>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcceptedContext {
+    #[serde(default)]
+    pub text_mime_types: Vec<String>,
+    #[serde(default)]
+    pub file_extensions: Vec<String>,
+    #[serde(default)]
+    pub image: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Permission {
+    pub id: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDescriptor {
+    pub id: String,
+    pub version: String,
+    pub name: String,
+    pub description: String,
+    pub publisher: String,
+    pub commands: Vec<PluginCommand>,
+    pub permissions: Vec<Permission>,
+    pub granted_permissions: Vec<String>,
+    pub enabled: bool,
+    pub package_hash: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct InstalledPlugin {
+    pub descriptor: PluginDescriptor,
+    pub manifest: ManifestV1,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectedPackage {
+    pub manifest: ManifestV1,
+    pub package_hash: String,
+    pub compressed_bytes: usize,
+    pub unpacked_bytes: u64,
+}
+
+#[derive(Debug)]
+pub struct ValidatedPackage {
+    pub manifest: ManifestV1,
+    pub package_hash: String,
+    pub files: HashMap<String, Vec<u8>>,
+    pub unpacked_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeFile {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeBundle {
+    pub manifest: ManifestV1,
+    pub entry_html: String,
+    pub files: Vec<RuntimeFile>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextContext {
+    pub kind: String,
+    pub source: String,
+    pub mime_type: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartSessionInput {
+    pub plugin_id: String,
+    pub command_id: String,
+    pub invocation: String,
+    pub query: String,
+    #[serde(default)]
+    pub context: Option<TextContext>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Activation {
+    pub session_id: String,
+    pub command_id: String,
+    pub invocation: String,
+    pub query: String,
+    pub context: Option<TextContext>,
+    pub theme: String,
+    pub accent_color: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Session {
+    pub plugin_id: String,
+    pub command_id: String,
+    pub granted_permissions: HashSet<String>,
+    pub requests: VecDeque<u64>,
+    pub last_request_id: u64,
+    pub ready: bool,
+}
+
+pub fn permission_granted(
+    session: &Session,
+    current_permissions: &[String],
+    permission: &str,
+) -> bool {
+    session.granted_permissions.contains(permission)
+        && current_permissions
+            .iter()
+            .any(|current| current == permission)
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginLaunch {
+    pub activation: Activation,
+    pub runtime: RuntimeBundle,
+    pub runtime_url: String,
+    pub granted_permissions: Vec<String>,
+}
+
+pub fn validate_package(bytes: &[u8], host_version: &str) -> Result<ValidatedPackage, String> {
+    if bytes.is_empty() || bytes.len() > MAX_PACKAGE_BYTES {
+        return Err("插件包必须小于 25 MB。".into());
+    }
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| format!("无法读取 .qplugin 压缩包：{e}"))?;
+    if archive.len() == 0 || archive.len() > MAX_FILES {
+        return Err(format!("插件包文件数必须在 1 到 {MAX_FILES} 之间。"));
+    }
+    let mut files = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut unpacked_bytes = 0_u64;
+    for index in 0..archive.len() {
+        let mut file = archive
+            .by_index(index)
+            .map_err(|e| format!("无法读取插件包文件：{e}"))?;
+        let raw_name = file.name().to_owned();
+        if file.is_symlink() {
+            return Err("插件包不能包含符号链接。".into());
+        }
+        let trimmed_name = raw_name.trim_end_matches('/');
+        validate_package_path(trimmed_name)?;
+        let folded = trimmed_name.to_ascii_lowercase();
+        if !seen.insert(folded) {
+            return Err(format!("插件包包含重复或大小写冲突的路径：{trimmed_name}"));
+        }
+        let enclosed = file
+            .enclosed_name()
+            .ok_or_else(|| format!("插件包路径不安全：{trimmed_name}"))?;
+        if enclosed
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(format!("插件包路径不安全：{trimmed_name}"));
+        }
+        if file.is_dir() {
+            continue;
+        }
+        if file.size() > MAX_FILE_BYTES {
+            return Err(format!("插件包单个文件超过 4 MB：{trimmed_name}"));
+        }
+        unpacked_bytes = unpacked_bytes.saturating_add(file.size());
+        if unpacked_bytes > MAX_UNPACKED_BYTES {
+            return Err("插件包解压后不能超过 20 MB。".into());
+        }
+        let expected_size = file.size();
+        let mut content = Vec::with_capacity(expected_size as usize);
+        let mut limited = (&mut file).take(MAX_FILE_BYTES + 1);
+        limited
+            .read_to_end(&mut content)
+            .map_err(|e| format!("解压插件文件失败：{e}"))?;
+        drop(limited);
+        if content.len() as u64 != expected_size || content.len() as u64 > MAX_FILE_BYTES {
+            return Err(format!("插件包文件大小不匹配：{trimmed_name}"));
+        }
+        files.insert(trimmed_name.to_string(), content);
+    }
+    let manifest_bytes = files
+        .get("manifest.json")
+        .ok_or("插件包缺少 manifest.json")?;
+    if manifest_bytes.len() > 128 * 1024 {
+        return Err("插件清单不能超过 128 KB。".into());
+    }
+    let manifest: ManifestV1 =
+        serde_json::from_slice(manifest_bytes).map_err(|e| format!("插件清单格式无效：{e}"))?;
+    validate_manifest(&manifest, host_version, &files)?;
+    let package_hash = format!("{:x}", Sha256::digest(bytes));
+    Ok(ValidatedPackage {
+        manifest,
+        package_hash,
+        files,
+        unpacked_bytes,
+    })
+}
+
+fn validate_package_path(path: &str) -> Result<(), String> {
+    if path.is_empty()
+        || path.len() > 240
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains(':')
+        || !path
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._/-".contains(&byte))
+        || path.split('/').any(|part| {
+            let base = part
+                .split('.')
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(|character| character == ' ' || character == '.');
+            let reserved = matches!(
+                base.to_ascii_uppercase().as_str(),
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
+            );
+            part.is_empty()
+                || part == "."
+                || part == ".."
+                || part.ends_with(' ')
+                || part.ends_with('.')
+                || reserved
+        })
+    {
+        return Err(format!("插件包路径无效：{path}"));
+    }
+    Ok(())
+}
+
+pub fn valid_plugin_id(value: &str) -> bool {
+    let labels: Vec<_> = value.split('.').collect();
+    labels.len() >= 2
+        && (5..=128).contains(&value.len())
+        && !matches!(
+            labels[0].to_ascii_uppercase().as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        )
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && (label.as_bytes()[0].is_ascii_lowercase()
+                    || label.as_bytes()[0].is_ascii_digit())
+                && label
+                    .as_bytes()
+                    .last()
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric())
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+}
+
+fn validate_manifest(
+    manifest: &ManifestV1,
+    host_version: &str,
+    files: &HashMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    if manifest.manifest_version != 1 {
+        return Err("只支持 manifestVersion 1。".into());
+    }
+    if !valid_plugin_id(&manifest.id) {
+        return Err("插件 ID 必须为小写反向域名格式。".into());
+    }
+    let _version = Version::parse(&manifest.version)
+        .map_err(|_| "插件版本必须是有效的 SemVer。".to_string())?;
+    let host = Version::parse(host_version).map_err(|_| "Qtools 版本配置无效。".to_string())?;
+    let requirement = VersionReq::parse(&manifest.engines.qtools)
+        .map_err(|_| "Qtools 兼容范围不是有效的 SemVer 范围。".to_string())?;
+    if !requirement.matches(&host) {
+        return Err(format!(
+            "此插件需要 Qtools {}，当前版本为 {}。",
+            manifest.engines.qtools, host
+        ));
+    }
+    if manifest.name.trim().is_empty()
+        || manifest.name.chars().count() > 64
+        || manifest.description.chars().count() > 240
+        || manifest.publisher.chars().count() > 80
+    {
+        return Err("插件名称、说明或发布者信息超出限制。".into());
+    }
+    validate_package_path(&manifest.entry)?;
+    if !manifest.entry.to_ascii_lowercase().ends_with(".html")
+        || !files.contains_key(&manifest.entry)
+    {
+        return Err("插件入口 HTML 文件不存在。".into());
+    }
+    if let Some(icon) = &manifest.icon {
+        validate_package_path(icon)?;
+        if !files.contains_key(icon) {
+            return Err("插件图标文件不存在。".into());
+        }
+    }
+    let permissions: HashMap<_, _> = manifest
+        .permissions
+        .iter()
+        .map(|permission| (permission.id.as_str(), permission))
+        .collect();
+    if permissions.len() != manifest.permissions.len() || permissions.len() > 16 {
+        return Err("插件权限重复或数量超过限制。".into());
+    }
+    const ALLOWED_PERMISSIONS: &[&str] = &[
+        "context.text",
+        "clipboard.readText",
+        "storage",
+        "ui.notify",
+        "shell.openUrl",
+    ];
+    for permission in &manifest.permissions {
+        if !ALLOWED_PERMISSIONS.contains(&permission.id.as_str())
+            || permission.reason.trim().chars().count() < 8
+            || permission.reason.chars().count() > 200
+        {
+            return Err(format!("插件权限说明无效：{}", permission.id));
+        }
+    }
+    let commands = &manifest.contributes.commands;
+    if commands.is_empty() || commands.len() > 32 {
+        return Err("插件必须声明 1 到 32 条命令。".into());
+    }
+    let mut ids = HashSet::new();
+    let mut folded_ids = HashSet::new();
+    for command in commands {
+        let id = command.id.as_str();
+        if id.is_empty()
+            || id.len() > 48
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            || id.starts_with('-')
+            || id.ends_with('-')
+            || id.contains("--")
+            || !ids.insert(id)
+            || !folded_ids.insert(id.to_ascii_lowercase())
+            || command.title.trim().is_empty()
+            || command.title.chars().count() > 64
+            || command.description.chars().count() > 160
+            || command.keywords.is_empty()
+            || command.keywords.len() > 24
+            || command
+                .keywords
+                .iter()
+                .any(|keyword| keyword.trim().is_empty() || keyword.chars().count() > 48)
+        {
+            return Err(format!("插件命令定义无效：{}", command.id));
+        }
+        if let Some(accepts) = &command.accepts {
+            if accepts.text_mime_types.len() > 16
+                || accepts.file_extensions.len() > 24
+                || accepts.text_mime_types.iter().collect::<HashSet<_>>().len()
+                    != accepts.text_mime_types.len()
+                || accepts.file_extensions.iter().collect::<HashSet<_>>().len()
+                    != accepts.file_extensions.len()
+            {
+                return Err(format!("命令上下文定义无效：{}", command.id));
+            }
+            if accepts.image || !accepts.file_extensions.is_empty() {
+                return Err(format!(
+                    "命令 {} 声明了当前运行时尚不支持的图片或文件上下文。",
+                    command.id
+                ));
+            }
+            if !accepts.text_mime_types.is_empty() && !permissions.contains_key("context.text") {
+                return Err(format!(
+                    "命令 {} 接受文本，必须声明 context.text 权限。",
+                    command.id
+                ));
+            }
+            if !accepts.file_extensions.is_empty()
+                && !permissions.contains_key("context.files.selected")
+            {
+                return Err(format!(
+                    "命令 {} 接受文件，必须声明 context.files.selected 权限。",
+                    command.id
+                ));
+            }
+            if accepts.image && !permissions.contains_key("context.image") {
+                return Err(format!(
+                    "命令 {} 接受图片，必须声明 context.image 权限。",
+                    command.id
+                ));
+            }
+            for mime in &accepts.text_mime_types {
+                let mut parts = mime.split('/');
+                if !parts.next().is_some_and(|part| !part.is_empty())
+                    || !parts.next().is_some_and(|part| !part.is_empty())
+                    || parts.next().is_some()
+                    || !mime
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-/*".contains(&byte))
+                {
+                    return Err(format!("命令 {} 的 MIME 类型无效：{mime}", command.id));
+                }
+            }
+            for extension in &accepts.file_extensions {
+                if !extension.starts_with('.')
+                    || extension.len() > 16
+                    || !extension[1..]
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte))
+                {
+                    return Err(format!("命令 {} 的文件扩展名无效：{extension}", command.id));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn inspect(bytes: &[u8], host_version: &str) -> Result<InspectedPackage, String> {
+    let package = validate_package(bytes, host_version)?;
+    Ok(InspectedPackage {
+        manifest: package.manifest,
+        package_hash: package.package_hash,
+        compressed_bytes: bytes.len(),
+        unpacked_bytes: package.unpacked_bytes,
+    })
+}
+
+pub fn unpack_install(
+    package: &ValidatedPackage,
+    plugin_root: &Path,
+) -> Result<Option<PathBuf>, String> {
+    fs::create_dir_all(plugin_root).map_err(|e| format!("无法创建插件目录：{e}"))?;
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let stage = plugin_root.join(format!(".stage-{}-{suffix}", std::process::id()));
+    fs::create_dir(&stage).map_err(|e| format!("无法创建插件暂存目录：{e}"))?;
+    let write_result = (|| -> Result<(), String> {
+        for (relative, content) in &package.files {
+            let path = Path::new(relative);
+            if path
+                .components()
+                .any(|component| !matches!(component, Component::Normal(_)))
+            {
+                return Err(format!("插件包路径不安全：{relative}"));
+            }
+            let target = stage.join(path);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("无法创建插件资源目录：{e}"))?;
+            }
+            let mut file =
+                fs::File::create(&target).map_err(|e| format!("无法写入插件文件：{e}"))?;
+            file.write_all(content)
+                .map_err(|e| format!("无法写入插件文件：{e}"))?;
+        }
+        Ok(())
+    })();
+    if let Err(message) = write_result {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(message);
+    }
+    let destination = plugin_root.join(&package.manifest.id);
+    let backup = plugin_root.join(format!(".backup-{}-{suffix}", package.manifest.id));
+    let had_previous = match fs::symlink_metadata(&destination) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => true,
+        Ok(_) => {
+            let _ = fs::remove_dir_all(&stage);
+            return Err("现有插件目录不是安全的普通目录，已拒绝覆盖。".into());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(format!("无法检查现有插件目录：{error}"));
+        }
+    };
+    if had_previous {
+        if let Err(error) = fs::rename(&destination, &backup) {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(format!("无法暂存旧插件版本：{error}"));
+        }
+    }
+    if let Err(error) = fs::rename(&stage, &destination) {
+        if had_previous {
+            let _ = fs::rename(&backup, &destination);
+        }
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!("安装插件失败：{error}"));
+    }
+    Ok(had_previous.then_some(backup))
+}
+
+pub fn descriptor(
+    manifest: ManifestV1,
+    package_hash: String,
+    enabled: bool,
+    granted_permissions: Vec<String>,
+) -> PluginDescriptor {
+    PluginDescriptor {
+        id: manifest.id.clone(),
+        version: manifest.version.clone(),
+        name: manifest.name.clone(),
+        description: manifest.description.clone(),
+        publisher: manifest.publisher.clone(),
+        commands: manifest.contributes.commands.clone(),
+        permissions: manifest.permissions.clone(),
+        granted_permissions,
+        enabled,
+        package_hash,
+    }
+}
+
+pub fn command_entries(plugins: &[InstalledPlugin]) -> Vec<Entry> {
+    plugins
+        .iter()
+        .filter(|plugin| plugin.descriptor.enabled)
+        .flat_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .commands
+                .iter()
+                .map(|command| Entry {
+                    id: format!("plugin:{}/{}", plugin.manifest.id, command.id),
+                    title: command.title.clone(),
+                    subtitle: if command.description.is_empty() {
+                        plugin.manifest.name.clone()
+                    } else {
+                        format!("{} · {}", plugin.manifest.name, command.description)
+                    },
+                    kind: "plugin".into(),
+                    source: "plugin".into(),
+                    target: LaunchTarget::Plugin {
+                        plugin_id: plugin.manifest.id.clone(),
+                        command_id: command.id.clone(),
+                    },
+                    icon: None,
+                    aliases: command.keywords.clone(),
+                    hidden: false,
+                })
+        })
+        .collect()
+}
+
+pub fn accepting_text(plugins: &[InstalledPlugin], mime_type: &str) -> Vec<Entry> {
+    plugins
+        .iter()
+        .filter(|plugin| {
+            plugin.descriptor.enabled
+                && plugin
+                    .descriptor
+                    .granted_permissions
+                    .iter()
+                    .any(|permission| permission == "context.text")
+        })
+        .flat_map(|plugin| {
+            plugin
+                .manifest
+                .contributes
+                .commands
+                .iter()
+                .filter(move |command| {
+                    command.accepts.as_ref().is_some_and(|accepts| {
+                        accepts.text_mime_types.iter().any(|accepted| {
+                            accepted == mime_type
+                                || accepted == "text/*" && mime_type.starts_with("text/")
+                        })
+                    })
+                })
+                .map(|command| Entry {
+                    id: format!("plugin:{}/{}", plugin.manifest.id, command.id),
+                    title: command.title.clone(),
+                    subtitle: format!("{} · {}", plugin.manifest.name, command.description),
+                    kind: "plugin".into(),
+                    source: "plugin".into(),
+                    target: LaunchTarget::Plugin {
+                        plugin_id: plugin.manifest.id.clone(),
+                        command_id: command.id.clone(),
+                    },
+                    icon: None,
+                    aliases: command.keywords.clone(),
+                    hidden: false,
+                })
+        })
+        .collect()
+}
+
+pub fn load_runtime(plugin: &InstalledPlugin, plugin_root: &Path) -> Result<RuntimeBundle, String> {
+    if !plugin.descriptor.enabled {
+        return Err("插件已停用。".into());
+    }
+    let directory = plugin_root.join(&plugin.manifest.id);
+    if fs::symlink_metadata(&directory)
+        .map_err(|e| format!("无法检查插件运行目录：{e}"))?
+        .file_type()
+        .is_symlink()
+    {
+        return Err("插件运行目录不能是符号链接。".into());
+    }
+    let mut files = Vec::new();
+    let mut stack = vec![directory.clone()];
+    while let Some(parent) = stack.pop() {
+        for item in fs::read_dir(parent).map_err(|e| format!("无法读取插件目录：{e}"))? {
+            let item = item.map_err(|e| format!("无法读取插件资源：{e}"))?;
+            let path = item.path();
+            let meta = fs::symlink_metadata(&path).map_err(|e| format!("无法检查插件资源：{e}"))?;
+            if meta.file_type().is_symlink() {
+                return Err("插件资源目录中发现符号链接，已拒绝加载。".into());
+            }
+            if meta.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let extension = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("");
+            if !matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "html" | "js" | "css"
+            ) {
+                continue;
+            }
+            if meta.len() > MAX_FILE_BYTES {
+                return Err("插件运行资源超过单文件限制。".into());
+            }
+            let relative = path
+                .strip_prefix(&directory)
+                .map_err(|_| "插件资源目录异常。")?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let text = fs::read_to_string(&path)
+                .map_err(|_| format!("插件运行资源必须是 UTF-8 文本：{relative}"))?;
+            files.push(RuntimeFile {
+                path: relative,
+                content: text,
+            });
+        }
+    }
+    let entry_path = directory.join(&plugin.manifest.entry);
+    let entry_html =
+        fs::read_to_string(&entry_path).map_err(|e| format!("无法读取插件入口：{e}"))?;
+    Ok(RuntimeBundle {
+        manifest: plugin.manifest.clone(),
+        entry_html,
+        files,
+    })
+}
+
+pub fn make_session_id(seed: u64) -> String {
+    use std::hash::{BuildHasher, Hash, Hasher};
+    let builder = std::collections::hash_map::RandomState::new();
+    let mut hasher = builder.build_hasher();
+    seed.hash(&mut hasher);
+    SystemTime::now().hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+
+    const MANIFEST: &str = r#"{
+      "manifestVersion":1,"id":"dev.qtools.base64","version":"0.1.0",
+      "name":"Base64","description":"Convert text","publisher":"Qtools",
+      "engines":{"qtools":">=0.1.0, <1.0.0"},"entry":"dist/index.html",
+      "contributes":{"commands":[{"id":"encode-text","title":"Encode","keywords":["base64"],"accepts":{"textMimeTypes":["text/plain"]}}]},
+      "permissions":[{"id":"context.text","reason":"Process selected text input"}]
+    }"#;
+
+    fn package(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let cursor = Cursor::new(Vec::new());
+        let mut zip = ZipWriter::new(cursor);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (name, content) in entries {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(content).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn valid_package() -> Vec<u8> {
+        package(&[
+            ("manifest.json", MANIFEST.as_bytes()),
+            ("dist/index.html", b"<html></html>"),
+        ])
+    }
+
+    #[test]
+    fn validates_base64_mvp_package_and_emits_two_index_entries() {
+        let valid = validate_package(&valid_package(), "0.1.0").unwrap();
+        let plugin = InstalledPlugin {
+            descriptor: descriptor(
+                valid.manifest.clone(),
+                valid.package_hash,
+                true,
+                vec!["context.text".into()],
+            ),
+            manifest: valid.manifest,
+        };
+        let entries = command_entries(&[plugin.clone()]);
+        assert_eq!(entries[0].id, "plugin:dev.qtools.base64/encode-text");
+        assert_eq!(accepting_text(&[plugin], "text/plain").len(), 1);
+    }
+
+    #[test]
+    fn checked_in_base64_qplugin_is_installable_and_permissions_gate_context_matches() {
+        let package = include_bytes!("../../plugins/base64/base64.qplugin");
+        let validated = validate_package(package, "0.1.0").unwrap();
+        assert_eq!(validated.manifest.id, "dev.qtools.base64");
+        assert_eq!(validated.manifest.contributes.commands.len(), 2);
+
+        let root =
+            std::env::temp_dir().join(format!("qtools-base64-qplugin-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        unpack_install(&validated, &root).unwrap();
+        let installed = InstalledPlugin {
+            descriptor: descriptor(
+                validated.manifest.clone(),
+                validated.package_hash.clone(),
+                true,
+                vec!["context.text".into()],
+            ),
+            manifest: validated.manifest.clone(),
+        };
+        let runtime = load_runtime(&installed, &root).unwrap();
+        assert!(runtime.files.iter().any(|file| {
+            file.path == "dist/plugin.js" && file.content.contains("function convert")
+        }));
+        assert!(runtime
+            .files
+            .iter()
+            .any(|file| { file.path == "dist/plugin.css" && !file.content.is_empty() }));
+        fs::remove_dir_all(&root).unwrap();
+
+        let denied = InstalledPlugin {
+            descriptor: descriptor(
+                validated.manifest.clone(),
+                validated.package_hash,
+                true,
+                vec![],
+            ),
+            manifest: validated.manifest,
+        };
+        assert!(accepting_text(&[denied], "text/plain").is_empty());
+    }
+
+    #[test]
+    fn rejects_path_traversal_missing_permission_bad_engine_and_duplicate_paths() {
+        let traversal = package(&[("manifest.json", MANIFEST.as_bytes()), ("../outside", b"x")]);
+        assert!(validate_package(&traversal, "0.1.0")
+            .unwrap_err()
+            .contains("路径"));
+
+        let missing_permission = MANIFEST.replace(
+            "\"context.text\",\"reason\":\"Process selected text input\"",
+            "\"ui.notify\",\"reason\":\"Process selected text input\"",
+        );
+        let no_permission = package(&[
+            ("manifest.json", missing_permission.as_bytes()),
+            ("dist/index.html", b"x"),
+        ]);
+        assert!(validate_package(&no_permission, "0.1.0")
+            .unwrap_err()
+            .contains("必须声明 context.text"));
+
+        assert!(validate_package(&valid_package(), "1.0.0")
+            .unwrap_err()
+            .contains("需要 Qtools"));
+
+        let duplicate = package(&[
+            ("manifest.json", MANIFEST.as_bytes()),
+            ("dist/index.html", b"x"),
+            ("DIST/INDEX.HTML", b"y"),
+        ]);
+        assert!(validate_package(&duplicate, "0.1.0")
+            .unwrap_err()
+            .contains("重复或大小写"));
+    }
+
+    #[test]
+    fn rejects_invalid_archive_and_oversized_input() {
+        assert!(validate_package(b"not zip", "0.1.0").is_err());
+        assert!(validate_package(&vec![0; MAX_PACKAGE_BYTES + 1], "0.1.0")
+            .unwrap_err()
+            .contains("25 MB"));
+        assert!(!valid_plugin_id("con.example"));
+        assert!(!valid_plugin_id("nul.example"));
+        assert!(valid_plugin_id("dev.example.plugin"));
+    }
+
+    #[test]
+    fn revoked_permissions_fail_even_when_the_session_snapshot_once_allowed_them() {
+        let session = Session {
+            plugin_id: "dev.example.plugin".into(),
+            command_id: "convert".into(),
+            granted_permissions: ["context.text".to_string()].into_iter().collect(),
+            requests: VecDeque::new(),
+            last_request_id: 0,
+            ready: true,
+        };
+        assert!(permission_granted(
+            &session,
+            &["context.text".into()],
+            "context.text"
+        ));
+        assert!(!permission_granted(&session, &[], "context.text"));
+        assert!(!permission_granted(
+            &session,
+            &["clipboard.readText".into()],
+            "context.text"
+        ));
+    }
+
+    #[test]
+    fn install_uses_a_package_scoped_directory_and_keeps_existing_version_until_swap() {
+        let root =
+            std::env::temp_dir().join(format!("qtools-plugin-install-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let validated = validate_package(&valid_package(), "0.1.0").unwrap();
+        let backup = unpack_install(&validated, &root).unwrap();
+        assert!(backup.is_none());
+        assert!(root.join("dev.qtools.base64/dist/index.html").exists());
+
+        let replacement = package(&[
+            ("manifest.json", MANIFEST.as_bytes()),
+            ("dist/index.html", b"<html>updated</html>"),
+        ]);
+        let replacement = validate_package(&replacement, "0.1.0").unwrap();
+        let backup = unpack_install(&replacement, &root).unwrap().unwrap();
+        assert!(backup.exists());
+        assert_eq!(
+            fs::read_to_string(root.join("dev.qtools.base64/dist/index.html")).unwrap(),
+            "<html>updated</html>"
+        );
+        fs::remove_dir_all(backup).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_bundle_contains_only_the_selected_plugins_web_resources() {
+        let root =
+            std::env::temp_dir().join(format!("qtools-plugin-runtime-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let package = package(&[
+            ("manifest.json", MANIFEST.as_bytes()),
+            ("dist/index.html", b"<html><script src='./plugin.js'></script><link rel='stylesheet' href='./plugin.css'></html>"),
+            ("dist/plugin.js", b"window.pluginLoaded = true;"),
+            ("dist/plugin.css", b"body { color: red; }"),
+        ]);
+        let validated = validate_package(&package, "0.1.0").unwrap();
+        unpack_install(&validated, &root).unwrap();
+        let installed = InstalledPlugin {
+            descriptor: descriptor(
+                validated.manifest.clone(),
+                validated.package_hash,
+                true,
+                vec!["context.text".into()],
+            ),
+            manifest: validated.manifest,
+        };
+
+        let bundle = load_runtime(&installed, &root).unwrap();
+        assert_eq!(bundle.entry_html, "<html><script src='./plugin.js'></script><link rel='stylesheet' href='./plugin.css'></html>");
+        assert!(bundle
+            .files
+            .iter()
+            .any(|file| file.path == "dist/plugin.js"
+                && file.content == "window.pluginLoaded = true;"));
+        assert!(bundle
+            .files
+            .iter()
+            .any(|file| file.path == "dist/plugin.css" && file.content == "body { color: red; }"));
+        assert!(bundle.files.iter().all(|file| !file.path.contains("..")));
+        fs::remove_dir_all(root).unwrap();
+    }
+}

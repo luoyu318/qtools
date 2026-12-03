@@ -6,10 +6,10 @@ import { ToolView } from './Tools';
 import { desktop, errorText, request } from '../services/api';
 import { matchTextContext } from '../services/context-matching';
 import { useEvent } from '../hooks';
-import type { Bootstrap, Entry, IndexStatus, SearchResponse, ToolAttachment, ToolId } from '../types';
+import type { Bootstrap, Entry, IndexStatus, PluginLaunch, PluginTextContext, SearchResponse, ToolAttachment, ToolId } from '../types';
 
 type ContextMatch =
-  | { kind: 'text'; value: string; items: Entry[] }
+  | { kind: 'text'; value: string; items: Entry[]; source: PluginTextContext['source']; mimeType: string }
   | { kind: 'image'; value: string; name: string; size: number };
 
 function readImage(file: File): Promise<string> {
@@ -83,30 +83,54 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
           setQuery('');
           await request('hide_main');
         }
+      } else if (entry.target.type === 'plugin') {
+        const input = {
+          pluginId: entry.target.pluginId,
+          commandId: entry.target.commandId,
+          invocation: matchedContext?.kind === 'text' ? 'superPanel' as const : 'search' as const,
+          query,
+          context: matchedContext?.kind === 'text' ? {
+            kind: 'text' as const, source: matchedContext.source, mimeType: matchedContext.mimeType, text: matchedContext.value,
+          } : null,
+        };
+        const launch = await request<PluginLaunch>('start_plugin_session', { input });
+        try {
+          await request('open_plugin_window', { sessionId: launch.activation.sessionId });
+          setQuery(''); setMatchedContext(null); setSelected(0);
+        } catch (error) {
+          await request('cancel_plugin_session', { sessionId: launch.activation.sessionId }).catch(() => {});
+          throw error;
+        }
       } else {
         setQuery(''); setMatchedContext(null); setSelected(0);
         await request('execute_entry', { id: entry.id });
       }
     } catch (error) { notify(errorText(error)); }
     finally { executeLock.current = false; setExecuting(false); }
-  }, [matchedContext, notify]);
-  const matchPastedText = useCallback(async (text: string, preventDefault: () => void, isCurrent: () => boolean = () => true) => {
+  }, [matchedContext, notify, query]);
+  const matchPastedText = useCallback(async (text: string, preventDefault: () => void, isCurrent: () => boolean = () => true, source: PluginTextContext['source'] = 'paste', mimeType = 'text/plain') => {
     const matches = matchTextContext(text);
-    if (!matches.length) return false;
+    if (!matches.length && !text.trim()) return false;
     preventDefault();
     try {
-      const available = await request<Entry[]>('list_entries');
+      const available = matches.length ? await request<Entry[]>('list_entries') : [];
       if (!isCurrent()) return true;
       const candidates = matches.flatMap(id => {
         const entry = available.find(item => item.id === `tool:${id}` && !item.hidden);
         return entry ? [entry] : [];
       });
+      if (desktop && text.length <= 256 * 1024) {
+        const context: PluginTextContext = { kind: 'text', source, mimeType, text };
+        const plugins = await request<Entry[]>('match_plugin_context', { context });
+        if (!isCurrent()) return true;
+        candidates.push(...plugins);
+      }
       if (!candidates.length) {
         setQuery(text.slice(0, 240));
         setMatchedContext(null);
         return false;
       }
-      setMatchedContext({ kind: 'text', value: text, items: candidates });
+      setMatchedContext({ kind: 'text', value: text, items: candidates, source, mimeType });
       setQuery('');
       setSelected(0);
       return true;
@@ -117,7 +141,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       notify(errorText(error));
       return false;
     }
-  }, [notify]);
+  }, [desktop, notify]);
   const applyClipboard = useCallback(() => {
     if (!desktop || clipboardReadPending.current) return;
     const id = ++clipboardRequest.current;
@@ -125,7 +149,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
     void request<string | null>('read_clipboard').then(async text => {
       if (id !== clipboardRequest.current || !text?.trim() || clipboardHandled.current === text) return;
       clipboardHandled.current = text;
-      const matched = await matchPastedText(text, () => {}, () => id === clipboardRequest.current);
+      const matched = await matchPastedText(text, () => {}, () => id === clipboardRequest.current, 'clipboard');
       if (id === clipboardRequest.current && !matched) {
         setQuery(text.slice(0, 240)); setMatchedContext(null); setSelected(0);
       }
@@ -188,7 +212,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       }
       try {
         const value = await file.text();
-        if (!await matchPastedText(value, () => {})) { setQuery(file.name); setMatchedContext(null); }
+        if (!await matchPastedText(value, () => {}, () => true, 'file')) { setQuery(file.name); setMatchedContext(null); }
       } catch (error) {
         setQuery(file.name);
         notify(`无法读取文件：${errorText(error)}`);
@@ -227,7 +251,8 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   const settings = async () => { try { if (desktop) await request('open_settings'); else onPreviewSettings(); } catch (error) { notify(errorText(error)); } };
   return <section className="launcher" ref={panel} aria-label="Qtools 搜索">
     {tool ? <ToolView key={`${tool.id}:${tool.initialDraft === undefined ? 'saved' : 'attached'}`} id={tool.id} initialDraft={tool.initialDraft} onBack={() => setTool(null)} onError={notify}
-      onReady={() => { if (attaching.current === tool.id) { attaching.current = null; void request('complete_attach', { id: tool.id }).catch(error => notify(errorText(error))); } }} /> : <>
+      onReady={() => { if (attaching.current === tool.id) { attaching.current = null; void request('complete_attach', { id: tool.id }).catch(error => notify(errorText(error))); } }} />
+      : <>
       <header className="search-header" onDragOver={event => event.preventDefault()} onDrop={event => void handleDrop(event)} onMouseDown={event => {
         dragStarted.current = false;
         dragStart.current = desktop && event.button === 0 ? { x: event.clientX, y: event.clientY } : null;

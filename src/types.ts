@@ -19,9 +19,10 @@ export interface Entry {
   id: string;
   title: string;
   subtitle: string;
-  kind: 'app' | 'tool' | 'file' | 'directory' | 'url';
+  kind: 'app' | 'tool' | 'file' | 'directory' | 'url' | 'plugin' | string;
   source: string;
-  target: { type: 'tool'; id: ToolId } | { type: 'shell'; path: string } | { type: 'url'; url: string };
+  target: { type: 'tool'; id: ToolId } | { type: 'shell'; path: string } | { type: 'url'; url: string }
+    | { type: 'plugin'; pluginId: string; commandId: string };
   icon: string | null;
   aliases: string[];
   hidden: boolean;
@@ -51,6 +52,29 @@ export interface Bootstrap {
 export interface SearchResponse { requestId: number; items: Entry[]; status: IndexStatus }
 export interface ShortcutInput { id?: string; title: string; kind: 'file' | 'directory' | 'url'; target: string; aliases: string[] }
 export interface ToolAttachment { id: ToolId; draft: string }
+
+export type PluginPermissionId = 'context.text' | 'context.image' | 'context.files.selected' | 'clipboard.readText'
+  | 'clipboard.readImage' | 'storage' | 'ui.notify' | 'shell.openUrl';
+export interface PluginPermission { id: PluginPermissionId; reason: string }
+export interface PluginAcceptedContext { textMimeTypes?: string[]; fileExtensions?: string[]; image?: boolean }
+export interface PluginCommand { id: string; title: string; description?: string; keywords: string[]; accepts?: PluginAcceptedContext }
+export interface PluginManifest {
+  manifestVersion: 1; id: string; version: string; name: string; description?: string; publisher?: string;
+  engines: { qtools: string }; entry: string; icon?: string; contributes: { commands: PluginCommand[] }; permissions?: PluginPermission[];
+}
+export interface PluginDescriptor {
+  id: string; version: string; name: string; description: string; publisher: string; commands: PluginCommand[];
+  permissions: PluginPermission[]; grantedPermissions: string[]; enabled: boolean; packageHash: string;
+}
+export interface PluginTextContext { kind: 'text'; source: 'clipboard' | 'paste' | 'file'; mimeType: string; text: string }
+export interface PluginRuntimeFile { path: string; content: string }
+export interface PluginRuntimeBundle { manifest: PluginManifest; entryHtml: string; files: PluginRuntimeFile[] }
+export interface PluginActivation {
+  sessionId: string; commandId: string; invocation: 'search' | 'superPanel'; query: string; context: PluginTextContext | null;
+  theme: string; accentColor: string;
+}
+export interface PluginLaunch { activation: PluginActivation; runtime: PluginRuntimeBundle; runtimeUrl: string; grantedPermissions: string[] }
+export interface InspectedPlugin { manifest: PluginManifest; packageHash: string; compressedBytes: number; unpackedBytes: number }
 
 export const toolInfo: Record<ToolId, { title: string; description: string }> = {
   json: { title: 'JSON 格式化', description: '格式化、压缩与校验 JSON' },

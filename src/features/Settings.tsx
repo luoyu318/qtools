@@ -1,20 +1,22 @@
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { ArrowLeft, Braces, Check, ChevronRight, Clock3, Command, Database, ExternalLink, Folder, Keyboard, LoaderCircle, Palette, Plus, RefreshCw, Search, Settings2, Trash2, Wrench, X } from 'lucide-react';
+import { ArrowLeft, Braces, Check, ChevronRight, Clock3, Command, Database, ExternalLink, Folder, Keyboard, LoaderCircle, Palette, Plus, Puzzle, RefreshCw, Search, Settings2, Trash2, Wrench, X } from 'lucide-react';
 import { AppIcon } from '../components/AppIcon';
 import { BrandLogo } from '../components/BrandLogo';
 import { WindowControls } from '../components/WindowControls';
 import { desktop, errorText, request } from '../services/api';
 import { useEvent } from '../hooks';
+import { PluginManager } from './PluginManager';
 import { accentColors, themeSkins, toolInfo, type Bootstrap, type Entry, type Preferences, type ShortcutInput, type ToolId } from '../types';
 
-type Page = 'general' | 'appearance' | 'search' | 'shortcuts' | 'tools' | 'about';
+type Page = 'general' | 'appearance' | 'search' | 'shortcuts' | 'tools' | 'plugins' | 'about';
 const pages = [
   { id: 'general', title: '通用', icon: Settings2, description: '让 Qtools 适应你的使用习惯。' },
   { id: 'appearance', title: '主题与外观', icon: Palette, description: '更换界面风格与主题颜色。' },
   { id: 'search', title: '搜索', icon: Search, description: '管理应用、搜索别名和可见性。' },
   { id: 'shortcuts', title: '快捷入口', icon: Folder, description: '把常用文件、目录和网址变成可搜索入口。' },
   { id: 'tools', title: '工具管理', icon: Wrench, description: '随手可用的工具，支持分离为独立窗口。' },
+  { id: 'plugins', title: '插件管理', icon: Puzzle, description: '安装本地插件，并管理它们的权限和运行状态。' },
   { id: 'about', title: '数据与关于', icon: Database, description: '你的设置、历史和草稿保存在本机。' },
 ] as const;
 
@@ -185,6 +187,7 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
         const Glyph = id === 'json' ? Braces : id === 'time' ? Clock3 : Command;
         return <article className="catalog-card" key={id}><div className="catalog-icon"><Glyph size={24} /></div><div><h2>{toolInfo[id].title}</h2><p>{toolInfo[id].description}</p><span className="badge">支持独立窗口</span></div><button className="button small" onClick={() => void tryTool(id)}>打开<ExternalLink size={13} /></button>{entry && <Toggle checked={!entry.hidden} onChange={() => void changeVisibility(entry)} label={`启用${entry.title}`} />}</article>;
       })}</div>}
+      {page === 'plugins' && <PluginManager notify={notify} />}
       {page === 'about' && <>
         <div className="about-brand"><BrandLogo large /><h2>Qtools</h2><span>版本 {bootstrap.version}</span><p>想到，即可到达。</p></div>
         <Row title="历史记录" description="只保存已执行入口的使用次数与时间，不保存原始搜索词。"><button className="button small" onClick={() => setConfirmClear(true)}><Trash2 size={14} />清空记录</button></Row>

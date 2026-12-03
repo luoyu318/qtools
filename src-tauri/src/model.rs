@@ -1,11 +1,25 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum LaunchTarget {
-    Shell { path: String },
-    Url { url: String },
-    Tool { id: String },
+    Shell {
+        path: String,
+    },
+    Url {
+        url: String,
+    },
+    Tool {
+        id: String,
+    },
+    Plugin {
+        plugin_id: String,
+        command_id: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -55,7 +69,22 @@ impl Default for Preferences {
 
 #[cfg(test)]
 mod tests {
-    use super::Preferences;
+    use super::{LaunchTarget, Preferences};
+
+    #[test]
+    fn plugin_launch_target_uses_frontend_field_names() {
+        let target = LaunchTarget::Plugin {
+            plugin_id: "com.example.base64".into(),
+            command_id: "encode".into(),
+        };
+        let value = serde_json::to_value(target).unwrap();
+
+        assert_eq!(value["type"], "plugin");
+        assert_eq!(value["pluginId"], "com.example.base64");
+        assert_eq!(value["commandId"], "encode");
+        assert!(value.get("plugin_id").is_none());
+        assert!(value.get("command_id").is_none());
+    }
 
     #[test]
     fn preferences_saved_before_appearance_options_get_new_defaults() {
@@ -91,42 +120,6 @@ pub struct Bootstrap {
     pub preferences: Preferences,
     pub status: IndexStatus,
     pub version: String,
-}
-
-pub fn builtin_tools() -> Vec<Entry> {
-    [
-        (
-            "json",
-            "JSON 格式化",
-            "格式化、压缩与校验 JSON",
-            vec!["json", "格式化"],
-        ),
-        (
-            "time",
-            "时间戳转换",
-            "秒、毫秒与日期时间互转",
-            vec!["time", "timestamp", "时间"],
-        ),
-        (
-            "calc",
-            "计算器",
-            "支持小数、括号与四则运算",
-            vec!["calc", "计算"],
-        ),
-    ]
-    .into_iter()
-    .map(|(id, title, subtitle, aliases)| Entry {
-        id: format!("tool:{id}"),
-        title: title.into(),
-        subtitle: subtitle.into(),
-        kind: "tool".into(),
-        source: "builtin".into(),
-        target: LaunchTarget::Tool { id: id.into() },
-        icon: None,
-        aliases: aliases.into_iter().map(String::from).collect(),
-        hidden: false,
-    })
-    .collect()
 }
 
 pub fn now_millis() -> u64 {

@@ -131,11 +131,11 @@ pub fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{builtin_tools, LaunchTarget};
+    use crate::{model::LaunchTarget, registry};
 
     #[test]
     fn chinese_pinyin_initials_and_exact_name_beat_frequency() {
-        let mut items = builtin_tools();
+        let mut items = registry::entries();
         items.push(Entry {
             id: "wechat".into(),
             title: "微信".into(),
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn home_only_contains_recent_visible_entries_in_time_order() {
-        let mut tools = builtin_tools();
+        let mut tools = registry::entries();
         tools[0].hidden = true;
         let indexed: Vec<_> = tools.into_iter().map(IndexedEntry::new).collect();
         let usage = HashMap::from([

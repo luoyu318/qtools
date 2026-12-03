@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Qtools 插件隔离验证</title>
+  <style>
+    :root{font-family:Inter,"Segoe UI","Microsoft YaHei",sans-serif;color:#202636;background:#f3f5f9;line-height:1.6}
+    *{box-sizing:border-box}body{max-width:1080px;margin:0 auto;padding:32px 20px 56px}h1{font-size:25px;margin:0 0 8px}h2{font-size:15px;margin:0 0 10px}p{margin:0;color:#677186;font-size:13px}.intro{margin-bottom:22px}.actions{display:flex;gap:10px;margin:20px 0}.button{border:1px solid #dce1eb;border-radius:8px;padding:9px 13px;background:#fff;color:#273149;cursor:pointer}.button.primary{background:#6559d9;border-color:#6559d9;color:#fff}.button:hover{filter:brightness(.98)}.summary{display:flex;align-items:center;gap:12px;padding:14px 16px;background:#fff;border:1px solid #dce1eb;border-radius:11px;margin-bottom:18px}.summary strong{font-size:15px}.dot{width:10px;height:10px;border-radius:50%;background:#aab2c2}.dot.ok{background:#42a779}.dot.fail{background:#d85563}.sessions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.session{background:#fff;border:1px solid #dce1eb;border-radius:11px;overflow:hidden}.session header{display:flex;justify-content:space-between;align-items:center;padding:13px 15px;border-bottom:1px solid #edf0f5}.session header span{font-size:11px;color:#7c8597}.session-body{padding:12px 15px;min-height:176px}.check{display:flex;gap:8px;align-items:flex-start;padding:6px 0;font-size:12px;border-bottom:1px solid #f0f2f6}.check:last-child{border-bottom:0}.check .mark{width:18px;height:18px;display:grid;place-items:center;border-radius:50%;font-size:11px;font-weight:700;flex:0 0 auto}.check.pass .mark{color:#287d58;background:#e1f5ea}.check.fail .mark{color:#b6374b;background:#ffe7eb}.check.pending .mark{color:#7a8395;background:#eef1f6}.check small{display:block;color:#8b94a4;font-size:10px;line-height:1.4}.log{margin-top:18px;background:#1c2230;color:#d8ddec;border-radius:11px;padding:14px 16px;min-height:100px;max-height:260px;overflow:auto;font:11px/1.6 Consolas,"Cascadia Code",monospace;white-space:pre-wrap}.note{margin-top:18px;padding:13px 15px;background:#fff9e6;border:1px solid #f0dfaa;border-radius:10px;color:#6e5a24;font-size:12px}.hidden-frame{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;border:0}@media(max-width:720px){.sessions{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <section class="intro">
+    <h1>Qtools 插件隔离验证</h1>
+    <p>这是协议 B 阶段的独立实验页。两个插件会话运行在没有 <code>allow-same-origin</code> 的 sandbox iframe 中，只通过专属 MessagePort 与宿主通信。</p>
+  </section>
+  <div class="actions"><button class="button primary" id="run">重新运行验证</button><button class="button" id="clear">清空日志</button></div>
+  <div class="summary"><span class="dot" id="summary-dot"></span><strong id="summary-title">等待验证</strong><span id="summary-detail"></span></div>
+  <section class="sessions" id="sessions"></section>
+  <pre class="log" id="log" aria-live="polite"></pre>
+  <div class="note">实验结果只代表当前浏览器环境。通过后仍需在 Tauri WebView、发布构建和真实插件包加载路径中重复验证；本页不会安装插件，也不会调用真实系统权限。</div>
+  <script src="./harness.js"></script>
+</body>
+</html>

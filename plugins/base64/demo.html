@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Qtools Base64 插件 MVP 预览</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { margin: 0; padding: 24px; color: #222834; background: #eef0f5; font: 14px/1.5 "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+      main { max-width: 980px; margin: 0 auto; }
+      h1 { margin: 0 0 5px; font-size: 21px; }
+      p { margin: 0 0 14px; color: #626b7b; }
+      .controls { display: grid; grid-template-columns: minmax(220px, 1fr) auto auto; gap: 8px; align-items: center; margin-bottom: 12px; }
+      input { min-width: 0; height: 38px; border: 1px solid #d2d7e1; border-radius: 8px; padding: 0 10px; font: inherit; }
+      button { height: 38px; border: 0; border-radius: 8px; padding: 0 13px; color: white; background: #526ee0; font: inherit; cursor: pointer; }
+      button.secondary { color: #34446f; background: #e0e6fc; }
+      .frame { overflow: hidden; border: 1px solid #d6dae3; border-radius: 12px; background: white; box-shadow: 0 8px 28px #202b441a; }
+      iframe { display: block; width: 100%; height: 390px; border: 0; }
+      #connection { margin-top: 10px; min-height: 20px; font-size: 12px; }
+      @media (max-width: 700px) { body { padding: 14px; } .controls { grid-template-columns: 1fr 1fr; } .controls input { grid-column: 1 / -1; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Base64 转换插件 · MVP 预览</h1>
+      <p>该页面使用隔离的 sandbox iframe 和 MessageChannel 模拟 Qtools 激活流程，不会安装插件。</p>
+      <div class="controls">
+        <input id="context-text" value="Qtools 插件协议 🧩" aria-label="传入插件的文本上下文" />
+        <button id="search-encode" type="button">搜索激活 · 编码</button>
+        <button id="panel-decode" class="secondary" type="button">超级面板激活 · 解码</button>
+      </div>
+      <div class="frame">
+        <iframe id="plugin" title="Base64 插件隔离预览" sandbox="allow-scripts" src="./dist/index.html"></iframe>
+      </div>
+      <div id="connection" role="status" aria-live="polite">正在等待插件连接…</div>
+    </main>
+    <script type="module" src="./demo.js"></script>
+  </body>
+</html>

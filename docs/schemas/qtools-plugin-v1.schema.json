@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:qtools:plugin:manifest:1",
+  "title": "Qtools Plugin Manifest v1",
+  "description": "Metadata and declarative contributions for a Qtools plugin package.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "manifestVersion",
+    "id",
+    "version",
+    "name",
+    "engines",
+    "entry",
+    "contributes"
+  ],
+  "properties": {
+    "manifestVersion": { "const": 1 },
+    "id": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.[a-z0-9]+(?:-[a-z0-9]+)*)+$"
+    },
+    "version": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+    },
+    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "description": { "type": "string", "maxLength": 240 },
+    "publisher": { "type": "string", "maxLength": 80 },
+    "engines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["qtools"],
+      "properties": {
+        "qtools": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "entry": { "$ref": "#/$defs/packagePath" },
+    "icon": { "$ref": "#/$defs/packagePath" },
+    "contributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commands"],
+      "properties": {
+        "commands": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/command" }
+        }
+      }
+    },
+    "permissions": {
+      "type": "array",
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/permission" }
+    }
+  },
+  "$defs": {
+    "packagePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "^(?!/)(?![A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9._/-]+$"
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "keywords"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 160 },
+        "keywords": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 24,
+          "items": { "type": "string", "minLength": 1, "maxLength": 48 }
+        },
+        "accepts": { "$ref": "#/$defs/acceptedContext" }
+      }
+    },
+    "acceptedContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "textMimeTypes": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 96,
+            "pattern": "^[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+$"
+          }
+        },
+        "fileExtensions": {
+          "type": "array",
+          "maxItems": 24,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 16,
+            "pattern": "^\\.[a-zA-Z0-9][a-zA-Z0-9._+-]*$"
+          }
+        },
+        "image": { "type": "boolean" }
+      }
+    },
+    "permission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "reason"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": [
+            "context.text",
+            "context.image",
+            "context.files.selected",
+            "clipboard.readText",
+            "clipboard.readImage",
+            "storage",
+            "ui.notify",
+            "shell.openUrl"
+          ]
+        },
+        "reason": { "type": "string", "minLength": 8, "maxLength": 200 }
+      }
+    }
+  }
+}
