@@ -32,6 +32,7 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
   bootstrap: Bootstrap; notify: (message: string) => void; onBack?: () => void; onTryTool?: (id: ToolId) => void;
 }) {
   const [page, setPage] = useState<Page>('general');
+  const [pluginDetailOpen, setPluginDetailOpen] = useState(false);
   const [preferences, setPreferences] = useState(bootstrap.preferences);
   const [accentDraft, setAccentDraft] = useState(bootstrap.preferences.accentColor);
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -94,6 +95,7 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       if (dropModalOpen) return;
+      if (page === 'plugins' && pluginDetailOpen) return;
       event.preventDefault();
       event.stopPropagation();
       if (hasModal) { setEditing(null); setShortcut(null); setConfirmClear(false); return; }
@@ -103,7 +105,7 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
     };
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [hasModal, dropModalOpen, recording, onBack, notify]);
+  }, [hasModal, dropModalOpen, recording, onBack, notify, page, pluginDetailOpen]);
   return <div className="settings-shell">
     <header className="settings-windowbar" onMouseDown={event => {
       if (!desktop || event.button !== 0) return;
@@ -117,14 +119,14 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
       <nav aria-label="设置导航">{pages.map(item => <button key={item.id} className={page === item.id ? 'active' : ''} onClick={() => setPage(item.id)}><item.icon size={16} />{item.title}</button>)}</nav>
       <div className="sidebar-bottom"><Keyboard size={14} />{preferences.hotkey.replaceAll('+', ' + ')}</div>
     </aside>
-    <main className="settings-main">
-      <header className="settings-heading" onMouseDown={event => {
+    <main className={`settings-main${page === 'plugins' ? ' plugin-settings-main' : ''}`}>
+      {page !== 'plugins' && <header className="settings-heading" onMouseDown={event => {
         if (!desktop || event.button !== 0) return;
         const target = event.target;
         if (target instanceof Element && target.closest('button, a, input, select, textarea, [role="button"]')) return;
         void getCurrentWindow().startDragging().catch(error => notify(errorText(error)));
-      }}><div><h1>{current.title}</h1><p>{current.description}</p></div>{onBack && <button className="button small" onClick={onBack}><ArrowLeft size={14} />返回搜索</button>}</header>
-      {!desktop && <div className="notice">浏览器预览使用示例应用。系统快捷键、索引和独立窗口请在桌面版体验。</div>}
+      }}><div><h1>{current.title}</h1><p>{current.description}</p></div>{onBack && <button className="button small" onClick={onBack}><ArrowLeft size={14} />返回搜索</button>}</header>}
+      {!desktop && page !== 'plugins' && <div className="notice">浏览器预览使用示例应用。系统快捷键、索引和独立窗口请在桌面版体验。</div>}
       {page === 'general' && <>
         {status.shortcutError && <div className="notice error">{status.shortcutError}</div>}
         <div className="settings-group">
@@ -193,7 +195,7 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
         const Glyph = id === 'json' ? Braces : id === 'time' ? Clock3 : Command;
         return <article className="catalog-card" key={id}><div className="catalog-icon"><Glyph size={24} /></div><div><h2>{toolInfo[id].title}</h2><p>{toolInfo[id].description}</p><span className="badge">支持独立窗口</span></div><button className="button small" onClick={() => void tryTool(id)}>打开<ExternalLink size={13} /></button>{entry && <Toggle checked={!entry.hidden} onChange={() => void changeVisibility(entry)} label={`启用${entry.title}`} />}</article>;
       })}</div>}
-      {page === 'plugins' && <PluginManager notify={notify} />}
+      {page === 'plugins' && <PluginManager notify={notify} onBack={onBack} onDetailChange={setPluginDetailOpen} />}
       {page === 'about' && <>
         <div className="about-brand"><BrandLogo large /><h2>Qtools</h2><span>版本 {bootstrap.version}</span><p>想到，即可到达。</p></div>
         <Row title="历史记录" description="只保存已执行入口的使用次数与时间，不保存原始搜索词。"><button className="button small" onClick={() => setConfirmClear(true)}><Trash2 size={14} />清空记录</button></Row>

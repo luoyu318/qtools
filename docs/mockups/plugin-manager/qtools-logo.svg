@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1200 1200">
+  <title>Qtools</title>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="0" y2="1200" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2e2e30"/>
+      <stop offset="1" stop-color="#19191b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="708" y1="743" x2="879" y2="915" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ff793f"/>
+      <stop offset="1" stop-color="#ff6939"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#background)" d="M270 0H930C1118 0 1200 82 1200 270V930C1200 1118 1118 1200 930 1200H270C82 1200 0 1118 0 930V270C0 82 82 0 270 0Z"/>
+  <path fill="#f6f6f5" d="M899 811A368 368 0 1 0 762 928L659 822A232 232 0 1 1 800 713Z"/>
+  <path fill="none" stroke="url(#accent)" stroke-width="97" stroke-linecap="round" d="M708 743L879 915"/>
+</svg>

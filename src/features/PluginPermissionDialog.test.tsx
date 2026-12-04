@@ -30,6 +30,60 @@ describe('host plugin permission controls', () => {
   const submit = async () => { await act(async () => { container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); }); };
   const click = async (element: Element) => { await act(async () => { (element as HTMLElement).click(); }); };
   const button = (text: string) => [...container.querySelectorAll('button')].find(element => element.textContent?.trim() === text)!;
+  const openPlugin = async (id: string, tab?: string) => {
+    await click(container.querySelector(`[data-plugin-card="${id}"]`)!);
+    if (tab) await click(button(tab));
+  };
+
+  it('opens details in the plugin workspace and preserves list filters on return', async () => {
+    const plugins: PluginDescriptor[] = [
+      { id: 'dev.example.alpha', manifestVersion: 2, version: '1.0.0', name: 'Alpha', description: 'first plugin', publisher: 'Test', enabled: true, packageHash: 'alpha', commands: [], grantedPermissions: [], permissions: [] },
+      { id: 'dev.example.beta', manifestVersion: 2, version: '1.1.0', name: 'Beta', description: 'second plugin', publisher: 'Test', enabled: false, packageHash: 'beta', commands: [], grantedPermissions: [], permissions: [] },
+    ];
+    api.request.mockImplementation(async (method: string) => method === 'list_plugins' ? plugins : []);
+    await act(async () => { root.render(<PluginManager notify={vi.fn()} />); });
+    const search = container.querySelector<HTMLInputElement>('[aria-label="搜索插件或命令"]')!;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'Beta'); search.dispatchEvent(new Event('input', { bubbles: true })); });
+    const disabledFilter = container.querySelectorAll('.plugin-status-filters button')[2];
+    await click(disabledFilter);
+    await openPlugin('dev.example.beta');
+    expect(container.querySelector('.plugin-detail-page')?.textContent).toContain('Beta');
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    await click(button('返回插件列表'));
+    expect(container.querySelector('.plugin-detail-page')).toBeNull();
+    expect(container.querySelector<HTMLInputElement>('[aria-label="搜索插件或命令"]')?.value).toBe('Beta');
+    expect(container.querySelectorAll('.plugin-status-filters button')[2].getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-plugin-card="dev.example.beta"]')).not.toBeNull();
+  });
+
+  it('uses Escape to return from details to the list before it can close Settings', async () => {
+    const plugin: PluginDescriptor = { id: 'dev.example.escape', manifestVersion: 2, version: '1.0.0', name: 'Escape Example', description: '', publisher: '', enabled: true, packageHash: 'package', commands: [], grantedPermissions: [], permissions: [] };
+    const detailChange = vi.fn();
+    api.request.mockImplementation(async (method: string) => method === 'list_plugins' ? [plugin] : []);
+    await act(async () => { root.render(<PluginManager notify={vi.fn()} onDetailChange={detailChange} />); });
+    await openPlugin(plugin.id);
+    expect(detailChange).toHaveBeenLastCalledWith(true);
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+    expect(container.querySelector('.plugin-detail-page')).toBeNull();
+    expect(detailChange).toHaveBeenLastCalledWith(false);
+    expect(container.querySelector('.plugin-card-grid')).not.toBeNull();
+  });
+
+  it('returns to the list if the plugin currently open is uninstalled', async () => {
+    const plugin: PluginDescriptor = { id: 'dev.example.remove', manifestVersion: 2, version: '1.0.0', name: 'Remove Example', description: '', publisher: '', enabled: true, packageHash: 'package', commands: [], grantedPermissions: [], permissions: [] };
+    let installed = true;
+    api.request.mockImplementation(async (method: string) => {
+      if (method === 'list_plugins') return installed ? [plugin] : [];
+      if (method === 'uninstall_plugin') { installed = false; return undefined; }
+      return [];
+    });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await act(async () => { root.render(<PluginManager notify={vi.fn()} />); });
+    await openPlugin(plugin.id);
+    await click(button('卸载插件'));
+    expect(container.querySelector('.plugin-detail-page')).toBeNull();
+    expect(container.textContent).toContain('从第一个小工具开始');
+  });
 
   it('keeps broad filesystem access off until the user explicitly selects it', async () => {
     await act(async () => { root.render(<PluginPermissionDialog name="example" version="1.2.3" pluginId="dev.example.plugin" packageHash={'a'.repeat(64)} permission={{ id: 'fs.read', reason: '读取用户授权范围中的文件' }} session proposed={{ kind: 'all-user-accessible' }} onApprove={approved} onCancel={cancelled} />); });
@@ -86,7 +140,7 @@ describe('host plugin permission controls', () => {
     const grant: PluginGrant = { grantId: 'grant-one', pluginId: plugin.id, packageHash: 'old-package', permission: 'fs.read', scope: { kind: 'paths', paths: ['D:\\example.txt'] }, lifetime: 'persistent', revision: 1, createdAt: Date.now() };
     api.request.mockImplementation(async (method: string) => method === 'list_plugins' ? [plugin] : method === 'list_plugin_grants' ? [grant] : undefined);
     await act(async () => { root.render(<PluginManager notify={vi.fn()} />); });
-    await click(button('权限中心'));
+    await openPlugin(plugin.id, '权限与范围');
     expect(container.textContent).toContain('插件已更新，需要重新授权');
     expect(container.textContent).toContain('D:\\\\example.txt');
     await click(button('撤销'));
@@ -103,10 +157,11 @@ describe('host plugin permission controls', () => {
     });
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     await act(async () => { root.render(<PluginManager notify={vi.fn()} />); });
-    await click(button('权限中心')); await click(button('运行诊断与备份'));
+    await openPlugin(plugin.id, '诊断与数据'); await click(button('运行诊断与备份'));
     expect(container.textContent).toContain('network.download');
     await click(button('取消任务'));
     expect(api.request).toHaveBeenCalledWith('cancel_plugin_task', { pluginId: plugin.id, taskId: 'task-one' });
+    await click(button('权限与范围'));
     await click(button('管理服务凭据'));
     expect(container.textContent).toContain('service-key');
     expect(container.textContent).toContain('https://example.com');
@@ -181,7 +236,7 @@ describe('host plugin permission controls', () => {
     api.request.mockImplementation(async (method: string) => method === 'list_plugins' ? [installed] : method === 'list_plugin_data_backups' ? [{ id: 'backup-one', createdAt: Date.now(), version: '0.9.0' }] : method === 'plugin_diagnostics' ? {} : []);
     const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(false);
     await act(async () => { root.render(<PluginManager notify={vi.fn()} />); });
-    await click(button('权限中心')); await click(button('运行诊断与备份')); await click(button('恢复数据备份'));
+    await openPlugin(installed.id, '诊断与数据'); await click(button('运行诊断与备份')); await click(button('恢复数据备份'));
     expect(confirmation).toHaveBeenCalledWith(expect.stringContaining('当前运行中的插件会话将结束'));
     expect(api.request.mock.calls.some(([method]) => method === 'restore_plugin_data_backup')).toBe(false);
     confirmation.mockReturnValue(true); await click(button('恢复数据备份'));

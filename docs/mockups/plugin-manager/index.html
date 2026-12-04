@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Qtools 插件管理原型</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;color:#24252b;background:#e9ebef;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}button{font:inherit;cursor:pointer}button:focus-visible,a:focus-visible{outline:3px solid #aaa0ef;outline-offset:3px}button:disabled{cursor:default}svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.topbar{height:74px;padding:0 25px;display:flex;align-items:center;justify-content:space-between;gap:20px;background:#fafbfc;border-bottom:1px solid #dadde4}.identity{display:flex;gap:10px;align-items:center;flex-shrink:0}.identity img{width:32px;height:32px}.identity strong{font-size:14px;font-weight:650;display:block;letter-spacing:-.3px}.identity small{font-size:10px;color:#9396a0;display:block;margin-top:1px;letter-spacing:.5px}.tabs{display:flex;gap:4px;border:1px solid #e0e2e8;border-radius:9px;padding:4px;background:#eff0f4}.tabs button{border:0;color:#737680;background:transparent;padding:7px 13px;border-radius:6px;font-size:12px;white-space:nowrap;transition:background .16s,box-shadow .16s}.tabs button:hover{color:#2b2936}.tabs button.active{background:white;color:#5542a5;box-shadow:0 1px 4px #20233915;font-weight:600}.tabs em{font-style:normal;display:inline-grid;place-items:center;width:18px;height:18px;margin-right:5px;border:1px solid #dfe0e6;border-radius:4px;color:#868994;font-size:10px}.tabs .active em{background:#eeebfb;border-color:#ded6fa;color:#7560bd}.tools{display:flex;gap:7px;flex-shrink:0}.tool{border:1px solid #dce0e6;border-radius:7px;padding:7px 10px;display:flex;gap:6px;align-items:center;background:transparent;color:#626672;font-size:11px}.tool:hover,.tool[aria-pressed=true]{border-color:#a69ccf;background:#f0ecfa;color:#64519b}.direction{max-width:1440px;margin:0 auto;padding:14px 25px 12px;display:flex;align-items:center;justify-content:space-between;gap:15px;min-height:60px}.direction strong{font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:7px}.direction strong::before{content:"";width:5px;height:5px;border-radius:100%;background:#8b75cc}.direction p{font-size:11px;line-height:1.7;color:#7c818e;margin:3px 0 0 12px}.hint{display:flex;gap:6px;align-items:center;color:#9297a2;font-size:10px;white-space:nowrap}.hint kbd{font:10px "Segoe UI",sans-serif;border:1px solid #cfd3dc;border-radius:4px;background:#f4f5f7;min-width:17px;text-align:center;box-shadow:0 1px 0 #d2d5dc}.stage{padding:0 20px 18px;max-width:1460px;margin:auto}.frame-shell{margin:auto;width:100%;height:calc(100dvh - 154px);min-height:580px;border-radius:12px;overflow:hidden;background:white;border:1px solid #cfd3dc;box-shadow:0 10px 35px #1e263518;transition:max-width .2s}.frame-shell.compact{max-width:900px}.frame-shell iframe{width:100%;height:100%;display:block;border:0;background:#fafafa}.compare-grid{display:none;grid-template-columns:repeat(3,minmax(0,1fr));gap:17px;padding-top:10px}.compare-grid.visible{display:grid}.compare-card{background:#f9fafb;border:1px solid #d5d9e1;border-radius:12px;overflow:hidden;box-shadow:0 5px 20px #1e263508}.compare-title{display:flex;align-items:center;gap:8px;padding:15px 16px;border-bottom:1px solid #e2e5eb}.compare-title>span{width:25px;height:25px;border-radius:7px;background:#eeebf7;color:#7360a5;display:grid;place-items:center;font-size:11px;font-weight:650}.compare-title strong{font-size:12px}.compare-title button{margin-left:auto;border:0;color:#6d5aab;background:transparent;font-size:11px;display:flex;gap:4px;align-items:center}.mini-viewport{position:relative;overflow:hidden;width:100%;background:#fff;pointer-events:none;aspect-ratio:1160/800}.mini-viewport iframe{position:absolute;top:0;left:0;width:1160px;height:800px;transform-origin:top left;border:0;transform:scale(var(--scale,.3))}.compare-notes{padding:15px 17px 20px;min-height:132px}.compare-notes p{font-size:11px;line-height:1.9;margin:0;color:#747986}.compare-notes strong{display:block;margin-bottom:7px;font-size:12px;color:#3e424d}.footnote{font-size:10px;color:#9398a3;display:none;text-align:center;padding:20px 0 4px}.popover{position:fixed;right:25px;top:66px;z-index:5;width:300px;padding:17px 19px;background:white;border:1px solid #e0e2e8;border-radius:11px;box-shadow:0 12px 40px #20233a20}.popover[hidden]{display:none}.popover strong{font-size:12px}.popover ol{padding-left:17px;margin:10px 0 0;color:#727784;font-size:11px;line-height:2.1}.popover small{display:block;font-size:10px;margin-top:10px;color:#9a9da5;line-height:1.8}.sr-only{position:absolute;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;width:1px;height:1px;padding:0;border:0}body.dark .stage .frame-shell{border-color:#33383e;box-shadow:0 10px 35px #151b2c22}@media(min-width:1650px){.frame-shell{max-width:1400px}}@media(max-width:1100px){.topbar{padding:0 17px;gap:12px}.identity small{font-size:9px}.identity strong{font-size:12px}.tabs button{padding:7px 10px}.tool span{display:none}.direction{padding-left:20px;padding-right:20px}.stage{padding-left:13px;padding-right:13px}.compare-grid{gap:10px}.compare-title{padding:12px}.compare-title strong{font-size:11px}.compare-title button{font-size:10px}.compare-notes{padding:12px}}@media(max-width:760px){.topbar{height:auto;min-height:110px;flex-wrap:wrap;gap:10px;padding:14px}.identity{flex:1}.tabs{order:3;width:100%;justify-content:center}.tabs button{flex:1;font-size:11px;padding:6px}.tool{padding:6px}.direction{padding:12px 15px;align-items:flex-start}.direction p{font-size:10px}.hint{display:none}.frame-shell{height:calc(100dvh - 195px);min-height:590px;border-radius:9px}.stage{padding:0 8px 12px}.compare-grid{grid-template-columns:1fr;max-width:560px;margin:auto}.compare-notes{min-height:auto}.popover{right:14px;top:55px;max-width:calc(100vw - 28px)}.compare-title strong{font-size:13px}.compare-title button{font-size:12px}}
+    .sr-only{top:0;left:0;margin:-1px}
+    @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="identity"><img src="qtools-logo.svg" alt="Qtools"><div><strong>插件管理 · 设计提案</strong><small>QTOOLS / INTERACTIVE CONCEPTS</small></div></div>
+    <nav class="tabs" aria-label="选择设计方案">
+      <button class="active" data-design="a" aria-pressed="true"><em>A</em>轻盈卡片</button>
+      <button data-design="b" aria-pressed="false"><em>B</em>双栏工作区</button>
+      <button data-design="c" aria-pressed="false"><em>C</em>深色管理台</button>
+    </nav>
+    <div class="tools">
+      <button class="tool" id="compare-button" aria-pressed="false" title="三版并排比较" aria-label="三版并排比较"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m6-16v16"/></svg><span>三版对照</span></button>
+      <button class="tool" id="compact-button" aria-pressed="false" title="切换为 900 像素紧凑窗口" aria-label="切换紧凑窗口预览"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
+      <button class="tool" id="help-button" aria-expanded="false" aria-controls="help-panel" title="体验提示" aria-label="体验提示"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 .5c0 1.5-2.5 2-2.5 3.5m0 3h.01"/></svg></button>
+    </div>
+  </header>
+  <div class="direction">
+    <div><strong id="direction-title">A / 让浏览和日常开关更轻松</strong><p id="direction-copy">卡片突出插件用途与状态，点击卡片进入独立详情页。</p></div>
+    <span class="hint">切换方案 <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><span> · 示例数据</span></span>
+  </div>
+  <main class="stage">
+    <div class="frame-shell" id="frame-shell"><iframe id="main-frame" src="cards.html" title="A 轻盈卡片：Qtools 插件管理交互原型"></iframe></div>
+    <div class="compare-grid" id="compare-grid" aria-label="三种布局对照">
+      <article class="compare-card"><header class="compare-title"><span>A</span><strong>轻盈卡片</strong><button data-open="a">进入体验 <svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button></header><div class="mini-viewport"><iframe loading="lazy" data-src="cards.html" title="轻盈卡片缩略预览" tabindex="-1" aria-hidden="true"></iframe></div><div class="compare-notes"><strong>以插件用途为中心</strong><p>卡片浏览，状态一眼可见。<br>点击卡片进入独立详情页，权限与诊断分栏目查看。</p></div></article>
+      <article class="compare-card"><header class="compare-title"><span>B</span><strong>双栏工作区</strong><button data-open="b">进入体验 <svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button></header><div class="mini-viewport"><iframe loading="lazy" data-src="split.html" title="双栏工作区缩略预览" tabindex="-1" aria-hidden="true"></iframe></div><div class="compare-notes"><strong>选择和配置始终在同一屏</strong><p>左侧切换插件，右侧管理详情。<br>更适合反复调整权限、查看授权范围，减少来回打开弹窗。</p></div></article>
+      <article class="compare-card"><header class="compare-title"><span>C</span><strong>深色管理台</strong><button data-open="c">进入体验 <svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button></header><div class="mini-viewport"><iframe loading="lazy" data-src="console.html" title="深色管理台缩略预览" tabindex="-1" aria-hidden="true"></iframe></div><div class="compare-notes"><strong>在一屏内掌握更多插件</strong><p>紧凑列表，突出状态和待处理事项。<br>活动记录与管理操作集中，适合插件较多、重视运行情况的使用方式。</p></div></article>
+    </div>
+    <div class="footnote" id="footnote">三版均为可点击 HTML 原型。进入任一方案，可体验搜索、筛选、启停、权限管理与安装流程。</div>
+  </main>
+  <aside class="popover" id="help-panel" hidden>
+    <strong>建议这样体验</strong>
+    <ol><li>搜索插件，切换已启用 / 已停用。</li><li>打开 HTTP 请求，查看权限与资源范围。</li><li>点击本地安装，使用示例包走完检查流程。</li><li>切换到 900px 紧凑窗口，对比空间利用。</li></ol>
+    <small>全部操作仅改变当前原型的示例状态，不会安装、卸载或授权真实插件。刷新页面可重置。</small>
+  </aside>
+  <p class="sr-only" aria-live="polite" id="announcement"></p>
+  <script>
+    const designs={a:{file:'cards.html',title:'A / 让浏览和日常开关更轻松',copy:'卡片突出插件用途与状态，点击卡片进入独立详情页。',label:'A 轻盈卡片'},b:{file:'split.html',title:'B / 让插件切换与权限配置保持连贯',copy:'左侧插件列表，右侧固定详情区。概览、权限、诊断与数据各有位置，减少反复展开。',label:'B 双栏工作区'},c:{file:'console.html',title:'C / 在一屏里看清状态与待处理事项',copy:'紧凑列表承载更多插件，资源摘要和活动记录就近呈现，适合集中管理。',label:'C 深色管理台'}};
+    const frame=document.querySelector('#main-frame'),shell=document.querySelector('#frame-shell'),grid=document.querySelector('#compare-grid');
+    let current='a',comparing=false,compact=false;
+    function fitFrame(){if(!shell.hidden)shell.style.height=Math.max(580,window.innerHeight-shell.getBoundingClientRect().top-18)+'px';}
+    function switchDesign(key,updateHash=true){
+      if(!designs[key])return;
+      const next=designs[key];
+      if(current!==key||!frame.getAttribute('src'))frame.src=next.file;
+      current=key;comparing=false;
+      frame.title=next.label+'：Qtools 插件管理交互原型';
+      document.querySelector('#direction-title').textContent=next.title;
+      document.querySelector('#direction-copy').textContent=next.copy;
+      document.querySelectorAll('[data-design]').forEach(button=>{const active=button.dataset.design===key;button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));});
+      shell.hidden=false;grid.classList.remove('visible');document.querySelector('#footnote').style.display='none';
+      document.querySelector('#compare-button').setAttribute('aria-pressed','false');document.querySelector('#compact-button').disabled=false;
+      document.body.classList.toggle('dark',key==='c');
+      fitFrame();
+      document.querySelector('#announcement').textContent='已切换到'+next.label;
+      if(updateHash)history.replaceState(null,'','#'+key);
+    }
+    function toggleComparison(){
+      if(comparing){switchDesign(current);return;}
+      comparing=true;shell.hidden=true;grid.classList.add('visible');document.querySelector('#footnote').style.display='block';
+      document.querySelector('#direction-title').textContent='同一组插件，三种管理方式';
+      document.querySelector('#direction-copy').textContent='先比较整体布局，再进入单版体验。三版均包含安装检查、启停、权限和诊断入口。';
+      document.querySelector('#compare-button').setAttribute('aria-pressed','true');document.querySelector('#compact-button').disabled=true;
+      document.querySelectorAll('[data-design]').forEach(button=>{button.classList.remove('active');button.setAttribute('aria-pressed','false');});
+      grid.querySelectorAll('[data-src]').forEach(preview=>{if(!preview.getAttribute('src'))preview.src=preview.dataset.src;});
+      history.replaceState(null,'','#compare');
+    }
+    document.querySelectorAll('[data-design]').forEach(button=>button.addEventListener('click',()=>switchDesign(button.dataset.design)));
+    document.querySelectorAll('[data-open]').forEach(button=>button.addEventListener('click',()=>switchDesign(button.dataset.open)));
+    document.querySelector('#compare-button').addEventListener('click',toggleComparison);
+    document.querySelector('#compact-button').addEventListener('click',event=>{compact=!compact;shell.classList.toggle('compact',compact);event.currentTarget.setAttribute('aria-pressed',String(compact));event.currentTarget.title=compact?'恢复自适应窗口':'切换为 900 像素紧凑窗口';});
+    const help=document.querySelector('#help-panel'),helpButton=document.querySelector('#help-button');
+    function closeHelp(){help.hidden=true;helpButton.setAttribute('aria-expanded','false');}
+    helpButton.addEventListener('click',()=>{help.hidden=!help.hidden;helpButton.setAttribute('aria-expanded',String(!help.hidden));});
+    document.addEventListener('click',event=>{if(!help.hidden&&!help.contains(event.target)&&!helpButton.contains(event.target))closeHelp();});
+    document.addEventListener('keydown',event=>{if(event.key==='Escape'){closeHelp();return;}if(event.altKey||event.ctrlKey||event.metaKey||event.target.closest('input,textarea,select,[contenteditable]'))return;const key={'1':'a','2':'b','3':'c'}[event.key];if(key)switchDesign(key);});
+    const observer=new ResizeObserver(entries=>entries.forEach(entry=>entry.target.style.setProperty('--scale',entry.contentRect.width/1160)));
+    document.querySelectorAll('.mini-viewport').forEach(viewport=>observer.observe(viewport));
+    window.addEventListener('resize',fitFrame);
+    window.addEventListener('hashchange',()=>{const key=location.hash.slice(1);if(key==='compare'){if(!comparing)toggleComparison();}else if(designs[key])switchDesign(key,false);});
+    if(location.hash==='#compare')toggleComparison();else if(designs[location.hash.slice(1)])switchDesign(location.hash.slice(1),false);else switchDesign('a',false);
+  </script>
+</body>
+</html>

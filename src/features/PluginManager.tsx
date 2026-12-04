@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Check, PackageOpen, Puzzle, Trash2, Upload, ShieldCheck, Activity } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Activity, ArrowLeft, Check, Command, MoreHorizontal, PackageOpen, Puzzle, Search, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { useEvent } from '../hooks';
 import { desktop, errorText, request } from '../services/api';
 import { permissionNames, PluginPermissionDialog } from './PluginPermissionDialog';
@@ -43,8 +43,20 @@ export function pluginVersionOrder(left: string, right: string): number {
 
 const resourcePermission = (id: string) => id.startsWith('fs.') || id.startsWith('network.') || id === 'credentials.use' || id === 'process.execute';
 const lifetimeName = (value: string) => value === 'once' ? '仅下次操作' : value === 'session' ? '本次会话' : '持续允许';
+const detailRoute = (id: string, tab: PluginDetailTab) => `#plugin/${encodeURIComponent(id)}/${tab}`;
+function readDetailRoute(): { id: string; tab: PluginDetailTab } | null {
+  const match = window.location.hash.match(/^#plugin\/([^/]+)\/(overview|permissions|diagnostics)$/);
+  if (!match) return null;
+  try { return { id: decodeURIComponent(match[1]), tab: match[2] as PluginDetailTab }; }
+  catch { return null; }
+}
+function clearDetailRoute() {
+  if (window.location.hash.startsWith('#plugin/')) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+}
 
-function PluginAccessPanel({ plugin, notify, reload }: { plugin: PluginDescriptor; notify: (message: string) => void; reload: () => Promise<void> }) {
+type PluginDetailTab = 'overview' | 'permissions' | 'diagnostics';
+
+function PluginAccessPanel({ plugin, notify, reload, updateGrant, section }: { plugin: PluginDescriptor; notify: (message: string) => void; reload: () => Promise<unknown>; updateGrant: (plugin: PluginDescriptor, permissionId: string) => Promise<void>; section: Exclude<PluginDetailTab, 'overview'> }) {
   const [grants, setGrants] = useState<PluginGrant[]>([]);
   const [diagnostic, setDiagnostic] = useState<PluginDiagnostic | null>(null);
   const [backups, setBackups] = useState<{ id: string; createdAt: number; version: string }[]>([]);
@@ -125,64 +137,183 @@ function PluginAccessPanel({ plugin, notify, reload }: { plugin: PluginDescripto
     catch (error) { notify(errorText(error)); }
     finally { setBusy(false); }
   };
+  const togglePermission = async (permissionId: string) => {
+    setBusy(true);
+    try { await updateGrant(plugin, permissionId); }
+    finally { setBusy(false); }
+  };
 
   return <>
-    <div className="plugin-resource-grants" aria-label={`${plugin.name}资源授权`}>
-      <p className="plugin-grant-empty">资源授权与当前插件包内容绑定。网络与文件组合授权可能允许插件将读取的数据发送出去。</p>
-      {grants.length ? grants.map(grant => {
-        const expired = Boolean(grant.expiresAt && grant.expiresAt <= Date.now());
-        const stale = grant.packageHash !== plugin.packageHash;
-        return <div className={`plugin-resource-grant${expired || stale ? ' stale' : ''}`} key={grant.grantId}>
-          <div><strong>{permissionNames[grant.permission] || grant.permission}</strong><code>{JSON.stringify(grant.scope, null, 2)}</code><small>{lifetimeName(grant.lifetime)}{grant.expiresAt ? ` · 到期：${new Date(grant.expiresAt).toLocaleString()}` : ''}{expired ? ' · 已到期' : ''}{stale ? ' · 插件已更新，需要重新授权' : ''}{grant.sessionId ? ` · 会话 ${grant.sessionId}` : ''}</small></div>
-          <button className="button small" disabled={busy} onClick={() => void revoke(grant.grantId)}>撤销</button>
-        </div>;
-      }) : <p className="plugin-grant-empty">尚无资源授权。插件只能调用已批准的能力与范围。</p>}
-      <label>添加授权<select aria-label={`为${plugin.name}选择权限`} value="" disabled={busy} onChange={event => setPermission(plugin.permissions.find(item => item.id === event.target.value) ?? null)}><option value="">选择插件声明的权限…</option>{plugin.permissions.map(item => <option key={item.id} value={item.id}>{permissionNames[item.id] || item.id}</option>)}</select></label>
-    </div>
-    <div className="plugin-platform-actions"><button className="button small" disabled={busy} onClick={() => void inspect()}><Activity size={13} />{busy ? '正在读取…' : '运行诊断与备份'}</button>{plugin.permissions.some(item => item.id === 'credentials.use') && <button className="button small" onClick={() => void toggleCredentials()}>管理服务凭据</button>}</div>
-    {credentials && <form className="plugin-diagnostics plugin-credential-form" onSubmit={event => { event.preventDefault(); void saveCredential(); }}>
-      <h3>由 Qtools 保存的服务凭据</h3><p>密钥只注入到指定来源的网络请求，插件无法读取密钥原文。</p>
-      {savedCredentials.length ? savedCredentials.map(saved => <div className="plugin-credential-row" key={saved.credentialId}><div><strong>{saved.credentialId}</strong><code>{saved.origin} · {saved.headerName}</code>{saved.packageHash !== plugin.packageHash && <small>插件内容已更新，需要重新保存并授权</small>}</div><button type="button" className="button small" disabled={busy} onClick={() => void deleteCredential(saved.credentialId)}>删除凭据</button></div>) : <p>尚未保存服务凭据。</p>}
-      <label>凭据 ID<input value={credentialId} onChange={event => setCredentialId(event.target.value)} autoComplete="off" /></label>
-      <label>来源<input value={origin} onChange={event => setOrigin(event.target.value)} placeholder="https://api.example.com" autoComplete="off" /></label>
-      <label>请求头<input value={headerName} onChange={event => setHeaderName(event.target.value)} autoComplete="off" /></label>
-      <label>密钥<input type="password" value={secret} onChange={event => setSecret(event.target.value)} autoComplete="new-password" /></label>
-      <button className="button primary small" type="submit" disabled={busy}>保存凭据</button>
-    </form>}
-    {diagnostic && <section className="plugin-diagnostics" aria-label={`${plugin.name}运行诊断`}>
-      <header><h3>运行诊断</h3><button className="button small" onClick={exportDiagnostic}>导出诊断</button><button className="button small" onClick={() => { void navigator.clipboard.writeText(JSON.stringify(diagnostic, null, 2)).then(() => notify('诊断信息已复制。')).catch(error => notify(errorText(error))); }}>复制诊断</button><button className="button small" onClick={() => setDiagnostic(null)}>收起</button></header>
-      <p>包含任务、错误码、时间和耗时等元数据；不包含请求正文、文件内容或密钥。</p><pre>{JSON.stringify(diagnostic, null, 2)}</pre>
-      <h3>运行事件</h3>{diagnostic.runtime?.length ? diagnostic.runtime.slice().reverse().map((report, index) => <div className="plugin-running-task" key={`${report.sessionId}-${report.time}-${index}`}><code>{report.kind} · {new Date(report.time).toLocaleString()}</code><small>{JSON.stringify(report.metadata)}</small></div>) : <p>没有记录到运行时错误或 console 元数据。</p>}
-      <h3>正在运行的任务</h3>{diagnostic.tasks?.length ? diagnostic.tasks.map(task => {
-        const taskId = task.taskId || task.id;
-        return <div className="plugin-running-task" key={taskId}><code>{task.method || '插件任务'}{taskId ? ` · ${taskId}` : ''}</code>{taskId && <button className="button small" disabled={busy} onClick={() => void cancelTask(taskId)}>取消任务</button>}</div>;
-      }) : <p>当前没有正在运行的任务。</p>}
-      <h3>插件数据备份</h3>{backups.length ? backups.map(backup => <div key={backup.id}><span>v{backup.version} · {new Date(backup.createdAt).toLocaleString()}</span><button className="button small" disabled={busy} onClick={() => void restore(backup.id)}>恢复数据备份</button></div>) : <p>尚无升级数据备份。</p>}
-    </section>}
+    {section === 'permissions' && <>
+      <div className="plugin-permission-summary">
+        <div><h3>插件权限</h3><p>能力开关控制插件可调用的功能，网络、文件与程序执行还需要单独批准资源范围。</p></div>
+        {plugin.permissions.length ? plugin.permissions.map(item => <div className="plugin-installed-permissions-row" key={item.id}>
+          <span><b>{permissionNames[item.id] || item.id}</b><small>{item.reason}</small><code>{item.id}</code></span>
+          <Toggle checked={plugin.grantedPermissions.includes(item.id)} onChange={() => void togglePermission(item.id)} label={`授权${plugin.name}：${item.id}`} disabled={busy} />
+        </div>) : <p className="plugin-grant-empty">此插件没有声明额外权限。</p>}
+      </div>
+      {plugin.manifestVersion === 2 && <div className="plugin-resource-grants" aria-label={`${plugin.name}资源授权`}>
+        <div className="plugin-detail-section-heading"><div><h3>资源范围</h3><p>授权与当前插件包内容绑定。网络与文件组合授权可能允许插件将读取的数据发送出去。</p></div></div>
+        {grants.length ? grants.map(grant => {
+          const expired = Boolean(grant.expiresAt && grant.expiresAt <= Date.now());
+          const stale = grant.packageHash !== plugin.packageHash;
+          return <div className={`plugin-resource-grant${expired || stale ? ' stale' : ''}`} key={grant.grantId}>
+            <div><strong>{permissionNames[grant.permission] || grant.permission}</strong><code>{JSON.stringify(grant.scope, null, 2)}</code><small>{lifetimeName(grant.lifetime)}{grant.expiresAt ? ` · 到期：${new Date(grant.expiresAt).toLocaleString()}` : ''}{expired ? ' · 已到期' : ''}{stale ? ' · 插件已更新，需要重新授权' : ''}{grant.sessionId ? ` · 会话 ${grant.sessionId}` : ''}</small></div>
+            <button className="button small" disabled={busy} onClick={() => void revoke(grant.grantId)}>撤销</button>
+          </div>;
+        }) : <p className="plugin-grant-empty">尚无资源授权。插件只能调用已批准的能力与范围。</p>}
+        <label>添加资源授权<select aria-label={`为${plugin.name}选择权限`} value="" disabled={busy} onChange={event => setPermission(plugin.permissions.find(item => item.id === event.target.value) ?? null)}><option value="">选择插件声明的权限…</option>{plugin.permissions.filter(item => resourcePermission(item.id)).map(item => <option key={item.id} value={item.id}>{permissionNames[item.id] || item.id}</option>)}</select></label>
+      </div>}
+      {plugin.permissions.some(item => item.id === 'credentials.use') && <div className="plugin-platform-actions"><button className="button small" onClick={() => void toggleCredentials()}>{credentials ? '收起服务凭据' : '管理服务凭据'}</button></div>}
+      {credentials && <form className="plugin-diagnostics plugin-credential-form" onSubmit={event => { event.preventDefault(); void saveCredential(); }}>
+        <h3>由 Qtools 保存的服务凭据</h3><p>密钥只注入到指定来源的网络请求，插件无法读取密钥原文。</p>
+        {savedCredentials.length ? savedCredentials.map(saved => <div className="plugin-credential-row" key={saved.credentialId}><div><strong>{saved.credentialId}</strong><code>{saved.origin} · {saved.headerName}</code>{saved.packageHash !== plugin.packageHash && <small>插件内容已更新，需要重新保存并授权</small>}</div><button type="button" className="button small" disabled={busy} onClick={() => void deleteCredential(saved.credentialId)}>删除凭据</button></div>) : <p>尚未保存服务凭据。</p>}
+        <label>凭据 ID<input value={credentialId} onChange={event => setCredentialId(event.target.value)} autoComplete="off" /></label>
+        <label>来源<input value={origin} onChange={event => setOrigin(event.target.value)} placeholder="https://api.example.com" autoComplete="off" /></label>
+        <label>请求头<input value={headerName} onChange={event => setHeaderName(event.target.value)} autoComplete="off" /></label>
+        <label>密钥<input type="password" value={secret} onChange={event => setSecret(event.target.value)} autoComplete="new-password" /></label>
+        <button className="button primary small" type="submit" disabled={busy}>保存凭据</button>
+      </form>}
+    </>}
+    {section === 'diagnostics' && <>
+      <div className="plugin-platform-actions"><button className="button small" disabled={busy} onClick={() => void inspect()}><Activity size={13} />{busy ? '正在读取…' : '运行诊断与备份'}</button></div>
+      {diagnostic && <section className="plugin-diagnostics" aria-label={`${plugin.name}运行诊断`}>
+        <header><h3>运行诊断</h3><button className="button small" onClick={exportDiagnostic}>导出诊断</button><button className="button small" onClick={() => { void navigator.clipboard.writeText(JSON.stringify(diagnostic, null, 2)).then(() => notify('诊断信息已复制。')).catch(error => notify(errorText(error))); }}>复制诊断</button><button className="button small" onClick={() => setDiagnostic(null)}>清除结果</button></header>
+        <p>包含任务、错误码、时间和耗时等元数据；不包含请求正文、文件内容或密钥。</p><pre>{JSON.stringify(diagnostic, null, 2)}</pre>
+        <h3>运行事件</h3>{diagnostic.runtime?.length ? diagnostic.runtime.slice().reverse().map((report, index) => <div className="plugin-running-task" key={`${report.sessionId}-${report.time}-${index}`}><code>{report.kind} · {new Date(report.time).toLocaleString()}</code><small>{JSON.stringify(report.metadata)}</small></div>) : <p>没有记录到运行时错误或 console 元数据。</p>}
+        <h3>正在运行的任务</h3>{diagnostic.tasks?.length ? diagnostic.tasks.map(task => {
+          const taskId = task.taskId || task.id;
+          return <div className="plugin-running-task" key={taskId}><code>{task.method || '插件任务'}{taskId ? ` · ${taskId}` : ''}</code>{taskId && <button className="button small" disabled={busy} onClick={() => void cancelTask(taskId)}>取消任务</button>}</div>;
+        }) : <p>当前没有正在运行的任务。</p>}
+      </section>}
+      <section className="plugin-diagnostics plugin-backups">
+        <h3>插件数据备份</h3>
+        {backups.length ? backups.map(backup => <div key={backup.id}><span>v{backup.version} · {new Date(backup.createdAt).toLocaleString()}</span><button className="button small" disabled={busy} onClick={() => void restore(backup.id)}>恢复数据备份</button></div>) : <p>运行诊断后会检查可恢复的升级备份。</p>}
+      </section>
+    </>}
     {permission && <PluginPermissionDialog name={plugin.name} version={plugin.version} packageHash={plugin.packageHash} pluginId={plugin.id} permission={permission}
       hasNetworkAndFiles={plugin.permissions.some(item => item.id === 'network.request') && plugin.permissions.some(item => item.id === 'fs.read' || item.id === 'context.files.selected')}
       onApprove={async spec => { await request('grant_plugin_permission', { pluginId: plugin.id, spec }); setPermission(null); await load(); await reload(); notify('资源授权已保存。'); }} onCancel={() => setPermission(null)} />}
   </>;
 }
 
-export function PluginManager({ notify }: { notify: (message: string) => void }) {
+export function PluginManager({ notify, onBack, onDetailChange }: { notify: (message: string) => void; onBack?: () => void; onDetailChange?: (open: boolean) => void }) {
   const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
   const [inspected, setInspected] = useState<InspectedPlugin | null>(null);
   const [packageBase64, setPackageBase64] = useState('');
   const [grants, setGrants] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [expanded, setExpanded] = useState<string[]>([]);
+  const [selectedPluginId, setSelectedPluginId] = useState<string | null>(null);
+  const selectedPluginRef = useRef<string | null>(null);
+  const [detailTab, setDetailTab] = useState<PluginDetailTab>('overview');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all');
+  const [query, setQuery] = useState('');
+  const [sortBy, setSortBy] = useState<'recent' | 'name'>('recent');
+  const [pluginsLoaded, setPluginsLoaded] = useState(false);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const detailBackRef = useRef<HTMLButtonElement>(null);
+  const listScrollTop = useRef(0);
+  const returnFocusId = useRef<string | null>(null);
+  const cardRefs = useRef(new Map<string, HTMLButtonElement>());
   const [allowDowngrade, setAllowDowngrade] = useState(false);
   const [devReinstall, setDevReinstall] = useState(false);
   const [resetData, setResetData] = useState(false);
-  const load = () => request<PluginDescriptor[]>('list_plugins').then(setPlugins).catch(error => notify(errorText(error)));
+  const setActivePlugin = (id: string | null, tab: PluginDetailTab = 'overview') => {
+    selectedPluginRef.current = id;
+    setSelectedPluginId(id);
+    setDetailTab(tab);
+    onDetailChange?.(Boolean(id));
+  };
+  const load = () => request<PluginDescriptor[]>('list_plugins').then(next => {
+    const safePlugins = Array.isArray(next) ? next : [];
+    setPlugins(safePlugins);
+    setPluginsLoaded(true);
+    if (selectedPluginRef.current && !safePlugins.some(item => item.id === selectedPluginRef.current)) {
+      clearDetailRoute(); setActivePlugin(null); requestAnimationFrame(() => { if (workspaceRef.current) workspaceRef.current.scrollTop = listScrollTop.current; });
+    }
+    return safePlugins;
+  }).catch(error => { setPluginsLoaded(true); notify(errorText(error)); return []; });
   useEffect(() => { void load(); }, []);
   useEvent('plugins-changed', () => { void load(); });
+
+  useEffect(() => {
+    if (!pluginsLoaded) return;
+    const syncRoute = () => {
+      const route = readDetailRoute();
+      if (route && plugins.some(item => item.id === route.id)) {
+        if (!selectedPluginRef.current && workspaceRef.current) listScrollTop.current = workspaceRef.current.scrollTop;
+        setActivePlugin(route.id, route.tab);
+        return;
+      }
+      if (route) clearDetailRoute();
+      if (selectedPluginRef.current) {
+        setActivePlugin(null);
+        requestAnimationFrame(() => {
+          if (workspaceRef.current) workspaceRef.current.scrollTop = listScrollTop.current;
+          const previous = returnFocusId.current ? cardRefs.current.get(returnFocusId.current) : null;
+          previous?.focus();
+        });
+      }
+    };
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    syncRoute();
+    return () => { window.removeEventListener('popstate', syncRoute); window.removeEventListener('hashchange', syncRoute); };
+  }, [plugins, pluginsLoaded]);
+
+  useEffect(() => {
+    if (!selectedPluginId) return;
+    const frame = requestAnimationFrame(() => detailBackRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [selectedPluginId]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !selectedPluginRef.current || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      event.preventDefault(); event.stopImmediatePropagation();
+      returnToList();
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  });
+
+  useEffect(() => () => { onDetailChange?.(false); if (selectedPluginRef.current) clearDetailRoute(); }, [onDetailChange]);
+
+  const openDetail = (id: string, tab: PluginDetailTab = 'overview', focusTarget?: HTMLButtonElement | null) => {
+    if (!plugins.some(plugin => plugin.id === id)) return;
+    if (!selectedPluginRef.current) {
+      listScrollTop.current = workspaceRef.current?.scrollTop ?? 0;
+      returnFocusId.current = id;
+    }
+    if (focusTarget) cardRefs.current.set(id, focusTarget);
+    window.history.pushState({ ...(window.history.state || {}), qtoolsPluginDetail: true }, '', `${window.location.pathname}${window.location.search}${detailRoute(id, tab)}`);
+    setActivePlugin(id, tab);
+    requestAnimationFrame(() => { if (workspaceRef.current) workspaceRef.current.scrollTop = 0; detailBackRef.current?.focus(); });
+  };
+
+  const returnToList = () => {
+    if (!selectedPluginRef.current) return;
+    if (window.history.state?.qtoolsPluginDetail) window.history.back();
+    else clearDetailRoute();
+    setActivePlugin(null);
+    requestAnimationFrame(() => {
+      if (workspaceRef.current) workspaceRef.current.scrollTop = listScrollTop.current;
+      const previous = returnFocusId.current ? cardRefs.current.get(returnFocusId.current) : null;
+      previous?.focus();
+    });
+  };
+
+  const changeTab = (tab: PluginDetailTab) => {
+    if (!selectedPluginRef.current) return;
+    window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.search}${detailRoute(selectedPluginRef.current, tab)}`);
+    setDetailTab(tab);
+  };
 
   const inspect = async (file?: File) => {
     if (!file) return;
     if (!file.name.toLowerCase().endsWith('.qplugin')) { notify('请选择 .qplugin 插件包。'); return; }
     if (file.size > 25 * 1024 * 1024) { notify('插件包不能超过 25 MB。'); return; }
+    if (selectedPluginRef.current) { clearDetailRoute(); setActivePlugin(null); }
     setBusy(true);
     try {
       const encoded = encodeBase64(await file.arrayBuffer());
@@ -229,6 +360,21 @@ export function PluginManager({ notify }: { notify: (message: string) => void })
     finally { setBusy(false); }
   };
 
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const filteredPlugins = plugins.filter(plugin => {
+    if (statusFilter === 'enabled' && !plugin.enabled || statusFilter === 'disabled' && plugin.enabled) return false;
+    if (!normalizedQuery) return true;
+    const searchText = [plugin.name, plugin.id, plugin.description, plugin.publisher, ...plugin.commands.flatMap(command => [command.title, ...command.keywords])].join(' ').toLocaleLowerCase();
+    return searchText.includes(normalizedQuery);
+  });
+  const visiblePlugins = sortBy === 'name' ? [...filteredPlugins].sort((left, right) => left.name.localeCompare(right.name, 'zh-CN')) : filteredPlugins;
+  const selectedPlugin = plugins.find(plugin => plugin.id === selectedPluginId);
+  const enabledCount = plugins.filter(plugin => plugin.enabled).length;
+  const disabledCount = plugins.length - enabledCount;
+  const selectFile = (event: React.ChangeEvent<HTMLInputElement>) => {
+    void inspect(event.target.files?.[0]); event.currentTarget.value = '';
+  };
+
   const existing = inspected ? plugins.find(item => item.id === inspected.manifest.id) : undefined;
   const versionOrder = inspected && existing ? pluginVersionOrder(inspected.manifest.version, existing.version) : null;
   const samePackage = existing?.packageHash === inspected?.packageHash;
@@ -240,11 +386,14 @@ export function PluginManager({ notify }: { notify: (message: string) => void })
 
   return <div className="plugin-manager">
     {!desktop && <div className="notice">插件包安装、授权和运行需要 Qtools 桌面版。浏览器预览不会执行插件代码。</div>}
-    <section className="plugin-install-card">
-      <div className="plugin-install-copy"><div className="plugin-catalog-icon"><PackageOpen size={20} /></div><div><strong>安装本地插件</strong><p>检查插件清单和文件后，再选择要授予的权限。</p></div></div>
-      <label className={`button${busy ? ' disabled' : ''}`}><Upload size={14} />{busy ? '正在检查…' : '选择 .qplugin 文件'}<input type="file" accept=".qplugin" disabled={busy || !desktop} onChange={event => { void inspect(event.target.files?.[0]); event.currentTarget.value = ''; }} /></label>
-    </section>
-    {inspected && <section className="plugin-review" aria-labelledby="plugin-review-title">
+    <header className="plugin-manager-heading">
+      <div><h1>插件管理</h1><p>把顺手的能力留在这里，让每一个小工具各尽其用。</p></div>
+      <div className="plugin-manager-actions">{onBack && <button className="button small" onClick={onBack}><ArrowLeft size={14} />返回搜索</button>}
+        <label className={`button primary plugin-install-button${busy ? ' disabled' : ''}`}><Upload size={14} />{busy ? '正在检查…' : '安装本地插件'}<input type="file" accept=".qplugin" disabled={busy || !desktop} onChange={selectFile} /></label>
+      </div>
+    </header>
+    <div className="plugin-manager-workspace" ref={workspaceRef}>
+    {inspected && !selectedPlugin && <section className="plugin-review" aria-labelledby="plugin-review-title">
       <header><div><span className="badge">安装前检查</span><h2 id="plugin-review-title">{inspected.manifest.name}</h2><p>{inspected.manifest.description || '没有说明'} · {inspected.manifest.publisher || '未知发布者'} · v{inspected.manifest.version}</p></div></header>
       <div className="plugin-update-detail"><span>清单 v{inspected.manifest.manifestVersion} · SHA-256 <code>{inspected.packageHash}</code></span><span>发布者名称未经身份验证，请自行确认插件来源。</span>{existing && <><span>已安装 v{existing.version} → 本次 v{inspected.manifest.version}</span>{samePackage && <strong>相同版本和内容已经安装。</strong>}{sameVersionChanged && <label className="plugin-choice"><input type="checkbox" checked={devReinstall} onChange={event => setDevReinstall(event.target.checked)} />开发重装：允许相同版本替换不同内容，并重新确认授权</label>}{versionOrder !== null && versionOrder < 0 && <><p className="plugin-sensitive">这是版本降级。安装前会保存当前插件数据备份；不同版本的数据可能不兼容，可在运行诊断中恢复备份。</p><label className="plugin-choice"><input type="checkbox" checked={allowDowngrade} onChange={event => setAllowDowngrade(event.target.checked)} />确认降级，数据处理以下方选择为准</label></>}</>}</div>
       <div className="plugin-command-list"><strong>将添加的命令</strong>{inspected.manifest.contributes.commands.map(command => <div key={command.id}><span>{command.title}</span><code>{command.keywords.join(' · ')}</code></div>)}</div>
@@ -252,12 +401,51 @@ export function PluginManager({ notify }: { notify: (message: string) => void })
       <div className="plugin-permissions"><strong>权限（默认关闭）</strong>{(inspected.manifest.permissions ?? []).length ? inspected.manifest.permissions!.map(permission => <label className="plugin-permission" key={permission.id}><input type="checkbox" checked={grants.includes(permission.id)} onChange={() => setGrants(current => current.includes(permission.id) ? current.filter(id => id !== permission.id) : [...current, permission.id])} /><span><b>{permissionNames[permission.id] || permission.id} · {permission.id}</b><small>{permission.reason}</small>{inspected.manifest.manifestVersion === 2 && resourcePermission(permission.id) && <small>安装后仍需单独批准资源范围，勾选此项不会授予任意访问。</small>}</span></label>) : <p className="helper">此插件未申请额外权限。</p>}</div>
       <div className="plugin-review-actions"><button className="button" onClick={() => { setInspected(null); setPackageBase64(''); }}>取消</button><button className="button primary" onClick={() => void install()} disabled={busy || installBlocked}><Check size={14} />{existing ? '确认更新' : '安装插件'}</button></div>
     </section>}
-    <div className="plugin-manager-heading"><div><h2>已安装插件</h2><p>停用或撤销权限会立即结束正在运行的插件会话。</p></div><span className="badge">{plugins.length} 个</span></div>
-    {plugins.length ? <div className="plugin-installed-list">{plugins.map(plugin => <article className="plugin-installed-card" key={plugin.id}>
-      <div className="plugin-installed-top"><div className="plugin-catalog-icon"><Puzzle size={20} /></div><div className="plugin-installed-copy"><strong>{plugin.name}</strong><span>{plugin.id} · v{plugin.version}</span><small>{plugin.description}</small></div><Toggle checked={plugin.enabled} onChange={() => void updateEnabled(plugin)} label={`${plugin.enabled ? '停用' : '启用'}${plugin.name}`} disabled={busy} /><button className="icon-button" aria-label={`卸载${plugin.name}`} title="卸载" onClick={() => void uninstall(plugin)} disabled={busy}><Trash2 size={15} /></button></div>
-      <div className="plugin-installed-commands">{plugin.commands.map(command => <span className="badge" key={command.id}>{command.title}</span>)}</div>
-      {plugin.permissions.length > 0 && <div className="plugin-installed-permissions">{plugin.permissions.map(permission => <div key={permission.id}><span><b>{permissionNames[permission.id] || permission.id} · {permission.id}</b><small>{permission.reason}</small></span><Toggle checked={plugin.grantedPermissions.includes(permission.id)} onChange={() => void updateGrant(plugin, permission.id)} label={`授权${plugin.name}：${permission.id}`} disabled={busy} /></div>)}</div>}
-      {plugin.manifestVersion === 2 && <><p className="plugin-permission-help">开关控制是否允许调用能力。联网、文件和程序执行还需要下方的资源授权；关闭开关同时撤销该能力的资源授权。</p><div className="plugin-platform-actions"><button className="button small" onClick={() => setExpanded(current => current.includes(plugin.id) ? current.filter(id => id !== plugin.id) : [...current, plugin.id])}><ShieldCheck size={13} />{expanded.includes(plugin.id) ? '收起权限中心' : '权限中心'}</button></div>{expanded.includes(plugin.id) && <PluginAccessPanel plugin={plugin} notify={notify} reload={load} />}</>}
-    </article>)}</div> : <div className="empty-state plugin-empty"><PackageOpen size={28} /><strong>还没有安装插件</strong><span>可先安装仓库中的 Base64 文本转换示例包。</span></div>}
+    {!selectedPlugin && <>
+      <div className="plugin-filterbar">
+        <div className="plugin-status-filters" role="group" aria-label="插件状态筛选">
+          {([['all', '全部', plugins.length], ['enabled', '已启用', enabledCount], ['disabled', '已停用', disabledCount]] as const).map(([id, label, count]) => <button key={id} className={statusFilter === id ? 'active' : ''} aria-pressed={statusFilter === id} onClick={() => setStatusFilter(id)}>{label}<span>{count}</span></button>)}
+        </div>
+        <label className="plugin-search"><Search size={14} /><input type="search" placeholder="搜索插件或命令" aria-label="搜索插件或命令" value={query} onChange={event => setQuery(event.target.value)} /></label>
+        <select className="plugin-sort" aria-label="排列顺序" value={sortBy} onChange={event => setSortBy(event.target.value as typeof sortBy)}><option value="recent">最近安装</option><option value="name">名称排序</option></select>
+      </div>
+      <div className="plugin-list-summary"><strong>{normalizedQuery ? '搜索结果' : '你的插件'} · {visiblePlugins.length} 个</strong><span>停用或撤销权限会立即结束正在运行的插件会话。</span></div>
+      {visiblePlugins.length ? <div className="plugin-card-grid" aria-label="已安装插件">{visiblePlugins.map(plugin => <article className="plugin-card" key={plugin.id}>
+        <div className="plugin-card-top">
+          <button className="plugin-card-open" data-plugin-card={plugin.id} ref={element => { if (element) cardRefs.current.set(plugin.id, element); else cardRefs.current.delete(plugin.id); }} onClick={event => openDetail(plugin.id, 'overview', event.currentTarget)} aria-label={`查看${plugin.name}详情`}>
+            <span className="plugin-card-icon"><Puzzle size={22} /></span><span className="plugin-card-copy"><strong>{plugin.name}<small>v{plugin.version}</small></strong><span>{plugin.description || '暂无插件说明'}</span></span>
+          </button>
+          <button className="icon-button plugin-card-more" aria-label={`管理${plugin.name}`} title="查看详情" onClick={event => openDetail(plugin.id, 'overview', event.currentTarget)}><MoreHorizontal size={17} /></button>
+        </div>
+        <div className="plugin-card-footer">
+          <span className="plugin-card-pill"><Command size={12} />{plugin.commands.length} 个命令</span>
+          {plugin.permissions.length > 0 && <span className="plugin-card-pill"><ShieldCheck size={12} />{plugin.grantedPermissions.length}/{plugin.permissions.length} 项权限</span>}
+          <span className={`plugin-status${plugin.enabled ? '' : ' off'}`}><i />{plugin.enabled ? '已启用' : '已停用'}</span>
+          <Toggle checked={plugin.enabled} onChange={() => void updateEnabled(plugin)} label={`${plugin.enabled ? '停用' : '启用'}${plugin.name}`} disabled={busy} />
+        </div>
+      </article>)}</div> : <div className="empty-state plugin-empty"><PackageOpen size={28} /><strong>{plugins.length ? '没有找到匹配的插件' : '从第一个小工具开始'}</strong><span>{plugins.length ? '试试其他关键词，或切换上方筛选。' : '点击右上角安装本地 .qplugin 文件。'}</span></div>}
+      {plugins.length > 0 && <p className="plugin-list-hint"><Command size={13} />启用的插件可以直接在 Qtools 搜索框中唤起。</p>}
+    </>}
+    {selectedPlugin && <section className="plugin-detail-page" aria-labelledby="plugin-detail-title">
+      <div className="plugin-detail-topline"><button ref={detailBackRef} className="plugin-detail-back" onClick={returnToList}><ArrowLeft size={14} />返回插件列表</button><span>插件管理 <span aria-hidden="true">/</span> 插件详情</span></div>
+      <header className="plugin-detail-hero">
+        <span className="plugin-detail-icon"><Puzzle size={27} /></span>
+        <div className="plugin-detail-identity"><h2 id="plugin-detail-title">{selectedPlugin.name}</h2><p>v{selectedPlugin.version} · 本地安装 · {selectedPlugin.manifestVersion === 2 ? '隔离插件 · 协议 v2' : '兼容插件 · 清单 v1'}</p></div>
+        <div className="plugin-detail-actions"><span className={`plugin-status${selectedPlugin.enabled ? '' : ' off'}`}><i />{selectedPlugin.enabled ? '已启用' : '已停用'}</span><Toggle checked={selectedPlugin.enabled} onChange={() => void updateEnabled(selectedPlugin)} label={`${selectedPlugin.enabled ? '停用' : '启用'}${selectedPlugin.name}`} disabled={busy} /></div>
+      </header>
+      <nav className="plugin-detail-tabs" role="tablist" aria-label="插件详情栏目">
+        {([['overview', '概览'], ['permissions', '权限与范围'], ['diagnostics', '诊断与数据']] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={detailTab === id} onClick={() => changeTab(id)}>{label}</button>)}
+      </nav>
+      <div className="plugin-detail-content" role="tabpanel">
+        {detailTab === 'overview' && <div className="plugin-overview">
+          <p className="plugin-detail-intro">{selectedPlugin.description || '暂无插件说明'}<br />从搜索框中唤起命令，或将所选内容交给插件处理。</p>
+          <section><h3>插件信息</h3><div className="plugin-detail-info-row"><span>插件 ID</span><code>{selectedPlugin.id}</code></div><div className="plugin-detail-info-row"><span>版本</span><span>{selectedPlugin.version}</span></div><div className="plugin-detail-info-row"><span>发布者</span><span>{selectedPlugin.publisher || '未提供'}</span></div><div className="plugin-detail-info-row"><span>运行环境</span><span>{selectedPlugin.manifestVersion === 2 ? '隔离插件 · 协议 v2' : '兼容模式 · 清单 v1'}</span></div><div className="plugin-detail-info-row"><span>包 SHA-256</span><code>{selectedPlugin.packageHash}</code></div></section>
+          <section className="plugin-detail-commands"><h3>可用命令</h3>{selectedPlugin.commands.length ? selectedPlugin.commands.map(command => <div className="plugin-command-row" key={command.id}><Command size={14} /><strong>{command.title}</strong><code>{command.keywords.join(' · ')}</code></div>) : <p className="plugin-grant-empty">此插件没有注册可搜索命令。</p>}</section>
+        </div>}
+        {detailTab !== 'overview' && <PluginAccessPanel plugin={selectedPlugin} notify={notify} reload={load} updateGrant={updateGrant} section={detailTab} />}
+      </div>
+      <footer className="plugin-detail-footer"><button className="text-button danger" disabled={busy} onClick={() => void uninstall(selectedPlugin)}><Trash2 size={14} />卸载插件</button><span>卸载将删除插件本地数据，并结束正在运行的会话。</span></footer>
+    </section>}
+    </div>
   </div>;
 }

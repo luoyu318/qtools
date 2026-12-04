@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsView } from './Settings';
-import type { Bootstrap, Entry, ShortcutDropItem, ShortcutDropResult } from '../types';
+import type { Bootstrap, Entry, PluginDescriptor, ShortcutDropItem, ShortcutDropResult } from '../types';
 
 const api = vi.hoisted(() => ({
   request: vi.fn(),
@@ -159,6 +159,24 @@ describe('Settings shortcut drag integration', () => {
     expect(container.querySelector('[data-drop-key="pending"]')?.getAttribute('data-drop-status')).toBe('cancelled');
     expect(api.close).not.toHaveBeenCalled();
     expect(onBack).not.toHaveBeenCalled();
+    await escape();
+    expect(api.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the first Escape to leave plugin details and the next Escape to close Settings', async () => {
+    const plugin: PluginDescriptor = { id: 'dev.example.settings-escape', manifestVersion: 2, version: '1.0.0', name: 'Settings Escape', description: '', publisher: '', enabled: true, packageHash: 'package', commands: [], grantedPermissions: [], permissions: [] };
+    api.request.mockImplementation(async (command: string) => {
+      if (command === 'list_entries') return [];
+      if (command === 'list_plugins') return [plugin];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await render(); await click(button('插件管理'));
+    await click(container.querySelector(`[data-plugin-card="${plugin.id}"]`) as HTMLElement);
+    expect(container.querySelector('.plugin-detail-page')).not.toBeNull();
+    await escape();
+    expect(container.querySelector('.plugin-detail-page')).toBeNull();
+    expect(container.querySelector('.settings-shell')).not.toBeNull();
+    expect(api.close).not.toHaveBeenCalled();
     await escape();
     expect(api.close).toHaveBeenCalledTimes(1);
   });
