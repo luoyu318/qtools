@@ -7,6 +7,7 @@ import { WindowControls } from '../components/WindowControls';
 import { desktop, errorText, request } from '../services/api';
 import { useEvent } from '../hooks';
 import { PluginManager } from './PluginManager';
+import { ShortcutDropPanel } from './ShortcutDropPanel';
 import { accentColors, themeSkins, toolInfo, type Bootstrap, type Entry, type Preferences, type ShortcutInput, type ToolId } from '../types';
 
 type Page = 'general' | 'appearance' | 'search' | 'shortcuts' | 'tools' | 'plugins' | 'about';
@@ -44,6 +45,7 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
   const [shortcut, setShortcut] = useState<ShortcutInput | null>(null);
   const [shortcutAliases, setShortcutAliases] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [dropModalOpen, setDropModalOpen] = useState(false);
   const loadEntries = () => request<Entry[]>('list_entries').then(setEntries).catch(error => notify(errorText(error)));
   useEffect(() => { void loadEntries(); }, []);
   useEvent('entries-changed', () => { void loadEntries(); });
@@ -86,10 +88,12 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
   };
   const current = pages.find(item => item.id === page)!;
   const filtered = entries.filter(entry => entry.kind !== 'tool' && [entry.title, ...entry.aliases].some(text => text.toLowerCase().includes(filter.toLowerCase())));
-  const hasModal = Boolean(editing || shortcut || confirmClear);
+  const hasOtherModal = Boolean(editing || shortcut || confirmClear);
+  const hasModal = hasOtherModal || dropModalOpen;
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      if (dropModalOpen) return;
       event.preventDefault();
       event.stopPropagation();
       if (hasModal) { setEditing(null); setShortcut(null); setConfirmClear(false); return; }
@@ -99,7 +103,7 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
     };
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [hasModal, recording, onBack, notify]);
+  }, [hasModal, dropModalOpen, recording, onBack, notify]);
   return <div className="settings-shell">
     <header className="settings-windowbar" onMouseDown={event => {
       if (!desktop || event.button !== 0) return;
@@ -179,7 +183,9 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
       </>}
       {page === 'shortcuts' && <>
         <div className="section-actions"><span>{entries.filter(entry => entry.source === 'custom').length} 个自定义入口</span><button className="button primary" onClick={() => { setShortcut({ title: '', kind: 'directory', target: '', aliases: [] }); setShortcutAliases(''); }}><Plus size={15} />添加入口</button></div>
-        <div className="entry-list">{entries.filter(entry => entry.source === 'custom').map(entry => <div className="entry-row" key={entry.id}><AppIcon entry={entry} /><div className="entry-copy"><strong>{entry.title}</strong><span title={entry.subtitle}>{entry.subtitle}</span></div><button className="text-button" onClick={() => { setShortcut({ id: entry.id, title: entry.title, kind: entry.kind as ShortcutInput['kind'], target: entry.target.type === 'url' ? entry.target.url : entry.target.type === 'shell' ? entry.target.path : '', aliases: entry.aliases }); setShortcutAliases(entry.aliases.join(', ')); }}>编辑</button><button className="icon-button" aria-label={`删除${entry.title}`} onClick={() => void request('delete_shortcut', { id: entry.id }).then(loadEntries).catch(error => notify(errorText(error)))}><Trash2 size={15} /></button></div>)}</div>
+        <ShortcutDropPanel entries={entries} onEntriesChanged={loadEntries} notify={notify} blocked={hasOtherModal} onModalChange={setDropModalOpen}
+          onEdit={input => { setShortcut(input); setShortcutAliases(input.aliases.join(', ')); }} />
+        <div className="entry-list">{entries.filter(entry => entry.source === 'custom').map(entry => <div className="entry-row" key={entry.id} data-entry-id={entry.id}><AppIcon entry={entry} /><div className="entry-copy"><strong>{entry.title}</strong><span title={entry.subtitle}>{entry.subtitle}</span></div><button className="text-button" onClick={() => { setShortcut({ id: entry.id, title: entry.title, kind: entry.kind as ShortcutInput['kind'], target: entry.target.type === 'url' ? entry.target.url : entry.target.type === 'shell' ? entry.target.path : '', aliases: entry.aliases }); setShortcutAliases(entry.aliases.join(', ')); }}>编辑</button><button className="icon-button" aria-label={`删除${entry.title}`} onClick={() => void request('delete_shortcut', { id: entry.id }).then(loadEntries).catch(error => notify(errorText(error)))}><Trash2 size={15} /></button></div>)}</div>
         {!entries.some(entry => entry.source === 'custom') && <div className="empty-state settings-empty"><Folder size={30} /><strong>把常用入口放进搜索框</strong><span>添加文件夹、便携程序、文件或网址。</span></div>}
       </>}
       {page === 'tools' && <div className="tool-catalog">{(Object.keys(toolInfo) as ToolId[]).map(id => {

@@ -3,11 +3,13 @@ mod platform;
 mod plugin;
 mod registry;
 mod search;
+mod shortcut_drop;
 mod storage;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use model::*;
 use search::IndexedEntry;
+use shortcut_drop::ShortcutInput;
 use std::{
     collections::HashSet,
     fs,
@@ -1575,14 +1577,66 @@ fn set_entry_state(
         .set_entry_state(&id, hidden, &aliases)?;
     publish_index(&app)
 }
-#[derive(serde::Deserialize)]
-struct ShortcutInput {
-    id: Option<String>,
-    title: String,
-    kind: String,
-    target: String,
-    aliases: Vec<String>,
+#[tauri::command]
+async fn inspect_shortcut_drop(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    paths: Vec<String>,
+) -> Result<Vec<shortcut_drop::ShortcutDropItem>, String> {
+    if window.label() != "settings" {
+        return Err("只能在设置的快捷入口页面添加拖放项目。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let entries = {
+            let state = app.state::<AppState>();
+            let database = state.database.lock().map_err(error)?;
+            let mut entries = database.entries()?;
+            database.apply_states(&mut entries)?;
+            entries
+        };
+        shortcut_drop::inspect(paths, &entries)
+    })
+    .await
+    .map_err(error)?
 }
+
+#[tauri::command]
+async fn add_shortcuts(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    items: Vec<shortcut_drop::ShortcutBatchItem>,
+) -> Result<Vec<shortcut_drop::ShortcutDropResult>, String> {
+    if window.label() != "settings" {
+        return Err("只能在设置的快捷入口页面添加拖放项目。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _apartment = platform::ComApartment::new().ok();
+        let mut results = {
+            let database = state.database.lock().map_err(error)?;
+            shortcut_drop::add_items(&database, items, |entry| {
+                platform::cache_icon(entry, &state.icon_directory);
+            })?
+        };
+        if results.iter().any(|result| result.status == "added") {
+            if let Err(reason) = publish_index(&app) {
+                // Persistence has already succeeded. Keep the item-level result
+                // truthful so a refresh failure does not invite duplicate retries.
+                for result in &mut results {
+                    if result.status == "added" {
+                        result.reason = Some(format!(
+                            "入口已保存，但搜索索引刷新失败，请稍后刷新或重启：{reason}"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(results)
+    })
+    .await
+    .map_err(error)?
+}
+
 #[tauri::command]
 fn save_shortcut(
     app: tauri::AppHandle,
@@ -1590,68 +1644,20 @@ fn save_shortcut(
     input: ShortcutInput,
 ) -> Result<(), String> {
     host(&window)?;
-    let title = input.title.trim().to_string();
-    let target = input.target.trim().to_string();
-    if title.is_empty()
-        || title.len() > 200
-        || target.is_empty()
-        || target.len() > 4096
-        || target.contains('\0')
-    {
-        return Err("请填写有效的名称和目标".into());
-    }
-    if input.aliases.len() > 20 || input.aliases.iter().any(|alias| alias.len() > 128) {
-        return Err("别名过多或过长".into());
-    }
-    let launch = match input.kind.as_str() {
-        "url" => {
-            let url = tauri::Url::parse(&target).map_err(|_| "请输入完整的 http 或 https 网址")?;
-            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-                return Err("仅支持 http 和 https 网址".into());
-            }
-            LaunchTarget::Url {
-                url: url.to_string(),
-            }
-        }
-        "file" | "directory" => {
-            let path = std::path::Path::new(&target);
-            if !path.is_absolute() || !path.exists() {
-                return Err("目标不存在，请填写有效的绝对路径".into());
-            }
-            if input.kind == "directory" && !path.is_dir() {
-                return Err("目标不是文件夹".into());
-            }
-            if input.kind == "file" && !path.is_file() {
-                return Err("目标不是文件".into());
-            }
-            LaunchTarget::Shell {
-                path: target.clone(),
-            }
-        }
-        _ => return Err("快捷入口类型无效".into()),
-    };
-    let id = input
-        .id
-        .unwrap_or_else(|| stable_id("custom", &format!("{}:{target}", input.kind)));
-    if !id.starts_with("custom:") {
-        return Err("只能编辑自定义入口".into());
-    }
-    let mut entry = Entry {
-        id,
-        title,
-        subtitle: target,
-        kind: input.kind,
-        source: "custom".into(),
-        target: launch,
-        icon: None,
-        aliases: input.aliases,
-        hidden: false,
-    };
     let state = app.state::<AppState>();
-    if let Ok(_apartment) = platform::ComApartment::new() {
-        platform::cache_icon(&mut entry, &state.icon_directory);
+    let _apartment = platform::ComApartment::new().ok();
+    let outcome = {
+        let database = state.database.lock().map_err(error)?;
+        shortcut_drop::save_input(&database, input, |entry| {
+            platform::cache_icon(entry, &state.icon_directory);
+        })?
+    };
+    if let shortcut_drop::SaveOutcome::Duplicate(entry) = outcome {
+        return Err(format!(
+            "已存在快捷入口“{}”，请编辑原入口，未覆盖其名称或别名。",
+            entry.title
+        ));
     }
-    state.database.lock().map_err(error)?.save_entry(&entry)?;
     publish_index(&app)
 }
 #[tauri::command]
@@ -2243,6 +2249,8 @@ pub fn run() {
             refresh_index,
             save_preferences,
             set_entry_state,
+            inspect_shortcut_drop,
+            add_shortcuts,
             save_shortcut,
             delete_shortcut,
             clear_history,

@@ -1,0 +1,42 @@
+.shortcut-drop-panel{margin-bottom:18px}
+.shortcut-drop-zone{display:flex;align-items:center;gap:13px;padding:18px;border:1px dashed var(--border);border-radius:9px;background:var(--subtle);color:var(--muted);transition:border-color .12s,background .12s}
+.shortcut-drop-zone>svg{flex-shrink:0;color:var(--accent)}
+.shortcut-drop-zone>div{display:flex;flex-direction:column;gap:6px;min-width:0}
+.shortcut-drop-zone strong{font-size:12px;font-weight:550;color:var(--text)}
+.shortcut-drop-zone span{font-size:10px;line-height:1.8}
+.shortcut-drop-zone.is-dragging{border-color:var(--accent);background:var(--accent-soft)}
+.settings-main.shortcut-drop-active{outline:2px solid var(--accent);outline-offset:-4px}
+.shortcut-drop-error{display:flex;align-items:flex-start;gap:6px;margin:10px 0 0;color:var(--danger);font-size:11px;line-height:1.8;overflow-wrap:anywhere}
+.shortcut-drop-error svg{margin-top:3px;flex-shrink:0}
+.shortcut-drop-report{margin-top:12px;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--bg)}
+.shortcut-drop-summary{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:11px;line-height:1.8}
+.shortcut-drop-summary .text-button{padding:0;flex-shrink:0}
+.shortcut-drop-report details{margin-top:8px}
+.shortcut-drop-report summary{font-size:10px;color:var(--muted);cursor:pointer;user-select:none}
+.shortcut-drop-report ul{list-style:none;margin:8px 0 0;padding:0;max-height:220px;overflow:auto}
+.shortcut-drop-report li{display:flex;align-items:center;gap:9px;padding:9px 0;border-top:1px solid var(--border)}
+.shortcut-drop-status{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;font-size:10px;color:var(--muted);min-width:45px}
+.shortcut-drop-status.status-added{color:var(--accent)}
+.shortcut-drop-status.status-failed{color:var(--danger)}
+.shortcut-drop-result-copy{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.shortcut-drop-result-copy strong{font-size:11px;font-weight:500;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.shortcut-drop-result-copy>span{font-size:10px;color:var(--muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.shortcut-drop-report li>.text-button{flex-shrink:0;padding:6px 0 6px 6px}
+.entry-row.shortcut-entry-highlight{background:var(--accent-soft);outline:1px solid var(--accent);outline-offset:3px;border-radius:5px;transition:background .2s}
+.edit-dialog.shortcut-drop-dialog{width:700px;max-width:100%}
+.shortcut-drop-dialog>.helper{margin-top:-7px;margin-bottom:16px}
+.shortcut-drop-review-layout{display:grid;grid-template-columns:minmax(120px,180px) minmax(0,1fr);gap:18px;min-height:300px}
+.shortcut-drop-review-list{max-height:380px;overflow:auto;align-self:start;padding-right:8px;border-right:1px solid var(--border)}
+.shortcut-drop-review-list>div{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:6px}
+.shortcut-drop-review-list>div.is-current{background:var(--accent-soft)}
+.shortcut-drop-review-list input{margin:0;accent-color:var(--accent);flex-shrink:0}
+.shortcut-drop-review-list button{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;flex:1;padding:9px 0;text-align:left;font-size:11px}
+.shortcut-drop-review-list button>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shortcut-drop-review-list button>svg{color:var(--danger)}
+.shortcut-drop-review-form{min-width:0}
+.shortcut-drop-review-form>.field-label{margin-top:15px}
+.shortcut-drop-review-form>.field-label:first-child{margin-top:0}
+.shortcut-drop-reason{display:flex;align-items:flex-start;gap:7px;margin:0 0 14px;padding:9px 10px;border-radius:6px;background:var(--subtle);color:var(--muted);font-size:10px;line-height:1.8;overflow-wrap:anywhere}
+.shortcut-drop-reason>svg{flex-shrink:0;margin-top:2px}
+.shortcut-drop-submit{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);pointer-events:none}
+@media(max-width:620px){.shortcut-drop-zone{align-items:flex-start;padding:14px}.shortcut-drop-review-layout{grid-template-columns:minmax(0,1fr);gap:13px}.shortcut-drop-review-list{max-height:115px;border-right:0;border-bottom:1px solid var(--border);padding:0 0 8px}.shortcut-drop-dialog{padding:18px}.shortcut-drop-summary{align-items:flex-start;flex-wrap:wrap}}

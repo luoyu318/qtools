@@ -1,0 +1,183 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SettingsView } from './Settings';
+import type { Bootstrap, Entry, ShortcutDropItem, ShortcutDropResult } from '../types';
+
+const api = vi.hoisted(() => ({
+  request: vi.fn(),
+  subscribe: vi.fn(),
+  listen: vi.fn(),
+  handlers: [] as ((event: { payload: unknown }) => void)[],
+  stops: [] as ReturnType<typeof vi.fn>[],
+  close: vi.fn(),
+  isMaximized: vi.fn(),
+  onResized: vi.fn(),
+}));
+vi.mock('../services/api', () => ({
+  desktop: true,
+  request: api.request,
+  subscribe: api.subscribe,
+  iconUrl: (path: string) => path,
+  errorText: (error: unknown) => error instanceof Error ? error.message : String(error),
+}));
+vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ onDragDropEvent: api.listen }) }));
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: () => ({ close: api.close, isMaximized: api.isMaximized, onResized: api.onResized }),
+}));
+
+const bootstrap: Bootstrap = {
+  preferences: {
+    hotkey: 'Alt+Space', theme: 'system', skin: 'classic', accentColor: '#695CDB',
+    hideOnBlur: true, autostart: false, pinyin: true, screen: 'mouse',
+  },
+  status: { scanning: false, count: 0, updatedAt: null, error: null, shortcutError: null },
+  version: 'test',
+};
+const candidate = (key: string, status: ShortcutDropItem['status'] = 'ready'): ShortcutDropItem => ({
+  key, sourcePath: `C:\\Tools\\${key}.exe`, status,
+  input: { title: key, kind: 'file', target: `C:\\Tools\\${key}.exe`, aliases: [] },
+  reason: status === 'confirm' ? '需要确认目标' : null, existingId: null,
+});
+const entryFor = (item: ShortcutDropItem): Entry => ({
+  id: `custom:${item.key}`, title: item.input.title, subtitle: item.input.target, source: 'custom',
+  kind: item.input.kind,
+  target: item.input.kind === 'url' ? { type: 'url', url: item.input.target } : { type: 'shell', path: item.input.target },
+  icon: null, aliases: [...item.input.aliases], hidden: false,
+});
+
+describe('Settings shortcut drag integration', () => {
+  let root: Root;
+  let container: HTMLElement;
+  let entries: Entry[];
+  let inspected: ShortcutDropItem[];
+  let saved: ShortcutDropResult[];
+  const notify = vi.fn();
+  const onBack = vi.fn();
+  const button = (text: string, scope: ParentNode = container) =>
+    [...scope.querySelectorAll<HTMLButtonElement>('button')].find(element => element.textContent?.trim() === text)!;
+  const click = async (element: HTMLElement) => { await act(async () => { element.click(); }); };
+  const render = async () => {
+    await act(async () => { root.render(<SettingsView bootstrap={bootstrap} notify={notify} onBack={onBack} />); });
+    vi.spyOn(container.querySelector('.settings-main')!, 'getBoundingClientRect').mockReturnValue({
+      left: 100, top: 50, right: 600, bottom: 450, width: 500, height: 400, x: 100, y: 50, toJSON() {},
+    });
+  };
+  const drop = async (handler = api.handlers.at(-1)!) => {
+    await act(async () => { handler({ payload: { type: 'drop', paths: ['C:\\Tools\\one.exe'], position: { x: 400, y: 250 } } }); });
+  };
+  const escape = async () => {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    await act(async () => { (document.activeElement ?? document.body).dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+  };
+  const inspectedCalls = () => api.request.mock.calls.filter(([command]) => command === 'inspect_shortcut_drop');
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('devicePixelRatio', 2);
+    api.request.mockReset(); api.subscribe.mockReset(); api.listen.mockReset();
+    api.close.mockReset().mockResolvedValue(undefined);
+    api.isMaximized.mockReset().mockResolvedValue(false);
+    api.onResized.mockReset().mockResolvedValue(vi.fn());
+    api.subscribe.mockResolvedValue(vi.fn());
+    api.handlers.length = 0; api.stops.length = 0;
+    api.listen.mockImplementation(async (handler: (event: { payload: unknown }) => void) => {
+      const stop = vi.fn(); api.handlers.push(handler); api.stops.push(stop); return stop;
+    });
+    entries = []; inspected = []; saved = [];
+    api.request.mockImplementation(async (command: string) => {
+      if (command === 'list_entries') return [...entries];
+      if (command === 'inspect_shortcut_drop') return inspected;
+      if (command === 'add_shortcuts') {
+        entries = [...entries, ...saved.flatMap(result => result.entry ? [result.entry] : [])];
+        return saved;
+      }
+      if (command === 'save_shortcut') return undefined;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    notify.mockReset(); onBack.mockReset();
+    container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+  });
+  afterEach(async () => {
+    await act(async () => { root.unmount(); });
+    container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals();
+  });
+
+  it('only subscribes to native drops on the shortcuts page and disposes listeners when leaving it', async () => {
+    await render();
+    expect(api.listen).not.toHaveBeenCalled();
+    await click(button('快捷入口'));
+    expect(api.listen).toHaveBeenCalledTimes(1);
+    const previousHandler = api.handlers[0];
+    await click(button('搜索'));
+    expect(api.stops[0]).toHaveBeenCalledTimes(1);
+    await drop(previousHandler);
+    expect(inspectedCalls()).toHaveLength(0);
+    await click(button('快捷入口'));
+    expect(api.listen).toHaveBeenCalledTimes(2);
+    await drop();
+    expect(inspectedCalls()).toHaveLength(1);
+    await click(button('通用'));
+    expect(api.stops[1]).toHaveBeenCalledTimes(1);
+    await drop();
+    expect(inspectedCalls()).toHaveLength(1);
+  });
+
+  it('blocks native drops while either the original add or edit dialog is open', async () => {
+    const existing = entryFor(candidate('existing')); entries = [existing];
+    await render(); await click(button('快捷入口')); await click(button('添加入口'));
+    expect(container.querySelector('[role="dialog"] h2')?.textContent).toBe('添加快捷入口');
+    await drop();
+    expect(inspectedCalls()).toHaveLength(0);
+    expect(notify).toHaveBeenLastCalledWith('请先完成或取消当前编辑，再拖入新的入口。');
+    await escape();
+    const existingRow = container.querySelector(`[data-entry-id="${existing.id}"]`)!;
+    await click(button('编辑', existingRow));
+    expect(container.querySelector('[role="dialog"] h2')?.textContent).toBe('编辑快捷入口');
+    await drop();
+    expect(inspectedCalls()).toHaveLength(0);
+    expect((container.querySelector('#shortcut-target') as HTMLInputElement).value).toBe(existing.subtitle);
+    await escape();
+    await drop();
+    expect(inspectedCalls()).toHaveLength(1);
+    expect(api.close).not.toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+  });
+
+  it('uses the first Escape to cancel drop confirmation and the next Escape to close Settings', async () => {
+    const ready = candidate('ready'); const pending = candidate('pending', 'confirm');
+    inspected = [ready, pending]; saved = [{ key: ready.key, status: 'added', entry: entryFor(ready), reason: null }];
+    await render(); await click(button('快捷入口')); await drop();
+    expect(container.querySelector('[data-testid="shortcut-drop-dialog"]')).not.toBeNull();
+    expect(document.activeElement).toBe(container.querySelector('[data-testid="drop-title"]'));
+    await escape();
+    expect(container.querySelector('[data-testid="shortcut-drop-dialog"]')).toBeNull();
+    expect(container.querySelector('.settings-shell')).not.toBeNull();
+    expect(container.querySelector('[data-drop-key="ready"]')?.getAttribute('data-drop-status')).toBe('added');
+    expect(container.querySelector('[data-drop-key="pending"]')?.getAttribute('data-drop-status')).toBe('cancelled');
+    expect(api.close).not.toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+    await escape();
+    expect(api.close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['file', 'url'] as const)('opens the original editor with the added %s entry and saves its existing id', async kind => {
+    const item = candidate('added');
+    item.input = { title: '常用入口', kind, target: kind === 'url' ? 'https://example.com/tools' : item.sourcePath, aliases: ['常用', 'quick'] };
+    const added = entryFor(item); inspected = [item]; saved = [{ key: item.key, status: 'added', entry: added, reason: null }];
+    await render(); await click(button('快捷入口')); await drop();
+    const report = container.querySelector('[data-testid="drop-result"]')!;
+    await click(button('编辑', report));
+    const dialog = container.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector('h2')?.textContent).toBe('编辑快捷入口');
+    expect((dialog.querySelector('#shortcut-title') as HTMLInputElement).value).toBe(item.input.title);
+    expect((dialog.querySelector('#shortcut-kind') as HTMLSelectElement).value).toBe(kind);
+    expect((dialog.querySelector('#shortcut-target') as HTMLInputElement).value).toBe(item.input.target);
+    expect((dialog.querySelector('#shortcut-aliases') as HTMLInputElement).value).toBe('常用, quick');
+    await act(async () => { dialog.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    expect(api.request).toHaveBeenCalledWith('save_shortcut', { input: { id: added.id, ...item.input } });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+});

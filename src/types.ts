@@ -51,6 +51,20 @@ export interface Bootstrap {
 }
 export interface SearchResponse { requestId: number; items: Entry[]; status: IndexStatus }
 export interface ShortcutInput { id?: string; title: string; kind: 'file' | 'directory' | 'url'; target: string; aliases: string[] }
+export interface ShortcutDropItem {
+  key: string;
+  sourcePath: string;
+  input: ShortcutInput;
+  status: 'ready' | 'confirm' | 'duplicate' | 'invalid';
+  reason: string | null;
+  existingId: string | null;
+}
+export interface ShortcutDropResult {
+  key: string;
+  status: 'added' | 'duplicate' | 'failed';
+  entry: Entry | null;
+  reason: string | null;
+}
 export interface ToolAttachment { id: ToolId; draft: string }
 
 export type PluginPermissionId = 'context.text' | 'context.image' | 'context.files.selected' | 'clipboard.readText'

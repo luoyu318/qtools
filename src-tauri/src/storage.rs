@@ -317,6 +317,19 @@ impl Database {
             .map_err(|e| e.to_string())
     }
 
+    pub fn insert_entry(&self, entry: &Entry) -> Result<(), String> {
+        self.connection
+            .execute(
+                "INSERT INTO entries VALUES (?1, 'custom', ?2)",
+                params![
+                    entry.id,
+                    serde_json::to_string(entry).map_err(|e| e.to_string())?
+                ],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
     pub fn delete_entry(&self, id: &str) -> Result<(), String> {
         self.connection
             .execute("DELETE FROM entries WHERE id=?1 AND source='custom'", [id])

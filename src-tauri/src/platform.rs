@@ -84,7 +84,7 @@ mod win {
             .to_lowercase()
     }
 
-    fn shortcut_target(path: &Path) -> Option<String> {
+    pub fn shortcut_target(path: &Path) -> Option<String> {
         if path
             .extension()?
             .to_string_lossy()
@@ -501,7 +501,9 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{autostart, clipboard_text, extract_icon, launch, scan, ComApartment};
+pub use win::{
+    autostart, clipboard_text, extract_icon, launch, scan, shortcut_target, ComApartment,
+};
 
 pub fn cache_icon(entry: &mut Entry, directory: &Path) {
     let LaunchTarget::Shell { path } = &entry.target else {
