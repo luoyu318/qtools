@@ -1,0 +1,228 @@
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { Window } from 'happy-dom';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const source = readFileSync(new URL('./plugin-state-bridge.js', import.meta.url), 'utf8');
+const windows = [];
+
+function fakePort() {
+  return {
+    onmessage: null,
+    listeners: [],
+    replies: [],
+    start() {},
+    addEventListener(name, listener) { if (name === 'message') this.listeners.push(listener); },
+    postMessage(message) { this.replies.push(message); },
+    async receive(data) {
+      const event = { data };
+      // Browser event callbacks may reach a microtask checkpoint before the
+      // next listener runs. A bridge microtask must not release restore early.
+      for (const listener of this.listeners) {
+        listener(event);
+        // Drain the bridge's promise continuations as part of that checkpoint,
+        // without letting a new timer task run before the remaining listener.
+        for (let checkpoint = 0; checkpoint < 3; checkpoint++) await Promise.resolve();
+      }
+      await this.onmessage?.(event);
+    },
+  };
+}
+
+function bridge(html = '', connect = true) {
+  const window = new Window();
+  windows.push(window);
+  const document = window.document;
+  document.body.innerHTML = html;
+  vm.runInNewContext(source, { window, document, TextEncoder, queueMicrotask, setTimeout, clearTimeout });
+  const sendInit = (type, port, sourceWindow = window.parent) => {
+    window.dispatchEvent(new window.MessageEvent('message', { source: sourceWindow, data: { type }, ports: [port] }));
+  };
+  const statePort = fakePort();
+  if (connect) sendInit('qtools:state-init', statePort);
+  const pluginPort = fakePort();
+  sendInit('qtools:init', pluginPort);
+  let sequence = 0;
+  return {
+    window, document, pluginPort, statePort, sendInit,
+    activate: async () => {
+      await pluginPort.receive({ protocol: 'qtools.plugin/1', event: 'host.activate', payload: {} });
+      await Promise.resolve();
+    },
+    async request(method, state) {
+      const id = String(++sequence);
+      await statePort.receive({ id, method, ...(state === undefined ? {} : { state }) });
+      return statePort.replies.find(reply => reply.id === id);
+    },
+  };
+}
+
+afterEach(() => {
+  for (const window of windows.splice(0)) window.happyDOM.abort();
+});
+
+describe('sandboxed plugin form-state bridge', () => {
+  it('preserves empty and readonly values, selection, focus, scroll and status text without input events', async () => {
+    const context = bridge('<textarea id="input">original</textarea><textarea id="output" readonly></textarea><p id="message" role="status"></p>');
+    await context.activate();
+    const input = context.document.querySelector('#input');
+    const output = context.document.querySelector('#output');
+    const message = context.document.querySelector('#message');
+    input.value = '';
+    output.value = '转换结果 🧩';
+    output.focus();
+    output.setSelectionRange(1, 4, 'backward');
+    output.scrollTop = 18;
+    output.scrollLeft = 7;
+    message.textContent = '已清空。';
+    message.classList.add('error');
+    const captured = await context.request('snapshot');
+    expect(captured.ok).toBe(true);
+    let changes = 0;
+    context.document.addEventListener('input', () => changes++);
+    context.document.addEventListener('change', () => changes++);
+    input.value = 'activated query';
+    output.value = 'new output';
+    message.textContent = 'new status';
+    message.classList.remove('error');
+    expect((await context.request('restore', captured.state)).ok).toBe(true);
+    expect(input.value).toBe('');
+    expect(output.value).toBe('转换结果 🧩');
+    expect(context.document.activeElement).toBe(output);
+    expect(output.selectionStart).toBe(1);
+    expect(output.selectionEnd).toBe(4);
+    expect(output.selectionDirection).toBe('backward');
+    expect(output.scrollTop).toBe(18);
+    expect(output.scrollLeft).toBe(7);
+    expect(message.textContent).toBe('已清空。');
+    expect(message.classList.contains('error')).toBe(true);
+    expect(changes).toBe(0);
+  });
+
+  it('restores checkboxes, radio buttons, single selects and multiple selects', async () => {
+    const context = bridge('<input id="check" type="checkbox"><input type="radio" name="choice" id="a"><input type="radio" name="choice" id="b"><select id="one"><option value="a">A</option><option value="b">B</option></select><select id="many" multiple><option value="x">X</option><option value="y">Y</option><option value="z">Z</option></select>');
+    await context.activate();
+    const check = context.document.querySelector('#check');
+    const a = context.document.querySelector('#a');
+    const b = context.document.querySelector('#b');
+    const one = context.document.querySelector('#one');
+    const many = context.document.querySelector('#many');
+    check.checked = true;
+    b.checked = true;
+    one.selectedIndex = 1;
+    many.options[0].selected = true;
+    many.options[2].selected = true;
+    const captured = await context.request('snapshot');
+    check.checked = false;
+    a.checked = true;
+    one.selectedIndex = 0;
+    many.options[0].selected = false;
+    many.options[1].selected = true;
+    many.options[2].selected = false;
+    expect((await context.request('restore', captured.state)).ok).toBe(true);
+    expect(check.checked).toBe(true);
+    expect(a.checked).toBe(false);
+    expect(b.checked).toBe(true);
+    expect(one.value).toBe('b');
+    expect([...many.selectedOptions].map(option => option.value)).toEqual(['x', 'z']);
+  });
+
+  it('does not capture or restore password and file controls', async () => {
+    const context = bridge('<input id="secret" type="password" value="private-password"><input id="file" type="file"><input id="normal" value="ordinary">');
+    await context.activate();
+    const captured = await context.request('snapshot');
+    expect(JSON.stringify(captured)).not.toContain('private-password');
+    expect(captured.state.fields).toHaveLength(1);
+    captured.state.fields[0].key = { id: 'secret', index: 0, tag: 'input', type: 'password' };
+    captured.state.fields[0].value = 'overwritten';
+    expect((await context.request('restore', captured.state)).ok).toBe(false);
+    expect(context.document.querySelector('#secret').value).toBe('private-password');
+  });
+
+  it('waits for the next task when activation listeners have intervening microtask checkpoints', async () => {
+    const context = bridge('<textarea id="input">draft</textarea>');
+    // Emulate the plugin overwriting its form during activation.
+    context.pluginPort.onmessage = () => { context.document.querySelector('#input').value = 'activation query'; };
+    const captured = await context.request('snapshot');
+    const restoring = context.request('restore', captured.state);
+    await Promise.resolve();
+    expect(context.statePort.replies).toHaveLength(1);
+    await context.activate();
+    expect((await restoring).ok).toBe(true);
+    expect(context.document.querySelector('#input').value).toBe('draft');
+    expect((await context.request('ready')).ok).toBe(true);
+  });
+
+  it('uses stable unique ids when fields are reordered', async () => {
+    const context = bridge('<input id="first" value="first"><input id="second" value="second">');
+    await context.activate();
+    const captured = await context.request('snapshot');
+    const first = context.document.querySelector('#first');
+    const second = context.document.querySelector('#second');
+    first.before(second);
+    first.value = 'x';
+    second.value = 'y';
+    expect((await context.request('restore', captured.state)).ok).toBe(true);
+    expect(first.value).toBe('first');
+    expect(second.value).toBe('second');
+  });
+
+  it('validates the complete snapshot before changing the first field', async () => {
+    const context = bridge('<input id="first" value="old-first"><input id="second" value="old-second">');
+    await context.activate();
+    const captured = await context.request('snapshot');
+    context.document.querySelector('#first').value = 'keep-first';
+    captured.state.fields[1].key.id = 'missing';
+    expect((await context.request('restore', captured.state)).ok).toBe(false);
+    expect(context.document.querySelector('#first').value).toBe('keep-first');
+  });
+
+  it('rejects excessive UTF-8 data rather than silently truncating it', async () => {
+    const context = bridge('<textarea id="input"></textarea>');
+    await context.activate();
+    const input = context.document.querySelector('#input');
+    input.value = '中'.repeat(90000);
+    expect((await context.request('snapshot')).ok).toBe(false);
+    input.value = 'kept';
+    const captured = await context.request('snapshot');
+    captured.state.fields[0].value = '中'.repeat(90000);
+    expect((await context.request('restore', captured.state)).ok).toBe(false);
+    expect(input.value).toBe('kept');
+  });
+
+  it('rejects duplicate targets and changed select options', async () => {
+    const context = bridge('<input id="first" value="old"><select id="select"><option value="a">A</option></select>');
+    await context.activate();
+    const captured = await context.request('snapshot');
+    context.document.querySelector('#first').value = 'kept';
+    captured.state.fields[1] = captured.state.fields[0];
+    expect((await context.request('restore', captured.state)).ok).toBe(false);
+    const fresh = await context.request('snapshot');
+    context.document.querySelector('option').value = 'changed';
+    expect((await context.request('restore', fresh.state)).ok).toBe(false);
+    expect(context.document.querySelector('#first').value).toBe('kept');
+  });
+
+  it('treats hostile status strings as plain text and preserves status elements with children', async () => {
+    const context = bridge('<p id="plain" role="status"></p><div id="rich" role="status"><strong>keep child</strong></div>');
+    await context.activate();
+    const captured = await context.request('snapshot');
+    expect(captured.state.statuses).toHaveLength(1);
+    captured.state.statuses[0].text = '<img src=x onerror="window.stolen=true">';
+    expect((await context.request('restore', captured.state)).ok).toBe(true);
+    expect(context.document.querySelector('#plain').textContent).toBe(captured.state.statuses[0].text);
+    expect(context.document.querySelector('#plain img')).toBeNull();
+    expect(context.document.querySelector('#rich strong').textContent).toBe('keep child');
+  });
+
+  it('ignores initialization from a window other than the parent', async () => {
+    const context = bridge('<input value="kept">', false);
+    const attacker = fakePort();
+    context.sendInit('qtools:state-init', attacker, null);
+    await attacker.receive({ id: 'evil', method: 'snapshot' });
+    expect(attacker.onmessage).toBeNull();
+    expect(attacker.replies).toEqual([]);
+    context.sendInit('qtools:state-init', context.statePort);
+    expect((await context.request('snapshot')).state.fields[0].value).toBe('kept');
+  });
+});

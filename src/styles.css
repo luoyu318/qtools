@@ -44,8 +44,10 @@
 :root[data-theme=dark][data-skin=ocean]{--bg:#222c39;--page:#18212d;--subtle:#273444;--hover:#304155;--border:#3a4c60;--text:#e8f0f8;--muted:#a5b6c9}
 :root[data-theme=dark][data-skin=forest]{--bg:#252f2b;--page:#19211e;--subtle:#2a3731;--hover:#35453c;--border:#405248;--text:#e8f1eb;--muted:#a8b9ae}
 :root[data-theme=dark][data-skin=sunset]{--bg:#382c27;--page:#261e1b;--subtle:#3d302a;--hover:#4b3931;--border:#59443a;--text:#f5ebe5;--muted:#c5aaa0}
-.header-settings.icon-button{width:58px;height:58px;border-radius:10px}
-.header-settings.icon-button:hover{background:var(--accent-soft);color:var(--accent)}
+.header-settings.icon-button{width:58px;height:58px;padding:7px;border-radius:12px;background:transparent}
+.header-settings .brand-icon{width:44px;height:44px;border-radius:22.27%;outline:2px solid transparent;outline-offset:-2px;transition:outline-color .12s}
+.header-settings.icon-button:hover{background:transparent}
+.header-settings.icon-button:hover .brand-icon{outline-color:var(--accent)}
 .appearance-section{padding:21px 0 23px;border-bottom:1px solid var(--border)}
 .appearance-section-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:15px}
 .appearance-section-heading h2{font-size:12px;font-weight:550}
@@ -86,14 +88,16 @@
 .browser-preview .settings-layout{min-height:600px}
 @media(max-width:560px){.settings-windowbar{padding-left:12px}.settings-main{min-height:0}}
 
-.plugin-view{display:flex;flex-direction:column;width:100vw;height:100vh;min-height:0;background:var(--bg);overflow:hidden}
+.plugin-view{display:flex;flex-direction:column;width:100%;height:100vh;min-height:0;background:var(--bg);overflow:hidden}
+.plugin-view.is-embedded{height:620px;max-height:calc(100vh - 18px)}
 .plugin-header{height:58px;display:flex;align-items:center;gap:10px;padding:0 15px;border-bottom:1px solid var(--border);flex-shrink:0;user-select:none}
 .plugin-header strong{font-size:13px;font-weight:600}
 .plugin-header .badge{margin-left:2px}
-.plugin-header .window-controls{margin-left:auto}
+.plugin-header .window-controls{margin-left:0}
 .plugin-frame-wrap{position:relative;min-height:0;flex:1;background:var(--bg)}
 .plugin-frame-wrap iframe{display:block;width:100%;height:100%;min-height:0;border:0;background:#fff}
 .plugin-loading{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;gap:9px;background:var(--bg);color:var(--muted);font-size:12px}
+.plugin-moving{background:color-mix(in srgb,var(--bg) 88%,transparent)}
 .plugin-failure{min-height:300px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:13px;padding:30px;color:var(--muted);text-align:center;font-size:12px}
 .plugin-failure svg{color:var(--danger)}
 .plugin-failure strong{color:var(--text);font-size:14px}

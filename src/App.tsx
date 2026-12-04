@@ -47,14 +47,15 @@ export function App() {
   const tool = isToolId(detachedId) ? detachedId : isToolId(previewPage) ? previewPage : null;
   if (fatal) return <main className="fatal-error"><AlertCircle /><h1>Qtools 未能加载</h1><p>{fatal}</p><button className="button primary" onClick={() => location.reload()}>重新加载</button></main>;
   if (!bootstrap) return <div className="startup-state">正在准备 Qtools…</div>;
-  if (detachedPluginSessionId) return pluginLaunch
-    ? <PluginView launch={pluginLaunch} onBack={() => { void getCurrentWindow().close(); }} onError={notify} />
-    : <div className="startup-state">正在准备插件窗口…</div>;
+  const toastView = toast && <div className="toast" role="status"><span>{toast}</span><button aria-label="关闭提示" onClick={() => setToast('')}><X size={14} /></button></div>;
+  if (detachedPluginSessionId) return <>{pluginLaunch
+    ? <PluginView launch={pluginLaunch} detached onBack={() => { void getCurrentWindow().close().catch(() => {}); }} onError={notify} />
+    : <div className="startup-state">正在准备插件窗口…</div>}{toastView}</>;
   return <>
     {!desktop && !isSettings && !tool && <header className="preview-heading"><BrandLogo /><strong>Qtools</strong><span>浏览器预览 · 桌面功能请运行桌面版</span></header>}
     {isSettings ? <SettingsView bootstrap={bootstrap} notify={notify} onBack={!desktop ? () => setPreviewPage('launcher') : undefined} onTryTool={id => setPreviewPage(id)} />
       : tool ? <ToolView key={tool} id={tool} detached={desktop && isToolId(detachedId)} onBack={() => setPreviewPage('launcher')} onError={notify} />
       : <Launcher bootstrap={bootstrap} notify={notify} onPreviewSettings={() => setPreviewPage('settings')} />}
-    {toast && <div className="toast" role="status"><span>{toast}</span><button aria-label="关闭提示" onClick={() => setToast('')}><X size={14} /></button></div>}
+    {toastView}
   </>;
 }

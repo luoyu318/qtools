@@ -174,6 +174,116 @@ pub struct Session {
     pub requests: VecDeque<u64>,
     pub last_request_id: u64,
     pub ready: bool,
+    pub owner_label: String,
+    pub view_state: Option<serde_json::Value>,
+    pub pending_transfer: Option<SessionTransfer>,
+    pub transfer_generation: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct SessionTransfer {
+    pub target_label: String,
+    pub view_state: Option<serde_json::Value>,
+    pub generation: u64,
+}
+
+impl Session {
+    pub fn owns_window(&self, label: &str) -> bool {
+        self.owner_label == label
+    }
+
+    pub fn can_load_window(&self, label: &str) -> bool {
+        self.owns_window(label)
+            || self
+                .pending_transfer
+                .as_ref()
+                .is_some_and(|transfer| transfer.target_label == label)
+    }
+
+    pub fn begin_transfer(
+        &mut self,
+        source_label: &str,
+        target_label: String,
+        view_state: Option<serde_json::Value>,
+    ) -> Result<u64, String> {
+        if !self.owns_window(source_label) || self.owner_label == target_label {
+            return Err("插件窗口身份不匹配。".into());
+        }
+        if !self.ready {
+            return Err("插件会话尚未就绪。".into());
+        }
+        if self.pending_transfer.is_some() {
+            return Err("插件正在迁移，请稍候再试。".into());
+        }
+        self.transfer_generation = self.transfer_generation.wrapping_add(1);
+        self.pending_transfer = Some(SessionTransfer {
+            target_label,
+            view_state,
+            generation: self.transfer_generation,
+        });
+        Ok(self.transfer_generation)
+    }
+
+    pub fn mark_ready(&mut self, label: &str) -> Result<Option<String>, String> {
+        if self.owns_window(label) {
+            self.ready = true;
+            return Ok(None);
+        }
+        if !self.can_load_window(label) {
+            return Err("插件窗口身份不匹配。".into());
+        }
+        let transfer = self.pending_transfer.take().ok_or("插件迁移已取消。")?;
+        let previous_owner = std::mem::replace(&mut self.owner_label, transfer.target_label);
+        self.view_state = transfer.view_state;
+        // A newly created iframe starts its own request sequence. Keep the session's
+        // rate-limit history, but reject every request from the previous window.
+        self.last_request_id = 0;
+        self.ready = true;
+        Ok(Some(previous_owner))
+    }
+
+    pub fn launch_view_state(&self, label: &str) -> Option<serde_json::Value> {
+        self.pending_transfer
+            .as_ref()
+            .filter(|transfer| transfer.target_label == label)
+            .map_or_else(
+                || self.view_state.clone(),
+                |transfer| transfer.view_state.clone(),
+            )
+    }
+
+    pub fn cancel_transfer(&mut self, generation: u64) -> Option<SessionTransfer> {
+        if self
+            .pending_transfer
+            .as_ref()
+            .is_some_and(|transfer| transfer.generation == generation)
+        {
+            self.pending_transfer.take()
+        } else {
+            None
+        }
+    }
+}
+
+pub fn inject_state_bridge(html: &str, session_id: &str) -> String {
+    let script = format!("<script src=\"/{session_id}/__qtools_state_bridge__.js\"></script>");
+    let lower = html.to_ascii_lowercase();
+    let insertion = lower.find("</head>").unwrap_or_else(|| {
+        lower.find("<body").unwrap_or_else(|| {
+            if let Some(doctype) = lower.find("<!doctype") {
+                lower[doctype..]
+                    .find('>')
+                    .map_or(0, |end| doctype + end + 1)
+            } else {
+                0
+            }
+        })
+    });
+    let mut result = String::with_capacity(html.len() + script.len());
+    result.push_str(&html[..insertion]);
+    result.push_str(&script);
+    result.push_str(&html[insertion..]);
+    result
 }
 
 pub fn permission_granted(
@@ -194,6 +304,8 @@ pub struct PluginLaunch {
     pub runtime: RuntimeBundle,
     pub runtime_url: String,
     pub granted_permissions: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view_state: Option<serde_json::Value>,
 }
 
 pub fn validate_package(bytes: &[u8], host_version: &str) -> Result<ValidatedPackage, String> {
@@ -796,6 +908,151 @@ mod tests {
         ])
     }
 
+    fn session() -> Session {
+        Session {
+            plugin_id: "dev.example.plugin".into(),
+            command_id: "convert".into(),
+            granted_permissions: ["context.text".into()].into_iter().collect(),
+            requests: VecDeque::new(),
+            last_request_id: 0,
+            ready: false,
+            owner_label: "main".into(),
+            view_state: None,
+            pending_transfer: None,
+            transfer_generation: 0,
+        }
+    }
+
+    #[test]
+    fn embedded_session_becomes_ready_without_changing_owner_or_request_sequence() {
+        let mut session = session();
+        assert!(session.owns_window("main"));
+        assert!(!session.can_load_window("settings"));
+        assert!(!session.can_load_window("plugin-another-session"));
+        assert!(session
+            .begin_transfer("main", "plugin-test".into(), None)
+            .is_err());
+        assert_eq!(session.mark_ready("main").unwrap(), None);
+        session.last_request_id = 42;
+        assert_eq!(session.mark_ready("main").unwrap(), None);
+        assert_eq!(session.last_request_id, 42);
+        assert!(session.ready);
+    }
+
+    #[test]
+    fn target_ready_atomically_moves_ownership_and_resets_only_request_sequence() {
+        let mut session = session();
+        session.mark_ready("main").unwrap();
+        session.requests.push_back(123);
+        session.last_request_id = 42;
+        let state = serde_json::json!({ "input": "用户输入", "output": "conversion" });
+        session
+            .begin_transfer("main", "plugin-test".into(), Some(state.clone()))
+            .unwrap();
+        // A staged target may load/acknowledge readiness, but cannot act as owner.
+        assert!(session.owns_window("main"));
+        assert!(!session.owns_window("plugin-test"));
+        assert!(session.can_load_window("plugin-test"));
+        assert_eq!(session.launch_view_state("main"), None);
+        assert_eq!(
+            session.launch_view_state("plugin-test"),
+            Some(state.clone())
+        );
+        assert_eq!(
+            session.mark_ready("plugin-test").unwrap(),
+            Some("main".into())
+        );
+        assert!(session.owns_window("plugin-test"));
+        assert!(!session.can_load_window("main"));
+        assert!(session.mark_ready("main").is_err());
+        assert_eq!(session.last_request_id, 0);
+        assert_eq!(session.requests, VecDeque::from([123]));
+        assert_eq!(session.view_state, Some(state));
+        assert!(session.pending_transfer.is_none());
+    }
+
+    #[test]
+    fn cancelled_transfer_keeps_source_state_and_old_timeout_cannot_cancel_retry() {
+        let mut session = session();
+        session.mark_ready("main").unwrap();
+        let original = serde_json::json!({ "input": "original" });
+        session.view_state = Some(original.clone());
+        let generation = session
+            .begin_transfer(
+                "main",
+                "plugin-test".into(),
+                Some(serde_json::json!({ "input": "pending" })),
+            )
+            .unwrap();
+        assert!(session.cancel_transfer(generation + 1).is_none());
+        assert!(session.cancel_transfer(generation).is_some());
+        assert!(session.owns_window("main"));
+        assert_eq!(session.view_state, Some(original));
+        assert!(!session.can_load_window("plugin-test"));
+        assert!(session.mark_ready("plugin-test").is_err());
+        let retry = session
+            .begin_transfer("main", "plugin-test".into(), None)
+            .unwrap();
+        assert_ne!(retry, generation);
+        assert!(session.cancel_transfer(generation).is_none());
+        assert!(session.pending_transfer.is_some());
+        assert!(session.cancel_transfer(retry).is_some());
+    }
+
+    #[test]
+    fn transfer_requires_ready_owner_and_cannot_overlap_or_target_self() {
+        let mut session = session();
+        session.mark_ready("main").unwrap();
+        assert!(session
+            .begin_transfer("settings", "plugin-test".into(), None)
+            .is_err());
+        assert!(session.begin_transfer("main", "main".into(), None).is_err());
+        session
+            .begin_transfer("main", "plugin-test".into(), None)
+            .unwrap();
+        assert!(session
+            .begin_transfer("main", "plugin-other".into(), None)
+            .is_err());
+        assert!(session
+            .begin_transfer("plugin-test", "main".into(), None)
+            .is_err());
+        session.mark_ready("plugin-test").unwrap();
+        session
+            .begin_transfer("plugin-test", "main".into(), None)
+            .unwrap();
+        assert_eq!(
+            session.mark_ready("main").unwrap(),
+            Some("plugin-test".into())
+        );
+        assert!(session.owns_window("main"));
+        assert!(!session.can_load_window("plugin-test"));
+    }
+
+    #[test]
+    fn bridge_injection_preserves_html_and_works_without_a_lowercase_head() {
+        let script = "<script src=\"/0123456789abcdef/__qtools_state_bridge__.js\"></script>";
+        let html = "<!DOCTYPE html><HTML><HEAD><title>测试</title></HEAD><BODY>内容</BODY></HTML>";
+        assert_eq!(
+            inject_state_bridge(html, "0123456789abcdef"),
+            html.replace("</HEAD>", &format!("{script}</HEAD>"))
+        );
+        let no_head = "<!doctype html><html><body>Content</body></html>";
+        assert_eq!(
+            inject_state_bridge(no_head, "0123456789abcdef"),
+            no_head.replace("<body>", &format!("{script}<body>"))
+        );
+        let fragment = "<main>Content</main>";
+        assert_eq!(
+            inject_state_bridge(fragment, "0123456789abcdef"),
+            format!("{script}{fragment}")
+        );
+        let doctype_only = "<!doctype html><main>Content</main>";
+        assert_eq!(
+            inject_state_bridge(doctype_only, "0123456789abcdef"),
+            format!("<!doctype html>{script}<main>Content</main>")
+        );
+    }
+
     #[test]
     fn validates_base64_mvp_package_and_emits_two_index_entries() {
         let valid = validate_package(&valid_package(), "0.1.0").unwrap();
@@ -908,6 +1165,10 @@ mod tests {
             requests: VecDeque::new(),
             last_request_id: 0,
             ready: true,
+            owner_label: "main".into(),
+            view_state: None,
+            pending_transfer: None,
+            transfer_generation: 0,
         };
         assert!(permission_granted(
             &session,

@@ -73,7 +73,7 @@ export interface PluginActivation {
   sessionId: string; commandId: string; invocation: 'search' | 'superPanel'; query: string; context: PluginTextContext | null;
   theme: string; accentColor: string;
 }
-export interface PluginLaunch { activation: PluginActivation; runtime: PluginRuntimeBundle; runtimeUrl: string; grantedPermissions: string[] }
+export interface PluginLaunch { activation: PluginActivation; runtime: PluginRuntimeBundle; runtimeUrl: string; grantedPermissions: string[]; viewState?: unknown }
 export interface InspectedPlugin { manifest: PluginManifest; packageHash: string; compressedBytes: number; unpackedBytes: number }
 
 export const toolInfo: Record<ToolId, { title: string; description: string }> = {

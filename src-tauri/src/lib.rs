@@ -197,6 +197,16 @@ fn serve_plugin_asset(
             method == "HEAD",
         );
     }
+    if relative_path == "__qtools_state_bridge__.js" {
+        return write_plugin_asset_response(
+            &mut stream,
+            port,
+            200,
+            "text/javascript; charset=utf-8",
+            include_str!("../../src/services/plugin-state-bridge.js").as_bytes(),
+            method == "HEAD",
+        );
+    }
     let root = plugin_directory.join(plugin_id);
     if fs::symlink_metadata(&root)
         .map(|metadata| metadata.file_type().is_symlink())
@@ -284,7 +294,11 @@ fn serve_plugin_asset(
             method == "HEAD",
         );
     }
-    let body = fs::read(&canonical_path).map_err(error)?;
+    let mut body = fs::read(&canonical_path).map_err(error)?;
+    if extension == "html" {
+        let html = std::str::from_utf8(&body).map_err(error)?;
+        body = plugin::inject_state_bridge(html, session_id).into_bytes();
+    }
     write_plugin_asset_response(
         &mut stream,
         port,
@@ -369,12 +383,114 @@ fn installed_plugins(database: &storage::Database) -> Result<Vec<plugin::Install
         .collect()
 }
 
-fn plugin_window(window: &WebviewWindow, session_id: &str) -> Result<(), String> {
-    if window.label() == format!("plugin-{session_id}") {
+fn plugin_window(
+    window: &WebviewWindow,
+    session: &plugin::Session,
+    allow_pending: bool,
+) -> Result<(), String> {
+    if session.owns_window(window.label())
+        || allow_pending && session.can_load_window(window.label())
+    {
         Ok(())
     } else {
         Err("插件窗口身份不匹配。".into())
     }
+}
+
+fn plugin_launch_for_window(
+    state: &AppState,
+    session_id: &str,
+    label: &str,
+) -> Result<plugin::PluginLaunch, String> {
+    let sessions = state.plugin_sessions.lock().map_err(error)?;
+    let session = sessions.get(session_id).ok_or("插件会话已结束。")?;
+    if !session.can_load_window(label) {
+        return Err("插件窗口身份不匹配。".into());
+    }
+    let mut launch = state
+        .plugin_launches
+        .lock()
+        .map_err(error)?
+        .get(session_id)
+        .cloned()
+        .ok_or("插件启动数据已失效。")?;
+    launch.view_state = session.launch_view_state(label);
+    Ok(launch)
+}
+
+fn begin_plugin_transfer(
+    state: &AppState,
+    session_id: &str,
+    source_label: &str,
+    target_label: String,
+    view_state: Option<serde_json::Value>,
+) -> Result<(u64, plugin::PluginLaunch), String> {
+    if view_state
+        .as_ref()
+        .map(serde_json::to_vec)
+        .transpose()
+        .map_err(error)?
+        .is_some_and(|value| value.len() > plugin::MAX_MESSAGE_BYTES)
+    {
+        return Err("插件界面状态超过 256 KB，无法迁移。".into());
+    }
+    let mut sessions = state.plugin_sessions.lock().map_err(error)?;
+    let session = sessions.get_mut(session_id).ok_or("插件会话已结束。")?;
+    let mut launch = state
+        .plugin_launches
+        .lock()
+        .map_err(error)?
+        .get(session_id)
+        .cloned()
+        .ok_or("插件启动数据已失效。")?;
+    let generation = session.begin_transfer(source_label, target_label.clone(), view_state)?;
+    launch.view_state = session.launch_view_state(&target_label);
+    Ok((generation, launch))
+}
+
+fn rollback_plugin_transfer(
+    app: &tauri::AppHandle,
+    session_id: &str,
+    generation: u64,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let cancelled = {
+        let mut sessions = state.plugin_sessions.lock().map_err(error)?;
+        sessions.get_mut(session_id).and_then(|session| {
+            session
+                .cancel_transfer(generation)
+                .map(|transfer| (session.owner_label.clone(), transfer.target_label))
+        })
+    };
+    if let Some((source_label, target_label)) = cancelled {
+        let _ = app.emit_to(
+            source_label.as_str(),
+            "plugin-transfer-cancelled",
+            session_id,
+        );
+        let _ = app.emit_to(
+            target_label.as_str(),
+            "plugin-transfer-cancelled",
+            session_id,
+        );
+        if target_label != "main" {
+            if let Some(target) = app.get_webview_window(&target_label) {
+                let _ = target.destroy();
+            }
+        }
+        if let Some(source) = app.get_webview_window(&source_label) {
+            let _ = source.show();
+            let _ = source.set_focus();
+        }
+    }
+    Ok(())
+}
+
+fn expire_plugin_transfer(app: tauri::AppHandle, session_id: String, generation: u64) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(10));
+        let _ = rollback_plugin_transfer(&app, &session_id, generation);
+    });
 }
 
 fn revoke_plugin_sessions(app: &tauri::AppHandle, plugin_id: &str) -> Result<(), String> {
@@ -861,7 +977,9 @@ fn start_plugin_session(
     window: WebviewWindow,
     input: plugin::StartSessionInput,
 ) -> Result<plugin::PluginLaunch, String> {
-    host(&window)?;
+    if window.label() != "main" {
+        return Err("只能从主窗口启动插件。".into());
+    }
     if input.query.len() > 1024 || !matches!(input.invocation.as_str(), "search" | "superPanel") {
         return Err("插件启动参数无效。".into());
     }
@@ -932,6 +1050,10 @@ fn start_plugin_session(
             requests: std::collections::VecDeque::new(),
             last_request_id: 0,
             ready: false,
+            owner_label: "main".into(),
+            view_state: None,
+            pending_transfer: None,
+            transfer_generation: 0,
         },
     );
     let preferences = state.preferences.read().map_err(error)?.clone();
@@ -953,6 +1075,7 @@ fn start_plugin_session(
         runtime,
         runtime_url,
         granted_permissions: installed.descriptor.granted_permissions.clone(),
+        view_state: None,
     };
     state
         .plugin_launches
@@ -968,22 +1091,7 @@ fn get_plugin_session_launch(
     state: State<AppState>,
     session_id: String,
 ) -> Result<plugin::PluginLaunch, String> {
-    plugin_window(&window, &session_id)?;
-    if !state
-        .plugin_sessions
-        .lock()
-        .map_err(error)?
-        .contains_key(&session_id)
-    {
-        return Err("插件会话已结束。".into());
-    }
-    state
-        .plugin_launches
-        .lock()
-        .map_err(error)?
-        .get(&session_id)
-        .cloned()
-        .ok_or_else(|| "插件启动数据已失效。".into())
+    plugin_launch_for_window(&state, &session_id, window.label())
 }
 
 #[tauri::command]
@@ -991,44 +1099,89 @@ async fn open_plugin_window(
     app: tauri::AppHandle,
     window: WebviewWindow,
     session_id: String,
+    view_state: Option<serde_json::Value>,
 ) -> Result<(), String> {
-    host(&window)?;
+    if window.label() != "main" {
+        return Err("只能从主窗口分离插件。".into());
+    }
     let state = app.state::<AppState>();
-    if !state
-        .plugin_sessions
-        .lock()
-        .map_err(error)?
-        .contains_key(&session_id)
-        || !state
-            .plugin_launches
-            .lock()
-            .map_err(error)?
-            .contains_key(&session_id)
-    {
-        return Err("插件启动数据已失效。".into());
-    }
     let label = format!("plugin-{session_id}");
-    if let Some(plugin) = app.get_webview_window(&label) {
-        plugin.show().map_err(error)?;
-        let _ = plugin.unminimize();
-        plugin.set_focus().map_err(error)?;
-    } else {
-        WebviewWindowBuilder::new(
-            &app,
-            label,
-            WebviewUrl::App(format!("index.html?pluginSession={session_id}").into()),
-        )
-        .title("Qtools 插件")
-        .inner_size(800.0, 640.0)
-        .min_inner_size(520.0, 380.0)
-        .decorations(false)
-        .visible(true)
-        .center()
-        .build()
-        .map_err(error)?;
+    if app.get_webview_window(&label).is_some() {
+        return Err("插件独立窗口已存在，请稍候再试。".into());
     }
-    if let Some(main) = app.get_webview_window("main") {
-        main.hide().map_err(error)?;
+    let (generation, _) = begin_plugin_transfer(
+        &state,
+        &session_id,
+        window.label(),
+        label.clone(),
+        view_state,
+    )?;
+    if let Err(failure) = WebviewWindowBuilder::new(
+        &app,
+        label,
+        WebviewUrl::App(format!("index.html?pluginSession={session_id}").into()),
+    )
+    .title("Qtools 插件")
+    .inner_size(800.0, 640.0)
+    .min_inner_size(520.0, 380.0)
+    .decorations(false)
+    .visible(false)
+    .center()
+    .build()
+    {
+        let _ = rollback_plugin_transfer(&app, &session_id, generation);
+        return Err(error(failure));
+    }
+    expire_plugin_transfer(app, session_id, generation);
+    Ok(())
+}
+
+#[tauri::command]
+fn attach_plugin(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    session_id: String,
+    view_state: Option<serde_json::Value>,
+) -> Result<(), String> {
+    if window.label() != format!("plugin-{session_id}") {
+        return Err("插件窗口身份不匹配。".into());
+    }
+    let state = app.state::<AppState>();
+    let (generation, launch) = begin_plugin_transfer(
+        &state,
+        &session_id,
+        window.label(),
+        "main".into(),
+        view_state,
+    )?;
+    let result = show_launcher(&app)
+        .and_then(|_| app.emit_to("main", "attach-plugin", launch).map_err(error));
+    if let Err(failure) = result {
+        let _ = rollback_plugin_transfer(&app, &session_id, generation);
+        return Err(failure);
+    }
+    expire_plugin_transfer(app, session_id, generation);
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_plugin_transfer(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    session_id: String,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let generation = {
+        let sessions = state.plugin_sessions.lock().map_err(error)?;
+        let session = sessions.get(&session_id).ok_or("插件会话已结束。")?;
+        plugin_window(&window, session, true)?;
+        session
+            .pending_transfer
+            .as_ref()
+            .map(|transfer| transfer.generation)
+    };
+    if let Some(generation) = generation {
+        rollback_plugin_transfer(&app, &session_id, generation)?;
     }
     Ok(())
 }
@@ -1039,17 +1192,19 @@ fn cancel_plugin_session(
     window: WebviewWindow,
     session_id: String,
 ) -> Result<(), String> {
-    host(&window)?;
+    if window.label() != "main" {
+        return Err("只能由主窗口取消插件启动。".into());
+    }
     let label = format!("plugin-{session_id}");
     if app.get_webview_window(&label).is_some() {
         return Err("插件窗口已经打开，无法取消启动。".into());
     }
     let state = app.state::<AppState>();
-    state
-        .plugin_sessions
-        .lock()
-        .map_err(error)?
-        .remove(&session_id);
+    let mut sessions = state.plugin_sessions.lock().map_err(error)?;
+    let session = sessions.get(&session_id).ok_or("插件会话已结束。")?;
+    plugin_window(&window, session, false)?;
+    sessions.remove(&session_id);
+    drop(sessions);
     state
         .plugin_launches
         .lock()
@@ -1064,10 +1219,10 @@ fn plugin_session_ready(
     state: State<AppState>,
     session_id: String,
 ) -> Result<(), String> {
-    plugin_window(&window, &session_id)?;
     let database = state.database.lock().map_err(error)?;
-    let mut sessions = state.plugin_sessions.lock().map_err(error)?;
-    let session = sessions.get_mut(&session_id).ok_or("插件会话已结束。")?;
+    let sessions = state.plugin_sessions.lock().map_err(error)?;
+    let session = sessions.get(&session_id).ok_or("插件会话已结束。")?;
+    plugin_window(&window, session, true)?;
     let row = database.plugin(&session.plugin_id)?.ok_or("插件已卸载。")?;
     if !row.enabled {
         return Err("插件已停用。".into());
@@ -1081,13 +1236,29 @@ fn plugin_session_ready(
     {
         return Err("插件命令已失效。".into());
     }
-    session.ready = true;
     drop(sessions);
     drop(database);
+    // Keep the previous view alive until the target has both connected and can
+    // be displayed. A failed target can then cancel without losing the source.
     window.show().map_err(error)?;
     window.set_focus().map_err(error)?;
-    if let Some(main) = window.app_handle().get_webview_window("main") {
-        let _ = main.hide();
+    let previous_owner = {
+        let mut sessions = state.plugin_sessions.lock().map_err(error)?;
+        let session = sessions.get_mut(&session_id).ok_or("插件会话已结束。")?;
+        session.mark_ready(window.label())?
+    };
+    let app = window.app_handle();
+    if let Some(previous_owner) = previous_owner {
+        if window.label() == "main" {
+            if let Some(previous) = app.get_webview_window(&previous_owner) {
+                let _ = previous.destroy();
+            }
+        } else {
+            let _ = app.emit_to("main", "plugin-detached", &session_id);
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.hide();
+            }
+        }
     }
     Ok(())
 }
@@ -1098,17 +1269,33 @@ fn end_plugin_session(
     state: State<AppState>,
     session_id: String,
 ) -> Result<(), String> {
-    plugin_window(&window, &session_id)?;
-    state
-        .plugin_sessions
-        .lock()
-        .map_err(error)?
-        .remove(&session_id);
+    let mut sessions = state.plugin_sessions.lock().map_err(error)?;
+    let session = sessions.get(&session_id).ok_or("插件会话已结束。")?;
+    plugin_window(&window, session, false)?;
+    let pending_target = session
+        .pending_transfer
+        .as_ref()
+        .map(|transfer| transfer.target_label.clone());
+    sessions.remove(&session_id);
+    drop(sessions);
     state
         .plugin_launches
         .lock()
         .map_err(error)?
         .remove(&session_id);
+    if let Some(target_label) = pending_target {
+        let app = window.app_handle();
+        let _ = app.emit_to(
+            target_label.as_str(),
+            "plugin-transfer-cancelled",
+            &session_id,
+        );
+        if target_label != "main" {
+            if let Some(target) = app.get_webview_window(&target_label) {
+                let _ = target.destroy();
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1121,7 +1308,6 @@ fn plugin_request(
     method: String,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    plugin_window(&window, &session_id)?;
     if serde_json::to_vec(&params).map_err(error)?.len() > plugin::MAX_MESSAGE_BYTES {
         return Err("插件请求超过 256 KB。".into());
     }
@@ -1132,6 +1318,7 @@ fn plugin_request(
     let database = state.database.lock().map_err(error)?;
     let mut sessions = state.plugin_sessions.lock().map_err(error)?;
     let session = sessions.get_mut(&session_id).ok_or("插件会话已结束。")?;
+    plugin_window(&window, session, false)?;
     let row = database.plugin(&session.plugin_id)?.ok_or("插件已卸载。")?;
     if !row.enabled {
         return Err("插件已停用。".into());
@@ -1812,10 +1999,22 @@ fn quit(app: tauri::AppHandle, window: WebviewWindow) -> Result<(), String> {
 }
 
 pub fn run() {
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+    let builder = tauri::Builder::default();
+    // A debug smoke test has a separate database and must also have its own
+    // process; otherwise starting it would wake the user's running release.
+    #[cfg(debug_assertions)]
+    let isolated_test =
+        std::env::var_os("QTOOLS_TEST_DATA_DIR").is_some_and(|directory| !directory.is_empty());
+    #[cfg(not(debug_assertions))]
+    let isolated_test = false;
+    let builder = if isolated_test {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
             let _ = show_launcher(app);
         }))
+    };
+    let app = builder
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {
@@ -1830,6 +2029,7 @@ pub fn run() {
             // Native smoke tests use a separate database and never edit the user's history.
             #[cfg(debug_assertions)]
             let directory = std::env::var_os("QTOOLS_TEST_DATA_DIR")
+                .filter(|directory| !directory.is_empty())
                 .map(PathBuf::from)
                 .unwrap_or(directory);
             let icon_directory = app.path().app_cache_dir()?.join("icons");
@@ -1946,16 +2146,54 @@ pub fn run() {
             if let Some(session_id) = window.label().strip_prefix("plugin-") {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
+                    let mut show_main = true;
                     if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        let mut ended = false;
+                        let mut cancelled_generation = None;
+                        let mut pending_target = None;
                         if let Ok(mut sessions) = state.plugin_sessions.lock() {
-                            sessions.remove(session_id);
+                            if let Some(session) = sessions.get(session_id) {
+                                if session.owns_window(window.label()) {
+                                    pending_target = session
+                                        .pending_transfer
+                                        .as_ref()
+                                        .map(|transfer| transfer.target_label.clone());
+                                    ended = true;
+                                } else if let Some(transfer) = &session.pending_transfer {
+                                    if transfer.target_label == window.label() {
+                                        cancelled_generation = Some(transfer.generation);
+                                    }
+                                }
+                            }
+                            if ended {
+                                sessions.remove(session_id);
+                            }
                         }
-                        if let Ok(mut launches) = state.plugin_launches.lock() {
-                            launches.remove(session_id);
+                        if ended {
+                            if let Ok(mut launches) = state.plugin_launches.lock() {
+                                launches.remove(session_id);
+                            }
+                        }
+                        if let Some(target_label) = pending_target {
+                            let _ = window.app_handle().emit_to(
+                                target_label.as_str(),
+                                "plugin-transfer-cancelled",
+                                session_id,
+                            );
+                        }
+                        if let Some(generation) = cancelled_generation {
+                            show_main = false;
+                            let _ = rollback_plugin_transfer(
+                                window.app_handle(),
+                                session_id,
+                                generation,
+                            );
                         }
                     }
                     let _ = window.destroy();
-                    let _ = show_launcher(window.app_handle());
+                    if show_main {
+                        let _ = show_launcher(window.app_handle());
+                    }
                 }
                 return;
             }
@@ -1993,6 +2231,8 @@ pub fn run() {
             match_plugin_context,
             start_plugin_session,
             open_plugin_window,
+            attach_plugin,
+            cancel_plugin_transfer,
             get_plugin_session_launch,
             cancel_plugin_session,
             plugin_session_ready,
