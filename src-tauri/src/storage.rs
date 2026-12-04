@@ -11,17 +11,23 @@ pub struct Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{model::LaunchTarget, registry};
+    use crate::model::LaunchTarget;
 
     #[test]
     fn refresh_preserves_custom_entries_and_user_visibility() {
         let mut db = Database::open(Path::new(":memory:")).unwrap();
-        let mut app = registry::entries().remove(0);
-        app.id = "app:example".into();
-        app.kind = "app".into();
-        app.source = "start-menu".into();
-        app.target = LaunchTarget::Shell {
-            path: "C:\\Example.lnk".into(),
+        let mut app = Entry {
+            id: "app:example".into(),
+            title: "Example".into(),
+            subtitle: String::new(),
+            kind: "app".into(),
+            source: "start-menu".into(),
+            target: LaunchTarget::Shell {
+                path: "C:\\Example.lnk".into(),
+            },
+            icon: None,
+            aliases: vec![],
+            hidden: false,
         };
         db.replace_apps(&[app.clone()]).unwrap();
         let mut custom = app.clone();
@@ -43,7 +49,7 @@ mod tests {
     }
 
     #[test]
-    fn drafts_preferences_and_history_survive_reopening_and_history_clear_is_scoped() {
+    fn preferences_and_history_survive_reopening_and_history_clear_is_scoped() {
         let path = std::env::temp_dir().join(format!(
             "qtools-storage-test-{}-{}.db",
             std::process::id(),
@@ -56,20 +62,15 @@ mod tests {
                 ..Default::default()
             };
             db.save_preferences(&prefs).unwrap();
-            db.save_draft("json", "{\"test\":true}").unwrap();
-            db.record_use("tool:json").unwrap();
-            db.record_use("tool:json").unwrap();
+            db.record_use("app:example").unwrap();
+            db.record_use("app:example").unwrap();
         }
         {
             let db = Database::open(&path).unwrap();
             assert_eq!(db.preferences().theme, "dark");
-            assert_eq!(db.usage().unwrap()["tool:json"].count, 2);
+            assert_eq!(db.usage().unwrap()["app:example"].count, 2);
             db.clear_usage().unwrap();
             assert!(db.usage().unwrap().is_empty());
-            assert_eq!(
-                db.draft("json").unwrap().as_deref(),
-                Some("{\"test\":true}")
-            );
             assert_eq!(db.preferences().theme, "dark");
         }
         std::fs::remove_file(path).unwrap();
@@ -230,8 +231,7 @@ mod tests {
 const DATABASE_MIGRATIONS: &[&str] = &["CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, source TEXT NOT NULL, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS entry_state (id TEXT PRIMARY KEY, hidden INTEGER NOT NULL DEFAULT 0, aliases TEXT NOT NULL DEFAULT '[]');
-    CREATE TABLE IF NOT EXISTS usage (id TEXT PRIMARY KEY, last_used INTEGER NOT NULL, count INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    CREATE TABLE IF NOT EXISTS usage (id TEXT PRIMARY KEY, last_used INTEGER NOT NULL, count INTEGER NOT NULL);",
     "CREATE TABLE IF NOT EXISTS plugins (id TEXT PRIMARY KEY, manifest TEXT NOT NULL, package_hash TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, permissions TEXT NOT NULL DEFAULT '[]', installed_at INTEGER NOT NULL);
      CREATE TABLE IF NOT EXISTS plugin_storage (plugin_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(plugin_id, key));",
     "CREATE TABLE plugin_data_backups (id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL, version TEXT NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL);
@@ -462,26 +462,6 @@ impl Database {
     pub fn clear_usage(&self) -> Result<(), String> {
         self.connection
             .execute("DELETE FROM usage", [])
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-
-    pub fn draft(&self, id: &str) -> Result<Option<String>, String> {
-        use rusqlite::OptionalExtension;
-        self.connection
-            .query_row("SELECT value FROM drafts WHERE id=?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(|e| e.to_string())
-    }
-
-    pub fn save_draft(&self, id: &str, value: &str) -> Result<(), String> {
-        self.connection
-            .execute(
-                "INSERT OR REPLACE INTO drafts VALUES (?1, ?2)",
-                params![id, value],
-            )
             .map(|_| ())
             .map_err(|e| e.to_string())
     }

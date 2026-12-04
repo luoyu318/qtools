@@ -3,11 +3,12 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Launcher } from './Launcher';
-import type { Bootstrap, Entry, PluginLaunch, ToolId } from '../types';
+import type { Bootstrap, Entry, PluginLaunch } from '../types';
 
 const api = vi.hoisted(() => ({
   request: vi.fn(),
   listeners: new Map<string, (payload: unknown) => void>(),
+  clipboardText: null as string | null,
 }));
 
 vi.mock('../services/api', () => ({
@@ -20,7 +21,6 @@ vi.mock('../services/api', () => ({
   },
 }));
 vi.mock('../components/AppIcon', () => ({ AppIcon: () => null }));
-vi.mock('./Tools', () => ({ ToolView: ({ id, onBack }: { id: string; onBack: () => void }) => <section className="tool-stub" data-tool={id}><button onClick={onBack}>工具返回</button></section> }));
 vi.mock('./PluginView', () => ({ PluginView: ({ launch, onBack }: { launch: PluginLaunch; onBack: () => void }) => <section className="plugin-stub" data-session={launch.activation.sessionId}><span>{launch.runtime.manifest.name}</span><button onClick={onBack}>插件返回</button></section> }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ startDragging: async () => {} }) }));
 
@@ -29,10 +29,6 @@ const bootstrap: Bootstrap = {
   status: { scanning: false, count: 3, updatedAt: null, error: null, shortcutError: null },
   version: 'test',
 };
-const tools: Entry[] = (['json', 'time', 'calc'] as ToolId[]).map(id => ({
-  id: `tool:${id}`, title: id, subtitle: '', kind: 'tool', source: 'builtin',
-  target: { type: 'tool', id }, icon: null, aliases: [], hidden: false,
-}));
 const plugin: Entry = {
   id: 'plugin:base64:encode', title: 'Base64 编码', subtitle: '', kind: 'plugin', source: 'plugin',
   target: { type: 'plugin', pluginId: 'base64', commandId: 'encode' }, icon: null, aliases: [], hidden: false,
@@ -58,13 +54,10 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-describe('Launcher clipboard context', () => {
+describe('Launcher context', () => {
   let container: HTMLDivElement;
   let root: Root;
-  let clipboard: string | null;
-  let entries: Entry[];
   let pluginResult: Entry[] | Promise<Entry[]>;
-  let pluginError: Error | null;
   let searchResults: Entry[];
   const notify = vi.fn();
 
@@ -74,20 +67,15 @@ describe('Launcher clipboard context', () => {
     vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
     api.request.mockReset();
     api.listeners.clear();
+    api.clipboardText = null;
     notify.mockReset();
-    clipboard = null;
-    entries = tools;
     pluginResult = [];
-    pluginError = null;
     searchResults = [];
     api.request.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
       switch (command) {
         case 'search': return { requestId: args.requestId, items: searchResults, status: bootstrap.status };
-        case 'read_clipboard': return clipboard;
-        case 'list_entries': return entries;
-        case 'match_plugin_context':
-          if (pluginError) throw pluginError;
-          return pluginResult;
+        case 'match_plugin_context': return pluginResult;
+        case 'read_clipboard': return api.clipboardText;
         case 'start_plugin_session': return pluginLaunch;
         default: return null;
       }
@@ -148,75 +136,41 @@ describe('Launcher clipboard context', () => {
     await act(async () => { api.listeners.get(name)?.(payload); });
   };
 
-  it('leaves an empty search empty for unrecognized clipboard text', async () => {
-    clipboard = 'ordinary clipboard text';
+  it('automatically puts recognized clipboard text into the super panel', async () => {
+    pluginResult = [plugin];
+    api.clipboardText = 'recognized clipboard input';
     await mount();
+    await vi.waitFor(() => expect(chip()?.title).toBe('recognized clipboard input'));
     expect(search().value).toBe('');
+    expect(container.querySelector('.section-label')?.textContent).toContain('超级面板');
+    expect(api.request).toHaveBeenCalledWith('match_plugin_context', { context: {
+      kind: 'text', source: 'clipboard', mimeType: 'text/plain', text: 'recognized clipboard input',
+    } });
+  });
+
+  it('leaves unrecognized clipboard text out of the search field', async () => {
+    api.clipboardText = 'ordinary clipboard text';
+    await mount();
+    await vi.waitFor(() => expect(api.request).toHaveBeenCalledWith('match_plugin_context', expect.anything()));
+    await settle();
     expect(chip()).toBeNull();
+    expect(search().value).toBe('');
     expect(container.querySelector('.section-label')?.textContent).toContain('历史记录');
   });
 
-  it('preserves an existing search when newly copied text is not recognized', async () => {
+  it('checks clipboard content again when the launcher is shown', async () => {
     await mount();
-    await changeSearch('wechat');
-    clipboard = 'ordinary clipboard text';
-    await showLauncher();
-    expect(search().value).toBe('wechat');
-    expect(chip()).toBeNull();
-  });
-
-  it('preserves an existing recognized context for unrecognized clipboard text', async () => {
-    clipboard = '{"existing":true}';
-    await mount();
-    clipboard = 'ordinary clipboard text';
-    await showLauncher();
-    expect(chip()?.title).toBe('{"existing":true}');
-    expect(search().value).toBe('');
-  });
-
-  it('does not recognize a hidden tool as an available context handler', async () => {
-    entries = tools.map(entry => ({ ...entry, hidden: true }));
-    clipboard = '{"hidden":true}';
-    await mount();
-    expect(search().value).toBe('');
-    expect(chip()).toBeNull();
-  });
-
-  it.each(['', 'existing search'])('preserves search %j if automatic context matching fails', async value => {
-    await mount();
-    await changeSearch(value);
-    clipboard = 'new clipboard text';
-    pluginError = new Error('matching failed');
-    await showLauncher();
-    expect(search().value).toBe(value);
-    expect(chip()).toBeNull();
-    expect(notify).toHaveBeenCalledWith('matching failed');
-  });
-
-  it.each([
-    ['{"recognized":true}', 'json'],
-    ['1796169600', 'time'],
-    ['(6+8)*3', 'calc'],
-  ])('loads recognized clipboard content %s into the panel', async (text, title) => {
-    clipboard = text;
-    await mount();
-    expect(chip()?.title).toBe(text);
-    expect(search().value).toBe('');
-    expect(container.querySelector('.app-name')?.textContent).toBe(title);
-  });
-
-  it('loads text recognized only by an authorized plugin', async () => {
-    clipboard = 'hello from plugin context';
+    api.clipboardText = 'recognized on show';
     pluginResult = [plugin];
-    await mount();
-    expect(chip()?.title).toBe(clipboard);
-    expect(container.querySelector('.app-name')?.textContent).toBe('Base64 编码');
-    expect(search().value).toBe('');
+    await showLauncher();
+    await vi.waitFor(() => expect(chip()?.title).toBe('recognized on show'));
+    expect(api.request.mock.calls.filter(([command]) => command === 'read_clipboard')).toHaveLength(2);
   });
 
   it('deletes the entire chip and its candidates with Backspace and keeps it dismissed', async () => {
-    clipboard = '{"delete":"whole content"}';
+    pluginResult = [plugin];
     await mount();
+    await paste('{"delete":"whole content"}');
     expect((await backspace()).defaultPrevented).toBe(true);
     expect(chip()).toBeNull();
     expect(container.querySelector('.app-card')).toBeNull();
@@ -226,11 +180,12 @@ describe('Launcher clipboard context', () => {
   });
 
   it('keeps the chip while Backspace deletes an ordinary search query', async () => {
-    clipboard = '{"keep":true}';
+    pluginResult = [plugin];
     await mount();
+    await paste('{"keep":true}');
     await changeSearch('filter');
     expect((await backspace()).defaultPrevented).toBe(false);
-    expect(chip()?.title).toBe(clipboard);
+    expect(chip()?.title).toBe('{"keep":true}');
     await changeSearch('filte');
     expect(search().value).toBe('filte');
     expect(chip()).not.toBeNull();
@@ -252,16 +207,18 @@ describe('Launcher clipboard context', () => {
 
   it.each([{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { isComposing: true }, { keyCode: 229 }])(
     'keeps the chip for modified or composing Backspace %j', async options => {
-      clipboard = '{"keep":true}';
+      pluginResult = [plugin];
       await mount();
+      await paste('{"keep":true}');
       expect((await backspace(options)).defaultPrevented).toBe(false);
-      expect(chip()?.title).toBe(clipboard);
+      expect(chip()?.title).toBe('{"keep":true}');
     },
   );
 
   it('keeps the chip throughout an active IME composition', async () => {
-    clipboard = '{"keep":true}';
+    pluginResult = [plugin];
     await mount();
+    await paste('{"keep":true}');
     await act(async () => { search().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); });
     await backspace();
     expect(chip()).not.toBeNull();
@@ -271,20 +228,21 @@ describe('Launcher clipboard context', () => {
   });
 
   it('keeps the chip when keyboard focus is outside the search input', async () => {
-    clipboard = '{"keep":true}';
+    pluginResult = [plugin];
     await mount();
+    await paste('{"keep":true}');
     container.querySelector<HTMLButtonElement>('[aria-label="打开设置"]')!.focus();
     await backspace();
     expect(chip()).not.toBeNull();
   });
 
   it('does not restore a deleted chip when automatic matching finishes late', async () => {
-    clipboard = '{"existing":true}';
+    pluginResult = [plugin];
     await mount();
+    await paste('{"existing":true}');
     const pending = deferred<Entry[]>();
     pluginResult = pending.promise;
-    clipboard = '{"later":true}';
-    await showLauncher();
+    await paste('{"later":true}');
     await backspace();
     pending.resolve([]);
     await settle();
@@ -312,8 +270,9 @@ describe('Launcher clipboard context', () => {
   });
 
   it('does not restore a deleted chip when a previous paste finishes matching late', async () => {
-    clipboard = '{"existing":true}';
+    pluginResult = [plugin];
     await mount();
+    await paste('{"existing":true}');
     const pending = deferred<Entry[]>();
     pluginResult = pending.promise;
     await paste('{"later":true}');
@@ -334,18 +293,18 @@ describe('Launcher clipboard context', () => {
     } });
     expect(container.querySelector('.plugin-stub')?.getAttribute('data-session')).toBe(pluginLaunch.activation.sessionId);
     expect(container.querySelector('.search-input')).toBeNull();
-    expect(api.request).toHaveBeenCalledWith('set_tool_active', { active: true });
+    expect(api.request.mock.calls.some(([command]) => command === 'set_tool_active')).toBe(false);
     expect(api.request.mock.calls.some(([command]) => command === 'open_plugin_window' || command === 'hide_main')).toBe(false);
   });
 
   it('passes the recognized super-panel context to the embedded plugin', async () => {
-    clipboard = 'the recognized clipboard input';
     pluginResult = [plugin];
     await mount();
+    await paste('the recognized clipboard input');
     await clickEntry('Base64 编码');
     expect(api.request).toHaveBeenCalledWith('start_plugin_session', { input: {
       pluginId: 'base64', commandId: 'encode', invocation: 'superPanel', query: '',
-      context: { kind: 'text', source: 'clipboard', mimeType: 'text/plain', text: clipboard },
+      context: { kind: 'text', source: 'paste', mimeType: 'text/plain', text: 'the recognized clipboard input' },
     } });
     expect(container.querySelector('.plugin-stub')).not.toBeNull();
     expect(api.request.mock.calls.some(([command]) => command === 'open_plugin_window')).toBe(false);
@@ -357,11 +316,10 @@ describe('Launcher clipboard context', () => {
     const view = container.querySelector('.plugin-stub');
     await emit('plugin-detached', 'unrelated-session');
     expect(container.querySelector('.plugin-stub')).toBe(view);
-    expect(api.request.mock.calls.filter(([command]) => command === 'set_tool_active').at(-1)).toEqual(['set_tool_active', { active: true }]);
     await emit('plugin-detached', pluginLaunch.activation.sessionId);
     expect(container.querySelector('.plugin-stub')).toBeNull();
     expect(container.querySelector('.search-input')).not.toBeNull();
-    expect(api.request.mock.calls.filter(([command]) => command === 'set_tool_active').at(-1)).toEqual(['set_tool_active', { active: false }]);
+    expect(api.request.mock.calls.some(([command]) => command === 'set_tool_active')).toBe(false);
   });
 
   it('renders an attached plugin and its state inside the main panel', async () => {
@@ -370,24 +328,9 @@ describe('Launcher clipboard context', () => {
     const attachment = { ...pluginLaunch, viewState: { version: 1, fields: [{ id: 'input', value: 'kept input' }] } };
     await emit('attach-plugin', attachment);
     expect(container.querySelector('.plugin-stub')?.getAttribute('data-session')).toBe(attachment.activation.sessionId);
-    expect(api.request).toHaveBeenCalledWith('set_tool_active', { active: true });
     expect(api.request.mock.calls.some(([command]) => command === 'start_plugin_session')).toBe(false);
     await act(async () => { container.querySelector<HTMLButtonElement>('.plugin-stub button')!.click(); });
     expect(search().value).toBe('');
-    expect(api.request.mock.calls.filter(([command]) => command === 'set_tool_active').at(-1)).toEqual(['set_tool_active', { active: false }]);
-  });
-
-  it('cancels an incoming plugin transfer while preserving an embedded built-in tool', async () => {
-    searchResults = [tools[0]];
-    await mount();
-    await clickEntry('json');
-    const view = container.querySelector('.tool-stub');
-    expect(view?.getAttribute('data-tool')).toBe('json');
-    await emit('attach-plugin', pluginLaunch);
-    expect(container.querySelector('.tool-stub')).toBe(view);
-    expect(container.querySelector('.plugin-stub')).toBeNull();
-    expect(api.request).toHaveBeenCalledWith('cancel_plugin_transfer', { sessionId: pluginLaunch.activation.sessionId });
-    expect(notify).toHaveBeenCalledWith(expect.stringContaining('请先返回搜索'));
   });
 
   it('cancels an incoming plugin transfer while preserving an already embedded plugin', async () => {
@@ -399,7 +342,6 @@ describe('Launcher clipboard context', () => {
     expect(container.querySelector('.plugin-stub')).toBe(view);
     expect(view?.getAttribute('data-session')).toBe(pluginLaunch.activation.sessionId);
     expect(api.request).toHaveBeenCalledWith('cancel_plugin_transfer', { sessionId: incoming.activation.sessionId });
-    expect(api.request.mock.calls.filter(([command]) => command === 'set_tool_active').at(-1)).toEqual(['set_tool_active', { active: true }]);
   });
 
   it('returns from an embedded plugin to search with Escape', async () => {
@@ -410,7 +352,6 @@ describe('Launcher clipboard context', () => {
     expect(event.defaultPrevented).toBe(true);
     expect(container.querySelector('.plugin-stub')).toBeNull();
     expect(container.querySelector('.search-input')).not.toBeNull();
-    expect(api.request.mock.calls.filter(([command]) => command === 'set_tool_active').at(-1)).toEqual(['set_tool_active', { active: false }]);
     expect(api.request.mock.calls.some(([command]) => command === 'hide_main')).toBe(false);
   });
 });

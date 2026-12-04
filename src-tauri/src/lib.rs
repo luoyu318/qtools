@@ -4,7 +4,6 @@ mod plugin;
 mod plugin_host;
 mod plugin_install;
 mod plugin_platform;
-mod registry;
 mod search;
 mod shortcut_drop;
 mod storage;
@@ -35,7 +34,6 @@ struct AppState {
     entries: RwLock<Vec<IndexedEntry>>,
     preferences: RwLock<Preferences>,
     status: Mutex<IndexStatus>,
-    tool_active: AtomicBool,
     executing: AtomicBool,
     frontend_ready: AtomicBool,
     exit_pending: Mutex<Option<(u64, HashSet<String>)>>,
@@ -353,22 +351,6 @@ fn host(window: &WebviewWindow) -> Result<(), String> {
         Err("此操作只允许在主窗口或设置中执行".into())
     }
 }
-fn valid_tool(id: &str) -> Result<(), String> {
-    if registry::tool(id).is_some() {
-        Ok(())
-    } else {
-        Err("未找到内置工具".into())
-    }
-}
-fn tool_access(window: &WebviewWindow, id: &str) -> Result<(), String> {
-    valid_tool(id)?;
-    if window.label() == "main" || window.label() == format!("tool-{id}") {
-        Ok(())
-    } else {
-        Err("无法访问其他工具的数据".into())
-    }
-}
-
 fn installed_plugins(database: &storage::Database) -> Result<Vec<plugin::InstalledPlugin>, String> {
     database
         .plugins()?
@@ -528,7 +510,6 @@ fn publish_index(app: &tauri::AppHandle) -> Result<(), String> {
     let entries = {
         let db = state.database.lock().map_err(error)?;
         let mut entries = db.entries()?;
-        entries.extend(registry::entries());
         entries.extend(plugin::command_entries(&installed_plugins(&db)?));
         db.apply_states(&mut entries)?;
         entries
@@ -718,14 +699,6 @@ fn execute_entry(app: tauri::AppHandle, window: WebviewWindow, id: String) -> Re
         let target = match entry.target {
             LaunchTarget::Shell { path } => path,
             LaunchTarget::Url { url } => url,
-            LaunchTarget::Tool { .. } => {
-                let _ = handle.emit("launch-error", "请通过工具入口打开");
-                handle
-                    .state::<AppState>()
-                    .executing
-                    .store(false, Ordering::SeqCst);
-                return;
-            }
             LaunchTarget::Plugin { .. } => {
                 let _ = handle.emit("launch-error", "请通过插件入口启动插件。");
                 handle
@@ -1432,28 +1405,6 @@ fn end_plugin_session(
 }
 
 #[tauri::command]
-fn record_tool_use(
-    app: tauri::AppHandle,
-    window: WebviewWindow,
-    id: String,
-) -> Result<bool, String> {
-    host(&window)?;
-    valid_tool(&id)?;
-    app.state::<AppState>()
-        .database
-        .lock()
-        .map_err(error)?
-        .record_use(&format!("tool:{id}"))?;
-    let _ = app.emit("entries-changed", ());
-    if let Some(tool) = app.get_webview_window(&format!("tool-{id}")) {
-        tool.show().map_err(error)?;
-        let _ = tool.unminimize();
-        tool.set_focus().map_err(error)?;
-        return Ok(true);
-    }
-    Ok(false)
-}
-#[tauri::command]
 fn list_entries(window: WebviewWindow, state: State<AppState>) -> Result<Vec<Entry>, String> {
     host(&window)?;
     Ok(state
@@ -1664,135 +1615,6 @@ fn clear_history(app: tauri::AppHandle, window: WebviewWindow) -> Result<(), Str
     Ok(())
 }
 #[tauri::command]
-fn get_draft(
-    window: WebviewWindow,
-    state: State<AppState>,
-    id: String,
-) -> Result<Option<String>, String> {
-    tool_access(&window, &id)?;
-    state.database.lock().map_err(error)?.draft(&id)
-}
-#[tauri::command]
-fn save_draft(
-    window: WebviewWindow,
-    state: State<AppState>,
-    id: String,
-    draft: String,
-) -> Result<(), String> {
-    tool_access(&window, &id)?;
-    if draft.len() > 1_048_576 {
-        return Err("工具草稿超过 1 MB，请缩减内容后重试".into());
-    }
-    state
-        .database
-        .lock()
-        .map_err(error)?
-        .save_draft(&id, &draft)
-}
-#[tauri::command]
-async fn detach_tool(
-    app: tauri::AppHandle,
-    window: WebviewWindow,
-    id: String,
-    draft: String,
-) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("只能从主窗口分离工具".into());
-    }
-    save_draft(window, app.state(), id.clone(), draft)?;
-    if let Some(tool) = app.get_webview_window(&format!("tool-{id}")) {
-        tool.show().map_err(error)?;
-        tool.set_focus().map_err(error)?;
-        return Ok(());
-    }
-    let title = registry::tool(&id).ok_or("未找到内置工具")?.title;
-    WebviewWindowBuilder::new(
-        &app,
-        format!("tool-{id}"),
-        WebviewUrl::App(format!("index.html?tool={id}").into()),
-    )
-    .title(format!("{title} · Qtools"))
-    .inner_size(720.0, 640.0)
-    .min_inner_size(380.0, 380.0)
-    .decorations(false)
-    .visible(false)
-    .center()
-    .build()
-    .map_err(error)?;
-    Ok(())
-}
-#[tauri::command]
-fn tool_ready(app: tauri::AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
-    tool_access(&window, &id)?;
-    if window.label() != format!("tool-{id}") {
-        return Err("窗口身份不匹配".into());
-    }
-    window.show().map_err(error)?;
-    window.set_focus().map_err(error)?;
-    let _ = app.emit_to("main", "tool-detached", &id);
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.emit("launcher-hidden", ());
-        main.hide().map_err(error)?;
-    }
-    Ok(())
-}
-#[derive(Clone, serde::Serialize)]
-struct Attachment {
-    id: String,
-    draft: String,
-}
-#[tauri::command]
-fn attach_tool(
-    app: tauri::AppHandle,
-    window: WebviewWindow,
-    id: String,
-    draft: String,
-) -> Result<(), String> {
-    if window.label() != format!("tool-{id}") {
-        return Err("窗口身份不匹配".into());
-    }
-    save_draft(window, app.state(), id.clone(), draft.clone())?;
-    show_launcher(&app)?;
-    app.emit_to("main", "attach-tool", Attachment { id, draft })
-        .map_err(error)
-}
-#[tauri::command]
-fn complete_attach(app: tauri::AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("只能由主窗口完成工具迁移".into());
-    }
-    valid_tool(&id)?;
-    if let Some(tool) = app.get_webview_window(&format!("tool-{id}")) {
-        tool.destroy().map_err(error)?;
-    }
-    Ok(())
-}
-#[tauri::command]
-fn close_tool(
-    window: WebviewWindow,
-    state: State<AppState>,
-    id: String,
-    draft: String,
-) -> Result<(), String> {
-    if window.label() != format!("tool-{id}") {
-        return Err("窗口身份不匹配".into());
-    }
-    save_draft(window.clone(), state, id, draft)?;
-    window.destroy().map_err(error)
-}
-#[tauri::command]
-fn set_tool_active(
-    window: WebviewWindow,
-    state: State<AppState>,
-    active: bool,
-) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("窗口身份不匹配".into());
-    }
-    state.tool_active.store(active, Ordering::SeqCst);
-    Ok(())
-}
-#[tauri::command]
 fn hide_main(app: tauri::AppHandle, window: WebviewWindow) -> Result<(), String> {
     host(&window)?;
     let _ = app.emit_to("main", "launcher-hidden", ());
@@ -1821,35 +1643,6 @@ fn frontend_ready(
     {
         show_launcher(&app)?;
     }
-    Ok(())
-}
-#[tauri::command]
-async fn open_tool_from_settings(
-    app: tauri::AppHandle,
-    window: WebviewWindow,
-    id: String,
-) -> Result<(), String> {
-    if window.label() != "settings" {
-        return Err("只能从设置窗口执行此操作".into());
-    }
-    valid_tool(&id)?;
-    if record_tool_use(app.clone(), window, id.clone())? {
-        return Ok(());
-    }
-    let title = registry::tool(&id).ok_or("未找到内置工具")?.title;
-    WebviewWindowBuilder::new(
-        &app,
-        format!("tool-{id}"),
-        WebviewUrl::App(format!("index.html?tool={id}").into()),
-    )
-    .title(format!("{title} · Qtools"))
-    .inner_size(720.0, 640.0)
-    .min_inner_size(380.0, 380.0)
-    .decorations(false)
-    .visible(false)
-    .center()
-    .build()
-    .map_err(error)?;
     Ok(())
 }
 #[tauri::command]
@@ -1912,10 +1705,7 @@ fn begin_exit(app: &tauri::AppHandle) -> Result<(), String> {
     let windows: HashSet<String> = app
         .webview_windows()
         .keys()
-        .filter(|label| {
-            label.starts_with("tool-")
-                || (label.as_str() == "main" && state.tool_active.load(Ordering::SeqCst))
-        })
+        .filter(|label| label.starts_with("plugin-"))
         .cloned()
         .collect();
     if windows.is_empty() {
@@ -1929,7 +1719,7 @@ fn begin_exit(app: &tauri::AppHandle) -> Result<(), String> {
     for label in windows {
         if let Err(message) = app.emit_to(&label, "prepare-quit", nonce) {
             *state.exit_pending.lock().map_err(error)? = None;
-            return Err(format!("工具内容尚未保存，请重试退出：{message}"));
+            return Err(format!("插件窗口尚未准备好退出，请重试：{message}"));
         }
     }
     let handle = app.clone();
@@ -1944,7 +1734,7 @@ fn begin_exit(app: &tauri::AppHandle) -> Result<(), String> {
             *pending = None;
             let _ = handle.emit(
                 "quit-cancelled",
-                "工具内容尚未完成保存，已取消退出，请稍后重试。",
+                "插件窗口尚未完成退出准备，已取消退出，请稍后重试。",
             );
         }
     });
@@ -1968,7 +1758,7 @@ fn quit_flushed(
             drop(pending);
             let _ = app.emit(
                 "quit-cancelled",
-                format!("保存工具草稿失败，已保留窗口：{message}"),
+                format!("保存插件窗口状态失败，已保留窗口：{message}"),
             );
             return Ok(());
         }
@@ -2060,7 +1850,6 @@ pub fn run() {
                     .map_err(std::io::Error::other)?;
             let preferences = database.preferences();
             let mut entries = database.entries().unwrap_or_default();
-            entries.extend(registry::entries());
             entries.extend(plugin::command_entries(&installed_plugins(&database)?));
             database.apply_states(&mut entries)?;
             let count = entries.iter().filter(|entry| entry.kind == "app").count();
@@ -2072,7 +1861,6 @@ pub fn run() {
                     count,
                     ..Default::default()
                 }),
-                tool_active: AtomicBool::new(false),
                 executing: AtomicBool::new(false),
                 frontend_ready: AtomicBool::new(false),
                 exit_pending: Mutex::new(None),
@@ -2230,9 +2018,7 @@ pub fn run() {
                 }
                 tauri::WindowEvent::Focused(false) => {
                     if let Some(state) = window.app_handle().try_state::<AppState>() {
-                        if state.preferences.read().unwrap().hide_on_blur
-                            && !state.tool_active.load(Ordering::SeqCst)
-                        {
+                        if state.preferences.read().unwrap().hide_on_blur {
                             let _ = window.emit("launcher-hidden", ());
                             let _ = window.hide();
                         }
@@ -2277,7 +2063,6 @@ pub fn run() {
             plugin_platform::select_plugin_context,
             plugin_platform::list_plugin_data_backups,
             plugin_platform::restore_plugin_data_backup,
-            record_tool_use,
             list_entries,
             refresh_index,
             save_preferences,
@@ -2287,19 +2072,10 @@ pub fn run() {
             save_shortcut,
             delete_shortcut,
             clear_history,
-            get_draft,
-            save_draft,
-            detach_tool,
-            tool_ready,
-            attach_tool,
-            complete_attach,
-            close_tool,
-            set_tool_active,
             hide_main,
             show_main,
             resize_main,
             frontend_ready,
-            open_tool_from_settings,
             open_settings,
             quit,
             quit_flushed

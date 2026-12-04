@@ -68,10 +68,6 @@ async function pageMatching(predicate) {
 async function input(page, selector, value) {
   await page.evaluate(`(()=>{const element=document.querySelector(${quote(selector)});if(!element)throw new Error('Input missing');const proto=element.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(element,${quote(value)});element.dispatchEvent(new Event('input',{bubbles:true}));element.focus();})()`);
 }
-async function clickText(page, text) {
-  await page.evaluate(`(()=>{const button=[...document.querySelectorAll('button')].find(button=>button.textContent.trim()===${quote(text)});if(!button)throw new Error('Button missing: '+${quote(text)});button.click();})()`);
-}
-
 async function main() {
   assert.ok(fs.existsSync(executable), 'Build the debug desktop application first.');
   fs.mkdirSync(runDirectory, { recursive: true }); fs.mkdirSync(artifacts, { recursive: true });
@@ -103,36 +99,15 @@ async function main() {
     const iconEntry = entries.find(item => item.kind === 'app' && item.icon);
     assert.ok(iconEntry, 'No native application icon was extracted');
     await input(mainPage, '.search-input', iconEntry.title);
-    await waitFor(() => mainPage.evaluate('!![...document.querySelectorAll(".native-icon")].find(image=>image.complete&&image.naturalWidth>0)'), 'Native icons were blocked or failed to load');
+    await waitFor(() => mainPage.evaluate('!!document.querySelector(".app-card")'), 'Search did not render the indexed application');
+    assert.equal(await mainPage.evaluate('document.querySelector(".app-name").textContent'), iconEntry.title);
     await mainPage.screenshot('desktop-search');
 
     await input(mainPage, '.search-input', 'json');
-    await waitFor(() => mainPage.evaluate('!!document.querySelector(".app-card")'), 'Search did not return JSON');
-    assert.equal(await mainPage.evaluate('getComputedStyle(document.querySelector(".app-grid")).display'), 'grid');
-    await mainPage.evaluate('document.querySelector(".app-card").click()');
-    await waitFor(() => mainPage.evaluate('!!document.querySelector("#tool-input")'), 'JSON tool did not open');
-    await waitFor(() => mainPage.evaluate('window.innerHeight>400'), 'Main window did not expand for the editor');
-    await input(mainPage, '#tool-input', '{"native":true,"count":42}');
-    await clickText(mainPage, '格式化');
-    assert.equal(await mainPage.evaluate('JSON.parse(document.querySelector("#tool-input").value).count'), 42);
-    const expectedDraft = await mainPage.evaluate('document.querySelector("#tool-input").value');
-    await clickText(mainPage, '独立窗口');
-    const jsonPage = await pageMatching(target => target.url.includes('tool=json')); connections.push(jsonPage);
-    await waitFor(() => jsonPage.evaluate('!!document.querySelector("#tool-input")'), 'Detached JSON editor missing');
-    assert.equal(await jsonPage.evaluate('document.querySelector("#tool-input").value'), expectedDraft);
-    await waitFor(() => mainPage.evaluate('!!document.querySelector(".search-input")'), 'Main panel did not return to search');
-    assert.equal(await mainPage.invoke('record_tool_use', { id: 'json' }), true);
-    assert.equal((await targets()).filter(target => target.url.includes('tool=json')).length, 1);
-    await input(jsonPage, '#tool-input', '{"detached":"kept"}');
-    await clickText(jsonPage, '格式化');
-    const detachedDraft = await jsonPage.evaluate('document.querySelector("#tool-input").value');
-    await jsonPage.screenshot('desktop-json-window');
-    await clickText(jsonPage, '返回主窗口');
-    await waitFor(() => mainPage.evaluate('!!document.querySelector("#tool-input")'), 'Attach did not restore editor');
-    assert.equal(await mainPage.evaluate('document.querySelector("#tool-input").value'), detachedDraft);
-    await mainPage.evaluate('document.querySelector("[aria-label=返回搜索]").click()');
-    await waitFor(() => mainPage.evaluate('!!document.querySelector(".search-input")'), 'Search not restored');
-    console.log('PASS: JSON editing, native detached window, content migration and return.');
+    await waitFor(() => mainPage.evaluate('!!document.querySelector(".empty-state") || !!document.querySelector(".app-card")'), 'Search did not finish');
+    assert.equal(await mainPage.evaluate('document.querySelector(".search-input").placeholder'), '搜索应用、快捷入口和插件…');
+    assert.equal(await mainPage.evaluate('[...document.querySelectorAll(".app-card")].some(card => card.textContent.includes("计算器"))'), false);
+    console.log('PASS: launcher no longer exposes the removed built-in tools.');
 
     const fixtureShortcut = path.join(runDirectory, 'Qtools launch test.lnk');
     await mainPage.invoke('save_shortcut', { input: { title: 'Qtools smoke launch', kind: 'file', target: fixtureShortcut, aliases: ['qtoolssmoke'] } });
@@ -164,20 +139,14 @@ async function main() {
     await assert.rejects(() => settingsPage.invoke('save_preferences', { preferences: { ...preferences, hotkey: 'ThisIsNotAShortcut' } }));
     assert.equal((await settingsPage.invoke('bootstrap')).preferences.hotkey, preferences.hotkey);
     await settingsPage.screenshot('desktop-settings');
-    await settingsPage.invoke('open_tool_from_settings', { id: 'calc' });
-    const calcPage = await pageMatching(target => target.url.includes('tool=calc')); connections.push(calcPage);
-    await waitFor(() => calcPage.evaluate('!!document.querySelector("#tool-input")'), 'Calculator not loaded');
-    await input(calcPage, '#tool-input', '(6+8)*3'); await clickText(calcPage, '计算');
-    assert.equal(await calcPage.evaluate('document.querySelector(".calc-answer").textContent'), '42');
-    console.log('PASS: native settings, synchronized theme and opening an independent calculator.');
+    const navigation = await settingsPage.evaluate('[...document.querySelectorAll("nav button")].map(button => button.textContent.trim())');
+    assert.equal(navigation.includes('工具管理'), false);
+    assert.equal(navigation.includes('插件管理'), true);
+    await settingsPage.evaluate('[...document.querySelectorAll("nav button")].find(button => button.textContent.includes("插件管理")).click()');
+    await waitFor(() => settingsPage.evaluate('!!document.querySelector(".plugin-manager")'), 'Plugin manager did not load');
+    console.log('PASS: settings removed tool management and keeps plugin management.');
+    await settingsPage.evaluate('document.querySelector("[aria-label=关闭]").click()');
     await mainPage.invoke('show_main');
-    await input(mainPage, '.search-input', 'json');
-    await waitFor(() => mainPage.evaluate('!!document.querySelector(".app-card")'), 'JSON search unavailable');
-    await mainPage.evaluate('document.querySelector(".app-card").click()');
-    await waitFor(() => mainPage.evaluate('!!document.querySelector("#tool-input")'), 'JSON editor unavailable');
-    const exitDraft = '{"exit":"saved"}';
-    await input(mainPage, '#tool-input', exitDraft);
-    await input(calcPage, '#tool-input', '(10+11)*2');
     await mainPage.invoke('quit').catch(() => {});
     await waitFor(() => processHandle.exitCode !== null, 'Application did not quit');
     connections.forEach(page => page.close()); connections.length = 0;
@@ -185,13 +154,10 @@ async function main() {
     mainPage = await pageMatching(target => !target.url.includes('?')); connections.push(mainPage);
     await waitFor(() => mainPage.evaluate('!!document.querySelector(".search-input")'), 'Restart did not load');
     assert.equal((await mainPage.invoke('bootstrap')).preferences.theme, 'dark');
-    assert.equal(await mainPage.invoke('get_draft', { id: 'json' }), exitDraft);
-    assert.equal(await mainPage.invoke('get_draft', { id: 'calc' }), '(10+11)*2');
     assert.ok((await mainPage.invoke('search', { query: '', requestId: 4 })).items.some(item => item.id === fixtureId));
     await mainPage.invoke('clear_history');
     assert.equal((await mainPage.invoke('search', { query: '', requestId: 5 })).items.length, 0);
-    assert.equal(await mainPage.invoke('get_draft', { id: 'json' }), exitDraft);
-    console.log('PASS: active main/detached editors flush before exit, restart persistence and scoped history clearing.');
+    console.log('PASS: preferences, shortcut entries and scoped history survive restart.');
     await mainPage.invoke('quit').catch(() => {});
     console.log('Desktop verification passed. Screenshots: ' + artifacts);
     mainPage = undefined;

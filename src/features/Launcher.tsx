@@ -3,12 +3,10 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Search, X, LoaderCircle, AlertCircle, History, ArrowUpRight, Pencil } from 'lucide-react';
 import { AppIcon } from '../components/AppIcon';
 import { BrandLogo } from '../components/BrandLogo';
-import { ToolView } from './Tools';
 import { PluginView } from './PluginView';
 import { desktop, errorText, request } from '../services/api';
-import { matchTextContext } from '../services/context-matching';
 import { useEvent } from '../hooks';
-import type { Bootstrap, Entry, IndexStatus, PluginLaunch, PluginTextContext, SearchResponse, ToolAttachment, ToolId } from '../types';
+import type { Bootstrap, Entry, IndexStatus, PluginLaunch, PluginTextContext, SearchResponse } from '../types';
 
 type ContextMatch =
   | { kind: 'text'; value: string; items: Entry[]; source: PluginTextContext['source']; mimeType: string }
@@ -29,7 +27,6 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   const [matchedContext, setMatchedContext] = useState<ContextMatch | null>(null);
   const [selected, setSelected] = useState(0);
   const [status, setStatus] = useState<IndexStatus>(bootstrap.status);
-  const [tool, setTool] = useState<{ id: ToolId; initialDraft?: string } | null>(null);
   const [pluginLaunch, setPluginLaunch] = useState<PluginLaunch | null>(null);
   const [executing, setExecuting] = useState(false);
   const [revision, setRevision] = useState(0);
@@ -44,11 +41,16 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   const clipboardRequest = useRef(0);
   const clipboardReadPending = useRef(false);
   const clipboardHandled = useRef<string | null>(null);
+  const contextRequest = useRef(0);
   const dragStart = useRef<{ x: number; y: number } | null>(null);
   const dragStarted = useRef(false);
-  const attaching = useRef<ToolId | null>(null);
   const shownItems = matchedContext?.kind === 'text' ? matchedContext.items : matchedContext ? [] : items;
-  const focus = useCallback(() => { setTimeout(() => { if (pluginLaunch) return; if (!tool) searchInput.current?.focus(); else document.getElementById('tool-input')?.focus(); }, 0); }, [tool, pluginLaunch]);
+  const focus = useCallback(() => { setTimeout(() => { if (!pluginLaunch) searchInput.current?.focus(); }, 0); }, [pluginLaunch]);
+  const invalidateClipboardRead = () => {
+    clipboardRequest.current++;
+    clipboardReadPending.current = false;
+    contextRequest.current++;
+  };
   useEffect(() => {
     const id = ++requestId.current;
     setLoading(true);
@@ -60,34 +62,22 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
     return () => { if (requestId.current === id) requestId.current++; };
   }, [query, revision, bootstrap.preferences.pinyin, notify]);
   useEffect(() => { focus(); }, [focus]);
-  useEffect(() => { void request('set_tool_active', { active: Boolean(tool || pluginLaunch) }).catch(error => notify(errorText(error))); }, [tool, pluginLaunch, notify]);
   useEffect(() => {
     if (!desktop || !panel.current) return;
     const observer = new ResizeObserver(() => {
       const pluginContent = panel.current?.querySelector('.plugin-view.is-embedded');
-      const toolContent = panel.current?.querySelector<HTMLElement>('.tool-content');
-      const height = pluginContent ? 622 : toolContent ? toolContent.scrollHeight + 64 + 38 : panel.current?.scrollHeight;
+      const height = pluginContent ? 622 : panel.current?.scrollHeight;
       if (height) void request('resize_main', { height: height + 18 }).catch(console.error);
     });
     observer.observe(panel.current);
     return () => observer.disconnect();
-  }, [Boolean(tool), Boolean(pluginLaunch)]);
+  }, [Boolean(pluginLaunch)]);
   const open = useCallback(async (entry: Entry) => {
     if (executeLock.current) return;
     executeLock.current = true; setExecuting(true);
     try {
-      if (entry.target.type === 'tool') {
-        const alreadyOpen = await request<boolean>('record_tool_use', { id: entry.target.id });
-        if (!alreadyOpen) {
-          setTool({ id: entry.target.id, ...(matchedContext ? { initialDraft: matchedContext.value } : {}) });
-          setMatchedContext(null);
-        } else if (matchedContext) {
-          notify('此工具已在独立窗口打开，请先关闭它再处理新粘贴内容。');
-        } else {
-          setQuery('');
-          await request('hide_main');
-        }
-      } else if (entry.target.type === 'plugin') {
+      if (entry.target.type === 'plugin') {
+        invalidateClipboardRead();
         const input = {
           pluginId: entry.target.pluginId,
           commandId: entry.target.commandId,
@@ -108,21 +98,14 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
     finally { executeLock.current = false; setExecuting(false); }
   }, [matchedContext, notify, query]);
   const matchPastedText = useCallback(async (text: string, preventDefault: () => void, isCurrent: () => boolean = () => true, source: PluginTextContext['source'] = 'paste', mimeType = 'text/plain') => {
-    const matches = matchTextContext(text);
-    if (!matches.length && !text.trim()) return false;
+    if (!text.trim()) return false;
     preventDefault();
     try {
-      const available = matches.length ? await request<Entry[]>('list_entries') : [];
-      if (!isCurrent()) return true;
-      const candidates = matches.flatMap(id => {
-        const entry = available.find(item => item.id === `tool:${id}` && !item.hidden);
-        return entry ? [entry] : [];
-      });
+      let candidates: Entry[] = [];
       if (desktop && text.length <= 256 * 1024) {
         const context: PluginTextContext = { kind: 'text', source, mimeType, text };
-        const plugins = await request<Entry[]>('match_plugin_context', { context });
+        candidates = await request<Entry[]>('match_plugin_context', { context });
         if (!isCurrent()) return true;
-        candidates.push(...plugins);
       }
       if (candidates.length) {
         setMatchedContext({ kind: 'text', value: text, items: candidates, source, mimeType });
@@ -141,45 +124,30 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
     return false;
   }, [desktop, notify]);
   const applyClipboard = useCallback(() => {
-    if (!desktop || tool || pluginLaunch || clipboardReadPending.current) return;
+    if (!desktop || pluginLaunch || clipboardReadPending.current) return;
     const id = ++clipboardRequest.current;
+    const contextId = contextRequest.current;
     clipboardReadPending.current = true;
     void request<string | null>('read_clipboard').then(async text => {
       if (id !== clipboardRequest.current || !text?.trim() || clipboardHandled.current === text) return;
       clipboardHandled.current = text;
-      await matchPastedText(text, () => {}, () => id === clipboardRequest.current, 'clipboard');
+      await matchPastedText(text, () => {}, () => id === clipboardRequest.current && contextId === contextRequest.current, 'clipboard');
     }).catch(error => { if (id === clipboardRequest.current) notify(errorText(error)); })
       .finally(() => { if (id === clipboardRequest.current) clipboardReadPending.current = false; });
-  }, [matchPastedText, notify, tool, pluginLaunch]);
+  }, [desktop, matchPastedText, notify, pluginLaunch]);
   useEvent<IndexStatus>('index-state', setStatus);
   useEvent('entries-changed', () => setRevision(value => value + 1));
-  useEvent('launcher-shown', () => {
-    focus();
-    applyClipboard();
-  });
-  useEvent<string>('tool-detached', id => {
-    if (tool?.id === id) {
-      setTool(null);
-      void request('hide_main').catch(error => notify(errorText(error)));
-    }
-  });
-  useEvent<ToolAttachment>('attach-tool', attachment => {
-    if (pluginLaunch) {
-      notify('请先返回搜索，再将工具移回主窗口。');
-      return;
-    }
-    attaching.current = attachment.id;
-    setTool({ id: attachment.id, initialDraft: attachment.draft });
-  });
+  useEvent('launcher-shown', () => { focus(); applyClipboard(); });
   useEvent<string>('plugin-detached', sessionId => {
     setPluginLaunch(current => current?.activation.sessionId === sessionId ? null : current);
   });
   useEvent<PluginLaunch>('attach-plugin', launch => {
-    if (tool || pluginLaunch) {
+    if (pluginLaunch) {
       void request('cancel_plugin_transfer', { sessionId: launch.activation.sessionId }).catch(error => notify(errorText(error)));
       notify('请先返回搜索，再将插件移回主窗口。');
       return;
     }
+    invalidateClipboardRead();
     setMatchedContext(null); setQuery(''); setSelected(0);
     setPluginLaunch(launch);
   });
@@ -204,6 +172,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   }, [notify]);
   const handleDrop = useCallback(async (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
+    invalidateClipboardRead();
     const file = event.dataTransfer.files[0];
     if (file) {
       setMatchedContext(null);
@@ -241,17 +210,16 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       if (event.isComposing || composing.current || event.keyCode === 229 || (event.key === 'Enter' && performance.now() - compositionEnded.current < 80)) return;
       if (event.key === 'Escape') {
         event.preventDefault();
+        invalidateClipboardRead();
         if (pluginLaunch) { setPluginLaunch(null); return; }
-        if (tool) { setTool(null); return; }
         if (matchedContext) { setMatchedContext(null); setSelected(0); return; }
         if (query) { setQuery(''); setSelected(0); } else void request('hide_main').catch(error => notify(errorText(error)));
         return;
       }
-      if (tool || pluginLaunch || document.activeElement !== searchInput.current || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (pluginLaunch || document.activeElement !== searchInput.current || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.key === 'Backspace' && !query && matchedContext) {
         event.preventDefault();
-        clipboardRequest.current++;
-        clipboardReadPending.current = false;
+        invalidateClipboardRead();
         setMatchedContext(null); setSelected(0);
         return;
       }
@@ -264,14 +232,12 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       if ((event.key === 'Enter' || event.key === ' ') && shownItems[selected]) { event.preventDefault(); void open(shownItems[selected]); }
     };
     document.addEventListener('keydown', onKey); return () => document.removeEventListener('keydown', onKey);
-  }, [shownItems, selected, tool, pluginLaunch, query, matchedContext, open, notify]);
+  }, [shownItems, selected, pluginLaunch, query, matchedContext, open, notify]);
   useEffect(() => { grid.current?.querySelector(`[data-index="${selected}"]`)?.scrollIntoView({ block: 'nearest' }); }, [selected]);
 
   const settings = async () => { try { if (desktop) await request('open_settings'); else onPreviewSettings(); } catch (error) { notify(errorText(error)); } };
   return <section className="launcher" ref={panel} aria-label="Qtools 搜索">
     {pluginLaunch ? <PluginView key={pluginLaunch.activation.sessionId} launch={pluginLaunch} onBack={() => setPluginLaunch(null)} onError={notify} />
-      : tool ? <ToolView key={`${tool.id}:${tool.initialDraft === undefined ? 'saved' : 'attached'}`} id={tool.id} initialDraft={tool.initialDraft} onBack={() => setTool(null)} onError={notify}
-      onReady={() => { if (attaching.current === tool.id) { attaching.current = null; void request('complete_attach', { id: tool.id }).catch(error => notify(errorText(error))); } }} />
       : <>
       <header className="search-header" onDragOver={event => event.preventDefault()} onDrop={event => void handleDrop(event)} onMouseDown={event => {
         dragStarted.current = false;
@@ -289,36 +255,38 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       }}>
         <Search className="search-glyph" size={22} />
         {matchedContext && <button className="super-panel-chip" type="button" title={matchedContext.kind === 'text' ? matchedContext.value : matchedContext.name} aria-label={matchedContext.kind === 'text' ? '编辑识别内容' : '清除图片识别'} onClick={() => {
+          invalidateClipboardRead();
           if (matchedContext.kind === 'text') setQuery(matchedContext.value.slice(0, 240));
           setMatchedContext(null); setSelected(0); focus();
         }}><code>{matchedContext.kind === 'text' ? matchedContext.value.replace(/\s+/g, ' ') : `图片 · ${matchedContext.name}`}</code>{matchedContext.kind === 'text' && <Pencil size={13} />}</button>}
-        <input ref={searchInput} className="search-input" placeholder={matchedContext ? '搜索处理工具…' : '搜索应用、快捷入口和工具…'} title="拖动搜索框区域可移动窗口" value={query} aria-label="搜索应用、快捷入口和工具" aria-controls="search-results" autoComplete="off" spellCheck={false} maxLength={240}
+        <input ref={searchInput} className="search-input" placeholder={matchedContext ? '搜索处理插件…' : '搜索应用、快捷入口和插件…'} title="拖动搜索框区域可移动窗口" value={query} aria-label="搜索应用、快捷入口和插件" aria-controls="search-results" autoComplete="off" spellCheck={false} maxLength={240}
           onPaste={event => {
             const text = event.clipboardData.getData('text/plain');
-            const id = ++clipboardRequest.current;
+            const id = ++contextRequest.current;
+            clipboardRequest.current++;
             clipboardReadPending.current = false;
             if (text.trim()) clipboardHandled.current = text;
             const image = [...event.clipboardData.items].find(item => item.type.startsWith('image/'))?.getAsFile();
             if (image) { event.preventDefault(); void matchImageContext(image); return; }
-            void matchPastedText(text, () => event.preventDefault(), () => id === clipboardRequest.current);
+            void matchPastedText(text, () => event.preventDefault(), () => id === contextRequest.current);
           }}
-          onChange={event => { clipboardRequest.current++; clipboardReadPending.current = false; setQuery(event.target.value); setSelected(0); }}
+          onChange={event => { clipboardRequest.current++; clipboardReadPending.current = false; contextRequest.current++; setQuery(event.target.value); setSelected(0); }}
           onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; compositionEnded.current = performance.now(); }} />
-        {query && <button className="icon-button" aria-label="清空搜索" onClick={() => { setQuery(''); setSelected(0); focus(); }}><X size={16} /></button>}
+        {query && <button className="icon-button" aria-label="清空搜索" onClick={() => { invalidateClipboardRead(); setQuery(''); setSelected(0); focus(); }}><X size={16} /></button>}
         <button className="icon-button header-settings" aria-label="打开设置" title="设置" onClick={() => void settings()}><BrandLogo /></button>
       </header>
       <div className="section-label"><span>{matchedContext ? '超级面板' : query.trim() ? '搜索结果' : '历史记录'}</span><span>{loading && !matchedContext ? '搜索中…' : `${shownItems.length} 项`}</span></div>
       {matchedContext?.kind === 'image' && <div className="image-context"><img src={matchedContext.value} alt="待处理图片" /><div><strong>{matchedContext.name}</strong><span>{(matchedContext.size / 1024).toFixed(0)} KB · 图片已载入超级面板</span><a className="button small" href={matchedContext.value} download={matchedContext.name || 'qtools-image.png'}>保存图片副本</a></div></div>}
-      {shownItems.length ? <ul className="app-grid" id="search-results" ref={grid} aria-label={matchedContext ? '匹配到的工具' : query.trim() ? '搜索结果' : '历史记录'}>
+      {shownItems.length ? <ul className="app-grid" id="search-results" ref={grid} aria-label={matchedContext ? '匹配到的插件' : query.trim() ? '搜索结果' : '历史记录'}>
         {shownItems.map((entry, index) => <li key={entry.id} data-index={index} aria-current={selected === index}>
-          <button className={`app-card ${selected === index ? 'selected' : ''}`} title={`${entry.title} · ${entry.kind === 'tool' ? '内置工具' : entry.subtitle}`} onPointerMove={() => setSelected(index)} onClick={() => void open(entry)} disabled={executing} aria-label={`${entry.title}，${entry.subtitle}`}>
+          <button className={`app-card ${selected === index ? 'selected' : ''}`} title={`${entry.title} · ${entry.subtitle}`} onPointerMove={() => setSelected(index)} onClick={() => void open(entry)} disabled={executing} aria-label={`${entry.title}，${entry.subtitle}`}>
             <AppIcon entry={entry} /><span className="app-name">{entry.title}</span>
           </button>
         </li>)}
       </ul> : matchedContext?.kind === 'image' ? null : <div className="empty-state" id="search-results" role="status">
         {status.scanning && !status.count ? <LoaderCircle className="spin" size={25} /> : query.trim() ? <Search size={25} /> : <History size={25} />}
         <strong>{status.scanning && !status.count ? '正在建立应用列表' : query.trim() ? '没有找到匹配项' : '还没有使用记录'}</strong>
-        <span>{query.trim() ? '试试名称、拼音或首字母，也可以添加快捷入口。' : '搜索并打开应用或工具后，会显示在这里。'}</span>
+        <span>{query.trim() ? '试试名称、拼音或首字母，也可以添加快捷入口。' : '搜索并打开应用或插件后，会显示在这里。'}</span>
       </div>}
       {(status.error || status.shortcutError) && <button className="index-warning" onClick={() => void settings()}><AlertCircle size={14} /><span>{status.error || status.shortcutError}</span><ArrowUpRight size={13} /></button>}
     </>}

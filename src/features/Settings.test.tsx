@@ -74,6 +74,14 @@ describe('Settings shortcut drag integration', () => {
   };
   const inspectedCalls = () => api.request.mock.calls.filter(([command]) => command === 'inspect_shortcut_drop');
 
+  it('removes the deprecated tool management page while keeping plugin management', async () => {
+    await render();
+    const navigation = container.querySelector('[aria-label="设置导航"]')!;
+    const labels = [...navigation.querySelectorAll('button')].map(item => item.textContent?.trim());
+    expect(labels).not.toContain('工具管理');
+    expect(labels).toContain('插件管理');
+  });
+
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('devicePixelRatio', 2);

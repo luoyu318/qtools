@@ -13,9 +13,6 @@ pub enum LaunchTarget {
     Url {
         url: String,
     },
-    Tool {
-        id: String,
-    },
     Plugin {
         plugin_id: String,
         command_id: String,

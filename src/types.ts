@@ -1,4 +1,3 @@
-export type ToolId = 'json' | 'time' | 'calc';
 export type Theme = 'light' | 'dark' | 'system';
 export const themeSkins = [
   { id: 'classic', name: '经典', description: '清爽中性色', colors: ['#ffffff', '#f3f4f8', '#695cdb'] },
@@ -19,9 +18,9 @@ export interface Entry {
   id: string;
   title: string;
   subtitle: string;
-  kind: 'app' | 'tool' | 'file' | 'directory' | 'url' | 'plugin' | string;
+  kind: 'app' | 'file' | 'directory' | 'url' | 'plugin' | string;
   source: string;
-  target: { type: 'tool'; id: ToolId } | { type: 'shell'; path: string } | { type: 'url'; url: string }
+  target: { type: 'shell'; path: string } | { type: 'url'; url: string }
     | { type: 'plugin'; pluginId: string; commandId: string };
   icon: string | null;
   aliases: string[];
@@ -65,8 +64,6 @@ export interface ShortcutDropResult {
   entry: Entry | null;
   reason: string | null;
 }
-export interface ToolAttachment { id: ToolId; draft: string }
-
 export type PluginPermissionId = 'context.text' | 'context.image' | 'context.files.selected' | 'clipboard.readText'
   | 'clipboard.readImage' | 'clipboard.writeText' | 'clipboard.writeImage' | 'storage' | 'ui.notify' | 'ui.resize' | 'shell.openUrl'
   | 'network.request' | 'network.private' | 'credentials.use' | 'fs.read' | 'fs.write' | 'fs.delete' | 'fs.watch' | 'fs.network' | 'process.execute';
@@ -110,12 +107,3 @@ export interface PluginActivation {
 }
 export interface PluginLaunch { activation: PluginActivation; runtime: PluginRuntimeBundle; runtimeUrl: string; grantedPermissions: string[]; viewState?: unknown }
 export interface InspectedPlugin { manifest: PluginManifest; packageHash: string; compressedBytes: number; unpackedBytes: number }
-
-export const toolInfo: Record<ToolId, { title: string; description: string }> = {
-  json: { title: 'JSON 格式化', description: '格式化、压缩与校验 JSON' },
-  time: { title: '时间戳转换', description: '秒、毫秒与日期时间互转' },
-  calc: { title: '计算器', description: '支持小数、括号与四则运算' },
-};
-export function isToolId(value: unknown): value is ToolId {
-  return value === 'json' || value === 'time' || value === 'calc';
-}

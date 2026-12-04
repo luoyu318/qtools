@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { ArrowLeft, Braces, Check, ChevronRight, Clock3, Command, Database, ExternalLink, Folder, Keyboard, LoaderCircle, Palette, Plus, Puzzle, RefreshCw, Search, Settings2, Trash2, Wrench, X } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, Command, Database, Folder, Keyboard, LoaderCircle, Palette, Plus, Puzzle, RefreshCw, Search, Settings2, Trash2, X } from 'lucide-react';
 import { AppIcon } from '../components/AppIcon';
 import { BrandLogo } from '../components/BrandLogo';
 import { WindowControls } from '../components/WindowControls';
@@ -8,17 +8,16 @@ import { desktop, errorText, request } from '../services/api';
 import { useEvent } from '../hooks';
 import { PluginManager } from './PluginManager';
 import { ShortcutDropPanel } from './ShortcutDropPanel';
-import { accentColors, themeSkins, toolInfo, type Bootstrap, type Entry, type Preferences, type ShortcutInput, type ToolId } from '../types';
+import { accentColors, themeSkins, type Bootstrap, type Entry, type Preferences, type ShortcutInput } from '../types';
 
-type Page = 'general' | 'appearance' | 'search' | 'shortcuts' | 'tools' | 'plugins' | 'about';
+type Page = 'general' | 'appearance' | 'search' | 'shortcuts' | 'plugins' | 'about';
 const pages = [
   { id: 'general', title: '通用', icon: Settings2, description: '让 Qtools 适应你的使用习惯。' },
   { id: 'appearance', title: '主题与外观', icon: Palette, description: '更换界面风格与主题颜色。' },
   { id: 'search', title: '搜索', icon: Search, description: '管理应用、搜索别名和可见性。' },
   { id: 'shortcuts', title: '快捷入口', icon: Folder, description: '把常用文件、目录和网址变成可搜索入口。' },
-  { id: 'tools', title: '工具管理', icon: Wrench, description: '随手可用的工具，支持分离为独立窗口。' },
   { id: 'plugins', title: '插件管理', icon: Puzzle, description: '安装本地插件，并管理它们的权限和运行状态。' },
-  { id: 'about', title: '数据与关于', icon: Database, description: '你的设置、历史和草稿保存在本机。' },
+  { id: 'about', title: '数据与关于', icon: Database, description: '你的设置、历史和插件数据保存在本机。' },
 ] as const;
 
 function Toggle({ checked, onChange, label, disabled }: { checked: boolean; onChange: () => void; label: string; disabled?: boolean }) {
@@ -28,8 +27,8 @@ function Row({ title, description, children }: { title: string; description?: st
   return <div className="setting-row"><div><div className="setting-name">{title}</div>{description && <div className="setting-description">{description}</div>}</div><div className="setting-control">{children}</div></div>;
 }
 
-export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
-  bootstrap: Bootstrap; notify: (message: string) => void; onBack?: () => void; onTryTool?: (id: ToolId) => void;
+export function SettingsView({ bootstrap, notify, onBack }: {
+  bootstrap: Bootstrap; notify: (message: string) => void; onBack?: () => void;
 }) {
   const [page, setPage] = useState<Page>('general');
   const [pluginDetailOpen, setPluginDetailOpen] = useState(false);
@@ -81,14 +80,8 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
     } catch (error) { notify(errorText(error)); }
     finally { setBusy(false); }
   };
-  const tryTool = async (id: ToolId) => {
-    if (!desktop) { onTryTool?.(id); return; }
-    try {
-      await request('open_tool_from_settings', { id });
-    } catch (error) { notify(errorText(error)); }
-  };
   const current = pages.find(item => item.id === page)!;
-  const filtered = entries.filter(entry => entry.kind !== 'tool' && [entry.title, ...entry.aliases].some(text => text.toLowerCase().includes(filter.toLowerCase())));
+  const filtered = entries.filter(entry => [entry.title, ...entry.aliases].some(text => text.toLowerCase().includes(filter.toLowerCase())));
   const hasOtherModal = Boolean(editing || shortcut || confirmClear);
   const hasModal = hasOtherModal || dropModalOpen;
   useEffect(() => {
@@ -144,7 +137,7 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
               }}><Command size={14} />{recording ? '请按下组合键…' : hotkey.replaceAll('+', ' + ')}</button>
           </Row>
           <Row title="开机启动" description="登录 Windows 后在后台运行，不打断当前工作。"><Toggle checked={preferences.autostart} onChange={() => void save({ autostart: !preferences.autostart })} label="开机启动" disabled={busy} /></Row>
-          <Row title="失去焦点后隐藏" description="仅作用于搜索面板，编辑中的工具和独立窗口会保留。"><Toggle checked={preferences.hideOnBlur} onChange={() => void save({ hideOnBlur: !preferences.hideOnBlur })} label="失去焦点后隐藏" disabled={busy} /></Row>
+          <Row title="失去焦点后隐藏" description="搜索面板失去焦点后自动隐藏，插件独立窗口会保留。"><Toggle checked={preferences.hideOnBlur} onChange={() => void save({ hideOnBlur: !preferences.hideOnBlur })} label="失去焦点后隐藏" disabled={busy} /></Row>
           <Row title="显示位置"><select value={preferences.screen} onChange={event => void save({ screen: event.target.value as Preferences['screen'] })} disabled={busy} aria-label="显示位置"><option value="mouse">鼠标所在屏幕</option><option value="last">上次使用屏幕</option></select></Row>
         </div>
       </>}
@@ -178,7 +171,7 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
       {page === 'search' && <>
         <div className="index-summary"><div className="summary-icon"><Search size={21} /></div><div><strong>{status.scanning ? '正在更新应用列表' : `已收录 ${status.count} 个应用`}</strong><p>{status.updatedAt ? `最近更新 ${new Date(status.updatedAt).toLocaleTimeString('zh-CN')}` : '从开始菜单和 Windows 应用列表发现应用'}</p></div><button className="button small" disabled={status.scanning} onClick={() => void request('refresh_index').catch(error => notify(errorText(error)))}>{status.scanning ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}刷新</button></div>
         {status.error && <div className="notice error">{status.error}</div>}
-        <Row title="拼音与首字母匹配" description="例如输入 wx 搜索微信，jsq 搜索计算器。"><Toggle label="拼音与首字母匹配" checked={preferences.pinyin} onChange={() => void save({ pinyin: !preferences.pinyin })} disabled={busy} /></Row>
+        <Row title="拼音与首字母匹配" description="例如输入 wx 搜索微信，vscode 搜索 Visual Studio Code。"><Toggle label="拼音与首字母匹配" checked={preferences.pinyin} onChange={() => void save({ pinyin: !preferences.pinyin })} disabled={busy} /></Row>
         <label className="filter-input"><Search size={15} /><input placeholder="筛选应用或别名…" value={filter} onChange={event => setFilter(event.target.value)} aria-label="筛选应用或别名" /></label>
         <div className="entry-list">{filtered.slice(0, 150).map(entry => <div className="entry-row" key={entry.id}><AppIcon entry={entry} /><div className="entry-copy"><strong>{entry.title}</strong><span title={entry.subtitle}>{entry.aliases.length ? entry.aliases.join('、') : entry.subtitle}</span></div><button className="text-button" onClick={() => { setEditing(entry); setAliasText(entry.aliases.join(', ')); }}>别名</button><Toggle label={`显示${entry.title}`} checked={!entry.hidden} onChange={() => void changeVisibility(entry)} /></div>)}</div>
         {filtered.length > 150 && <p className="helper">仅展示前 150 项，请输入名称缩小范围。</p>}
@@ -190,16 +183,11 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
         <div className="entry-list">{entries.filter(entry => entry.source === 'custom').map(entry => <div className="entry-row" key={entry.id} data-entry-id={entry.id}><AppIcon entry={entry} /><div className="entry-copy"><strong>{entry.title}</strong><span title={entry.subtitle}>{entry.subtitle}</span></div><button className="text-button" onClick={() => { setShortcut({ id: entry.id, title: entry.title, kind: entry.kind as ShortcutInput['kind'], target: entry.target.type === 'url' ? entry.target.url : entry.target.type === 'shell' ? entry.target.path : '', aliases: entry.aliases }); setShortcutAliases(entry.aliases.join(', ')); }}>编辑</button><button className="icon-button" aria-label={`删除${entry.title}`} onClick={() => void request('delete_shortcut', { id: entry.id }).then(loadEntries).catch(error => notify(errorText(error)))}><Trash2 size={15} /></button></div>)}</div>
         {!entries.some(entry => entry.source === 'custom') && <div className="empty-state settings-empty"><Folder size={30} /><strong>把常用入口放进搜索框</strong><span>添加文件夹、便携程序、文件或网址。</span></div>}
       </>}
-      {page === 'tools' && <div className="tool-catalog">{(Object.keys(toolInfo) as ToolId[]).map(id => {
-        const entry = entries.find(item => item.id === `tool:${id}`);
-        const Glyph = id === 'json' ? Braces : id === 'time' ? Clock3 : Command;
-        return <article className="catalog-card" key={id}><div className="catalog-icon"><Glyph size={24} /></div><div><h2>{toolInfo[id].title}</h2><p>{toolInfo[id].description}</p><span className="badge">支持独立窗口</span></div><button className="button small" onClick={() => void tryTool(id)}>打开<ExternalLink size={13} /></button>{entry && <Toggle checked={!entry.hidden} onChange={() => void changeVisibility(entry)} label={`启用${entry.title}`} />}</article>;
-      })}</div>}
       {page === 'plugins' && <PluginManager notify={notify} onBack={onBack} onDetailChange={setPluginDetailOpen} />}
       {page === 'about' && <>
         <div className="about-brand"><BrandLogo large /><h2>Qtools</h2><span>版本 {bootstrap.version}</span><p>想到，即可到达。</p></div>
         <Row title="历史记录" description="只保存已执行入口的使用次数与时间，不保存原始搜索词。"><button className="button small" onClick={() => setConfirmClear(true)}><Trash2 size={14} />清空记录</button></Row>
-        <Row title="本地数据" description="设置、快捷入口、使用记录和工具草稿保存在本机 SQLite 数据库。"><span className="badge"><Check size={12} />本地优先</span></Row>
+        <Row title="本地数据" description="设置、快捷入口、使用记录和插件数据保存在本机 SQLite 数据库。"><span className="badge"><Check size={12} />本地优先</span></Row>
         <Row title="退出 Qtools" description="退出后全局快捷键和托盘入口将停止工作。"><button className="button small" onClick={() => void request('quit').catch(error => notify(errorText(error)))}>退出<ChevronRight size={14} /></button></Row>
       </>}
     </main>
@@ -215,7 +203,7 @@ export function SettingsView({ bootstrap, notify, onBack, onTryTool }: {
           <label className="field-label" htmlFor="shortcut-aliases">别名（可选，逗号分隔）</label><input id="shortcut-aliases" className="text-input" value={shortcutAliases} onChange={event => setShortcutAliases(event.target.value)} />
           <div className="dialog-actions"><button className="button primary" disabled={busy}>{busy ? '保存中…' : '保存入口'}</button></div>
         </form>}
-        {confirmClear && <><p className="helper">这会清空使用记录，快捷入口、设置和工具草稿会保留。</p><div className="dialog-actions"><button className="button" onClick={() => setConfirmClear(false)}>取消</button><button className="button primary" onClick={() => void request('clear_history').then(() => { setConfirmClear(false); notify('历史记录已清空'); }).catch(error => notify(errorText(error)))}>确认清空</button></div></>}
+        {confirmClear && <><p className="helper">这会清空使用记录，快捷入口、设置和插件数据会保留。</p><div className="dialog-actions"><button className="button" onClick={() => setConfirmClear(false)}>取消</button><button className="button primary" onClick={() => void request('clear_history').then(() => { setConfirmClear(false); notify('历史记录已清空'); }).catch(error => notify(errorText(error)))}>确认清空</button></div></>}
       </section>
     </div>}
   </div>;

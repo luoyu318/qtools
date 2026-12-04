@@ -131,64 +131,85 @@ pub fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{model::LaunchTarget, registry};
+    use crate::model::LaunchTarget;
 
-    #[test]
-    fn chinese_pinyin_initials_and_exact_name_beat_frequency() {
-        let mut items = registry::entries();
-        items.push(Entry {
-            id: "wechat".into(),
-            title: "微信".into(),
+    fn entry(id: &str, title: &str, kind: &str, aliases: &[&str]) -> Entry {
+        Entry {
+            id: id.into(),
+            title: title.into(),
             subtitle: String::new(),
-            kind: "app".into(),
-            source: "apps".into(),
-            target: LaunchTarget::Shell {
-                path: "test.lnk".into(),
+            kind: kind.into(),
+            source: if id.starts_with("plugin:") {
+                "plugin"
+            } else {
+                "apps"
+            }
+            .into(),
+            target: if id.starts_with("plugin:") {
+                LaunchTarget::Plugin {
+                    plugin_id: "dev.example.tools".into(),
+                    command_id: "run".into(),
+                }
+            } else {
+                LaunchTarget::Shell {
+                    path: "test.lnk".into(),
+                }
             },
             icon: None,
-            aliases: vec![],
+            aliases: aliases.iter().map(|alias| (*alias).into()).collect(),
             hidden: false,
-        });
+        }
+    }
+
+    #[test]
+    fn chinese_pinyin_initials_and_plugin_aliases_match() {
+        let items = vec![
+            entry("wechat", "微信", "app", &[]),
+            entry(
+                "plugin:dev.example.tools/text-transform",
+                "文本转换",
+                "plugin",
+                &["transform", "转换"],
+            ),
+        ];
         let indexed: Vec<_> = items.into_iter().map(IndexedEntry::new).collect();
-        let usage = HashMap::from([(
-            "tool:json".into(),
-            Usage {
-                count: 100,
-                last_used: 10,
-            },
-        )]);
+        let usage = HashMap::new();
         for query in ["wx", "weixin", "微信"] {
             assert_eq!(search(&indexed, &usage, query, 20, true)[0].id, "wechat");
         }
         assert!(search(&indexed, &usage, "wx", 20, false).is_empty());
         assert_eq!(
-            search(&indexed, &usage, "ＪＳＯＮ", 20, true)[0].id,
-            "tool:json"
+            search(&indexed, &usage, "ＴＲＡＮＳＦＯＲＭ", 20, true)[0].id,
+            "plugin:dev.example.tools/text-transform"
         );
     }
 
     #[test]
     fn home_only_contains_recent_visible_entries_in_time_order() {
-        let mut tools = registry::entries();
-        tools[0].hidden = true;
-        let indexed: Vec<_> = tools.into_iter().map(IndexedEntry::new).collect();
+        let mut entries = vec![
+            entry("plugin:dev.example.tools/one", "第一插件", "plugin", &[]),
+            entry("plugin:dev.example.tools/two", "第二插件", "plugin", &[]),
+            entry("plugin:dev.example.tools/three", "第三插件", "plugin", &[]),
+        ];
+        entries[0].hidden = true;
+        let indexed: Vec<_> = entries.into_iter().map(IndexedEntry::new).collect();
         let usage = HashMap::from([
             (
-                "tool:json".into(),
+                "plugin:dev.example.tools/one".into(),
                 Usage {
                     last_used: 30,
                     count: 1,
                 },
             ),
             (
-                "tool:calc".into(),
+                "plugin:dev.example.tools/two".into(),
                 Usage {
                     last_used: 20,
                     count: 1,
                 },
             ),
             (
-                "tool:time".into(),
+                "plugin:dev.example.tools/three".into(),
                 Usage {
                     last_used: 10,
                     count: 100,
@@ -201,7 +222,10 @@ mod tests {
                 .iter()
                 .map(|entry| entry.id.as_str())
                 .collect::<Vec<_>>(),
-            vec!["tool:calc", "tool:time"]
+            vec![
+                "plugin:dev.example.tools/two",
+                "plugin:dev.example.tools/three"
+            ]
         );
         assert!(search(&indexed, &HashMap::new(), "", 20, true).is_empty());
     }
