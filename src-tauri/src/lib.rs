@@ -1,6 +1,9 @@
 mod model;
 mod platform;
 mod plugin;
+mod plugin_host;
+mod plugin_install;
+mod plugin_platform;
 mod registry;
 mod search;
 mod shortcut_drop;
@@ -42,6 +45,9 @@ struct AppState {
     plugin_sessions: Mutex<std::collections::HashMap<String, plugin::Session>>,
     plugin_launches: Mutex<std::collections::HashMap<String, plugin::PluginLaunch>>,
     plugin_session_counter: AtomicU64,
+    plugin_host: plugin_host::PluginHost,
+    plugin_context: Mutex<std::collections::HashMap<String, plugin_platform::SelectedFile>>,
+    plugin_install_lock: Mutex<()>,
 }
 
 fn error(value: impl std::fmt::Display) -> String {
@@ -498,6 +504,11 @@ fn expire_plugin_transfer(app: tauri::AppHandle, session_id: String, generation:
 fn revoke_plugin_sessions(app: &tauri::AppHandle, plugin_id: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
     let mut sessions = state.plugin_sessions.lock().map_err(error)?;
+    let ending: Vec<_> = sessions
+        .iter()
+        .filter(|(_, session)| session.plugin_id == plugin_id)
+        .map(|(id, _)| id.clone())
+        .collect();
     sessions.retain(|_, session| session.plugin_id != plugin_id);
     state
         .plugin_launches
@@ -505,6 +516,9 @@ fn revoke_plugin_sessions(app: &tauri::AppHandle, plugin_id: &str) -> Result<(),
         .map_err(error)?
         .retain(|_, launch| launch.runtime.manifest.id != plugin_id);
     drop(sessions);
+    for id in ending {
+        plugin_platform::cleanup_session(&state, &id);
+    }
     let _ = app.emit("plugin-revoked", plugin_id.to_string());
     Ok(())
 }
@@ -620,6 +634,7 @@ fn show_launcher(app: &tauri::AppHandle) -> Result<(), String> {
     window.show().map_err(error)?;
     let _ = window.unminimize();
     window.set_focus().map_err(error)?;
+    plugin_platform::set_window_activity(&app.state::<AppState>(), "main", false);
     let _ = window.emit("launcher-shown", ());
     Ok(())
 }
@@ -627,6 +642,8 @@ fn show_launcher(app: &tauri::AppHandle) -> Result<(), String> {
 fn toggle_launcher(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
+            plugin_platform::set_window_activity(&app.state::<AppState>(), "main", true);
+            let _ = window.emit("launcher-hidden", ());
             let _ = window.hide();
         } else {
             let _ = show_launcher(app);
@@ -693,6 +710,7 @@ fn execute_entry(app: tauri::AppHandle, window: WebviewWindow, id: String) -> Re
         return Err("正在打开，请稍候".into());
     }
     if let Some(main) = app.get_webview_window("main") {
+        let _ = main.emit("launcher-hidden", ());
         let _ = main.hide();
     }
     let handle = app.clone();
@@ -760,11 +778,25 @@ fn decode_plugin_package(package_base64: &str) -> Result<Vec<u8>, String> {
 #[tauri::command]
 fn inspect_plugin(
     window: WebviewWindow,
+    state: State<AppState>,
     package_base64: String,
 ) -> Result<plugin::InspectedPackage, String> {
     host(&window)?;
     let bytes = decode_plugin_package(&package_base64)?;
-    plugin::inspect(&bytes, env!("CARGO_PKG_VERSION"))
+    let mut inspected = plugin::inspect(&bytes, env!("CARGO_PKG_VERSION"))?;
+    if let Some(row) = state
+        .database
+        .lock()
+        .map_err(error)?
+        .plugin(&inspected.manifest.id)?
+    {
+        let old: plugin::ManifestV1 = serde_json::from_str(&row.manifest).map_err(error)?;
+        inspected.existing = Some(plugin::ExistingPackage {
+            version: old.version,
+            package_hash: row.package_hash,
+        });
+    }
+    Ok(inspected)
 }
 
 #[tauri::command]
@@ -774,9 +806,13 @@ fn install_plugin(
     package_base64: String,
     expected_hash: String,
     granted_permissions: Vec<String>,
+    allow_downgrade: Option<bool>,
+    dev_reinstall: Option<bool>,
+    reset_data: Option<bool>,
 ) -> Result<plugin::PluginDescriptor, String> {
     host(&window)?;
     let state = app.state::<AppState>();
+    let _installation = state.plugin_install_lock.lock().map_err(error)?;
     let bytes = decode_plugin_package(&package_base64)?;
     let package = plugin::validate_package(&bytes, env!("CARGO_PKG_VERSION"))?;
     if package.package_hash != expected_hash {
@@ -792,27 +828,78 @@ fn install_plugin(
     if granted.len() != granted_permissions.len() || !granted.is_subset(&requested) {
         return Err("插件授权列表无效。".into());
     }
+    let previous = state
+        .database
+        .lock()
+        .map_err(error)?
+        .plugin(&package.manifest.id)?;
+    plugin_install::compare_version(
+        previous.as_ref(),
+        &package,
+        allow_downgrade.unwrap_or(false),
+        dev_reinstall.unwrap_or(false),
+    )?;
+    plugin_install::check_data_compatibility(
+        previous.as_ref(),
+        &package,
+        state
+            .database
+            .lock()
+            .map_err(error)?
+            .plugin_has_data(&package.manifest.id)?,
+        reset_data.unwrap_or(false),
+    )?;
+    if let Some(previous) = &previous {
+        let old: plugin::ManifestV1 = serde_json::from_str(&previous.manifest).map_err(error)?;
+        state
+            .database
+            .lock()
+            .map_err(error)?
+            .backup_plugin_data(&package.manifest.id, &old.version)?;
+    }
     let manifest = serde_json::to_string(&package.manifest).map_err(error)?;
-    let backup = plugin::unpack_install(&package, &state.plugin_directory)?;
-    let save_result = state.database.lock().map_err(error)?.install_plugin(
-        &package.manifest.id,
-        &manifest,
-        &package.package_hash,
-        &granted_permissions,
-    );
-    if let Err(message) = save_result {
-        let destination = state.plugin_directory.join(&package.manifest.id);
-        let _ = std::fs::remove_dir_all(&destination);
-        if let Some(previous) = &backup {
-            let _ = std::fs::rename(previous, &destination);
-        }
-        return Err(message);
-    }
-    if let Some(previous) = backup {
-        let _ = std::fs::remove_dir_all(previous);
-    }
+    // End the old code before any resource/database identity is replaced.
     revoke_plugin_sessions(&app, &package.manifest.id)?;
-    publish_index(&app)?;
+    let installation = plugin_install::Install::prepare(
+        &package,
+        &state.plugin_directory,
+        previous.map(|row| row.package_hash),
+    )?;
+    let save_result = state
+        .database
+        .lock()
+        .map_err(error)?
+        .install_plugin_data_policy(
+            &package.manifest.id,
+            &manifest,
+            &package.package_hash,
+            &granted_permissions,
+            reset_data.unwrap_or(false),
+        );
+    if let Err(message) = save_result {
+        return match installation.rollback() {
+            Ok(()) => Err(message),
+            Err(recovery) => Err(format!("{message}；恢复失败：{recovery}")),
+        };
+    }
+    // Revoked package grants never transfer implicitly to newly installed code.
+    state.plugin_host.revoke_plugin_grants(&package.manifest.id);
+    if package.manifest.manifest_version == 2 {
+        if let Err(message) = plugin_platform::grant_basic_permissions(
+            &state,
+            &package.manifest,
+            &package.package_hash,
+            &granted_permissions,
+        ) {
+            let _ = app.emit("plugin-notify", serde_json::json!({"title":"插件已安装","message":format!("部分基础授权未保存，请在权限中心重新授权：{message}")}));
+        }
+    }
+    if let Err(message) = installation.finish() {
+        let _ = app.emit("plugin-notify", serde_json::json!({"title":"插件已安装","message":format!("旧文件将在下次启动清理：{message}")}));
+    }
+    if let Err(message) = publish_index(&app) {
+        let _ = app.emit("plugin-notify", serde_json::json!({"title":"插件已安装","message":format!("搜索索引刷新失败，请重试刷新：{message}")}));
+    }
     let descriptor = plugin::descriptor(
         package.manifest,
         package.package_hash,
@@ -894,6 +981,19 @@ fn set_plugin_permissions(
         .lock()
         .map_err(error)?
         .set_plugin_permissions(&plugin_id, &granted_permissions)?;
+    for grant in state.plugin_host.grants(&plugin_id) {
+        if !granted_permissions.contains(&grant.permission) {
+            state.plugin_host.revoke(&grant.grant_id).map_err(error)?;
+        }
+    }
+    if installed.manifest.manifest_version == 2 {
+        plugin_platform::grant_basic_permissions(
+            &state,
+            &installed.manifest,
+            &installed.descriptor.package_hash,
+            &granted_permissions,
+        )?;
+    }
     revoke_plugin_sessions(&app, &plugin_id)?;
     publish_index(&app)?;
     let _ = app.emit("plugins-changed", ());
@@ -911,6 +1011,7 @@ fn uninstall_plugin(
         return Err("插件 ID 无效。".into());
     }
     let state = app.state::<AppState>();
+    let _installation = state.plugin_install_lock.lock().map_err(error)?;
     let destination = state.plugin_directory.join(&plugin_id);
     let tombstone = state
         .plugin_directory
@@ -933,6 +1034,7 @@ fn uninstall_plugin(
         return Err(message);
     }
     revoke_plugin_sessions(&app, &plugin_id)?;
+    state.plugin_host.remove_plugin(&plugin_id);
     if tombstone.exists() {
         std::fs::remove_dir_all(tombstone)
             .map_err(|e| format!("插件已卸载，但旧文件未能清理：{e}"))?;
@@ -1068,6 +1170,31 @@ fn start_plugin_session(
         theme: preferences.theme,
         accent_color: preferences.accent_color,
     };
+    if installed.manifest.manifest_version == 2 && activation.context.is_some() {
+        let identity = plugin_host::Identity {
+            plugin_id: installed.manifest.id.clone(),
+            package_hash: installed.descriptor.package_hash.clone(),
+            session_id: session_id.clone(),
+            declared_permissions: installed
+                .manifest
+                .permissions
+                .iter()
+                .map(|p| p.id.clone())
+                .collect(),
+        };
+        if let Err(message) = state
+            .plugin_host
+            .authorize(&identity, "context.text", &serde_json::json!({}))
+            .and_then(|authorization| authorization.check())
+        {
+            state
+                .plugin_sessions
+                .lock()
+                .map_err(error)?
+                .remove(&session_id);
+            return Err(message.to_string());
+        }
+    }
     let runtime_url = format!(
         "http://127.0.0.1:{}/{}/{}",
         state.plugin_server_port, session_id, runtime.manifest.entry
@@ -1207,6 +1334,7 @@ fn cancel_plugin_session(
     plugin_window(&window, session, false)?;
     sessions.remove(&session_id);
     drop(sessions);
+    plugin_platform::cleanup_session(&state, &session_id);
     state
         .plugin_launches
         .lock()
@@ -1250,6 +1378,7 @@ fn plugin_session_ready(
         session.mark_ready(window.label())?
     };
     let app = window.app_handle();
+    state.plugin_host.resume_session(&session_id);
     if let Some(previous_owner) = previous_owner {
         if window.label() == "main" {
             if let Some(previous) = app.get_webview_window(&previous_owner) {
@@ -1280,6 +1409,7 @@ fn end_plugin_session(
         .map(|transfer| transfer.target_label.clone());
     sessions.remove(&session_id);
     drop(sessions);
+    plugin_platform::cleanup_session(&state, &session_id);
     state
         .plugin_launches
         .lock()
@@ -1301,157 +1431,6 @@ fn end_plugin_session(
     Ok(())
 }
 
-#[tauri::command]
-fn plugin_request(
-    app: tauri::AppHandle,
-    window: WebviewWindow,
-    session_id: String,
-    request_id: String,
-    method: String,
-    params: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    if serde_json::to_vec(&params).map_err(error)?.len() > plugin::MAX_MESSAGE_BYTES {
-        return Err("插件请求超过 256 KB。".into());
-    }
-    let numeric_id = request_id
-        .parse::<u64>()
-        .map_err(|_| "插件请求编号无效。".to_string())?;
-    let state = app.state::<AppState>();
-    let database = state.database.lock().map_err(error)?;
-    let mut sessions = state.plugin_sessions.lock().map_err(error)?;
-    let session = sessions.get_mut(&session_id).ok_or("插件会话已结束。")?;
-    plugin_window(&window, session, false)?;
-    let row = database.plugin(&session.plugin_id)?.ok_or("插件已卸载。")?;
-    if !row.enabled {
-        return Err("插件已停用。".into());
-    }
-    let manifest: plugin::ManifestV1 = serde_json::from_str(&row.manifest).map_err(error)?;
-    if !manifest
-        .contributes
-        .commands
-        .iter()
-        .any(|command| command.id == session.command_id)
-    {
-        return Err("插件命令已失效。".into());
-    }
-    if !session.ready {
-        return Err("插件会话尚未就绪。".into());
-    }
-    if numeric_id == 0 || numeric_id <= session.last_request_id {
-        return Err("插件请求编号无效。".into());
-    }
-    session.last_request_id = numeric_id;
-    let now = now_millis();
-    while session
-        .requests
-        .front()
-        .is_some_and(|time| now.saturating_sub(*time) > 60_000)
-    {
-        session.requests.pop_front();
-    }
-    if session.requests.len() >= 60 {
-        return Err("插件请求过于频繁，请稍后再试。".into());
-    }
-    session.requests.push_back(now);
-    let declared_grants: Vec<String> = serde_json::from_str(&row.permissions).map_err(error)?;
-    let has_permission =
-        |permission: &str| plugin::permission_granted(session, &declared_grants, permission);
-    let required = match method.as_str() {
-        "storage.get" | "storage.set" | "storage.delete" => "storage",
-        "clipboard.readText" => "clipboard.readText",
-        "shell.openUrl" => "shell.openUrl",
-        "ui.notify" => "ui.notify",
-        _ => return Err("插件请求了未支持的接口。".into()),
-    };
-    if !has_permission(required) {
-        return Err(format!("插件尚未获得 {required} 权限。"));
-    }
-    match method.as_str() {
-        "storage.get" => {
-            let key = params
-                .get("key")
-                .and_then(serde_json::Value::as_str)
-                .ok_or("存储键无效。")?;
-            if key.is_empty() || key.len() > 256 {
-                return Err("存储键长度须为 1 到 256 字节。".into());
-            }
-            Ok(database
-                .plugin_storage_get(&session.plugin_id, key)?
-                .map_or(serde_json::Value::Null, |value| {
-                    serde_json::from_str(&value).unwrap_or(serde_json::Value::String(value))
-                }))
-        }
-        "storage.set" => {
-            let key = params
-                .get("key")
-                .and_then(serde_json::Value::as_str)
-                .ok_or("存储键无效。")?;
-            let value = params.get("value").ok_or("存储值无效。")?;
-            let serialized = serde_json::to_string(value).map_err(error)?;
-            if key.is_empty()
-                || key.len() > 256
-                || serialized.len() > plugin::MAX_STORAGE_VALUE_BYTES
-            {
-                return Err("插件存储键或单项内容超过限制。".into());
-            }
-            database.plugin_storage_set(&session.plugin_id, key, &serialized)?;
-            Ok(serde_json::Value::Null)
-        }
-        "storage.delete" => {
-            let key = params
-                .get("key")
-                .and_then(serde_json::Value::as_str)
-                .ok_or("存储键无效。")?;
-            if key.is_empty() || key.len() > 256 {
-                return Err("存储键长度须为 1 到 256 字节。".into());
-            }
-            database.plugin_storage_delete(&session.plugin_id, key)?;
-            Ok(serde_json::Value::Null)
-        }
-        "clipboard.readText" => {
-            let text = platform::clipboard_text()?;
-            if text
-                .as_ref()
-                .is_some_and(|value| value.len() > plugin::MAX_MESSAGE_BYTES)
-            {
-                return Err("剪贴板文本超过 256 KB，未传入插件。".into());
-            }
-            Ok(text.map_or(serde_json::Value::Null, serde_json::Value::String))
-        }
-        "shell.openUrl" => {
-            let target = params
-                .get("url")
-                .and_then(serde_json::Value::as_str)
-                .ok_or("网址无效。")?;
-            let url = tauri::Url::parse(target)
-                .map_err(|_| "请输入完整的 http 或 https 网址。".to_string())?;
-            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-                return Err("只允许打开 http 或 https 网址。".into());
-            }
-            platform::launch(url.as_str())?;
-            Ok(serde_json::Value::Null)
-        }
-        "ui.notify" => {
-            let message = params
-                .get("message")
-                .and_then(serde_json::Value::as_str)
-                .ok_or("通知内容无效。")?;
-            if message.trim().is_empty() || message.chars().count() > 240 {
-                return Err("通知内容须为 1 到 240 个字符。".into());
-            }
-            let title = params
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("插件通知");
-            if title.chars().count() > 64 {
-                return Err("通知标题不能超过 64 个字符。".into());
-            }
-            let _ = app.emit("plugin-notify", serde_json::json!({ "pluginId": session.plugin_id, "title": title, "message": message }));
-            Ok(serde_json::Value::Null)
-        }
-        _ => unreachable!(),
-    }
-}
 #[tauri::command]
 fn record_tool_use(
     app: tauri::AppHandle,
@@ -1752,6 +1731,7 @@ fn tool_ready(app: tauri::AppHandle, window: WebviewWindow, id: String) -> Resul
     window.set_focus().map_err(error)?;
     let _ = app.emit_to("main", "tool-detached", &id);
     if let Some(main) = app.get_webview_window("main") {
+        let _ = main.emit("launcher-hidden", ());
         main.hide().map_err(error)?;
     }
     Ok(())
@@ -1815,6 +1795,8 @@ fn set_tool_active(
 #[tauri::command]
 fn hide_main(app: tauri::AppHandle, window: WebviewWindow) -> Result<(), String> {
     host(&window)?;
+    let _ = app.emit_to("main", "launcher-hidden", ());
+    plugin_platform::set_window_activity(&app.state::<AppState>(), "main", true);
     app.get_webview_window("main")
         .ok_or("主窗口不可用")?
         .hide()
@@ -1916,6 +1898,7 @@ async fn open_settings(app: tauri::AppHandle, window: WebviewWindow) -> Result<(
         .map_err(error)?;
     }
     if let Some(main) = app.get_webview_window("main") {
+        let _ = main.emit("launcher-hidden", ());
         let _ = main.hide();
     }
     Ok(())
@@ -2006,13 +1989,28 @@ fn quit(app: tauri::AppHandle, window: WebviewWindow) -> Result<(), String> {
 
 pub fn run() {
     let builder = tauri::Builder::default();
-    // A debug smoke test has a separate database and must also have its own
-    // process; otherwise starting it would wake the user's running release.
+    // Explicit profile roots support isolated desktop verification and
+    // portable deployments without touching the default user profile.
+    let data_directory = std::env::var_os("QTOOLS_DATA_DIR")
+        .filter(|directory| !directory.is_empty())
+        .map(PathBuf::from);
     #[cfg(debug_assertions)]
-    let isolated_test =
-        std::env::var_os("QTOOLS_TEST_DATA_DIR").is_some_and(|directory| !directory.is_empty());
-    #[cfg(not(debug_assertions))]
-    let isolated_test = false;
+    let data_directory = data_directory.or_else(|| {
+        std::env::var_os("QTOOLS_TEST_DATA_DIR")
+            .filter(|directory| !directory.is_empty())
+            .map(PathBuf::from)
+    });
+    let cache_directory = std::env::var_os("QTOOLS_CACHE_DIR")
+        .filter(|directory| !directory.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            data_directory
+                .as_ref()
+                .map(|directory| directory.join("cache"))
+        });
+    // A verification profile must stay independent of the user's normal
+    // single-instance launcher.
+    let isolated_test = data_directory.is_some();
     let builder = if isolated_test {
         builder
     } else {
@@ -2030,15 +2028,21 @@ pub fn run() {
                 })
                 .build(),
         )
-        .setup(|app| {
-            let directory = app.path().app_data_dir()?;
-            // Native smoke tests use a separate database and never edit the user's history.
-            #[cfg(debug_assertions)]
-            let directory = std::env::var_os("QTOOLS_TEST_DATA_DIR")
-                .filter(|directory| !directory.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or(directory);
-            let icon_directory = app.path().app_cache_dir()?.join("icons");
+        .setup(move |app| {
+            let directory = data_directory
+                .clone()
+                .map(Ok)
+                .unwrap_or_else(|| app.path().app_data_dir())?;
+            let cache_directory = cache_directory
+                .clone()
+                .map(Ok)
+                .unwrap_or_else(|| app.path().app_cache_dir())?;
+            if !directory.is_absolute() || !cache_directory.is_absolute() {
+                return Err(
+                    std::io::Error::other("Qtools 数据与缓存目录必须使用绝对路径。").into(),
+                );
+            }
+            let icon_directory = cache_directory.join("icons");
             let plugin_directory = directory.join("plugins");
             std::fs::create_dir_all(&directory)?;
             std::fs::create_dir_all(&icon_directory)?;
@@ -2046,6 +2050,14 @@ pub fn run() {
             let (plugin_listener, plugin_server_port) =
                 bind_plugin_asset_server().map_err(std::io::Error::other)?;
             let database = storage::Database::open(&directory.join("qtools.db"))?;
+            plugin_install::recover(&plugin_directory, &database)?;
+            let mut reserved_roots = vec![directory.clone(), cache_directory];
+            if let Some(parent) = std::env::current_exe()?.parent() {
+                reserved_roots.push(parent.to_owned());
+            }
+            let plugin_host =
+                plugin_host::PluginHost::new(directory.join("plugin-host"), reserved_roots)
+                    .map_err(std::io::Error::other)?;
             let preferences = database.preferences();
             let mut entries = database.entries().unwrap_or_default();
             entries.extend(registry::entries());
@@ -2070,6 +2082,9 @@ pub fn run() {
                 plugin_sessions: Mutex::new(std::collections::HashMap::new()),
                 plugin_launches: Mutex::new(std::collections::HashMap::new()),
                 plugin_session_counter: AtomicU64::new(1),
+                plugin_host,
+                plugin_context: Mutex::new(std::collections::HashMap::new()),
+                plugin_install_lock: Mutex::new(()),
             });
             start_plugin_asset_server(
                 plugin_listener,
@@ -2176,6 +2191,7 @@ pub fn run() {
                             }
                         }
                         if ended {
+                            plugin_platform::cleanup_session(&state, session_id);
                             if let Ok(mut launches) = state.plugin_launches.lock() {
                                 launches.remove(session_id);
                             }
@@ -2209,6 +2225,7 @@ pub fn run() {
             match event {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
+                    let _ = window.emit("launcher-hidden", ());
                     let _ = window.hide();
                 }
                 tauri::WindowEvent::Focused(false) => {
@@ -2216,6 +2233,7 @@ pub fn run() {
                         if state.preferences.read().unwrap().hide_on_blur
                             && !state.tool_active.load(Ordering::SeqCst)
                         {
+                            let _ = window.emit("launcher-hidden", ());
                             let _ = window.hide();
                         }
                     }
@@ -2243,7 +2261,22 @@ pub fn run() {
             cancel_plugin_session,
             plugin_session_ready,
             end_plugin_session,
-            plugin_request,
+            plugin_platform::plugin_request,
+            plugin_platform::set_plugin_session_suspended,
+            plugin_platform::list_plugin_grants,
+            plugin_platform::grant_plugin_permission,
+            plugin_platform::revoke_plugin_grant,
+            plugin_platform::plugin_diagnostics,
+            plugin_platform::cancel_plugin_task,
+            plugin_platform::list_plugin_credentials,
+            plugin_platform::delete_plugin_credential,
+            plugin_platform::record_plugin_diagnostic,
+            plugin_platform::set_plugin_credentials,
+            plugin_platform::get_plugin_execution_details,
+            plugin_platform::pick_plugin_paths,
+            plugin_platform::select_plugin_context,
+            plugin_platform::list_plugin_data_backups,
+            plugin_platform::restore_plugin_data_backup,
             record_tool_use,
             list_entries,
             refresh_index,

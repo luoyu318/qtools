@@ -1,8 +1,12 @@
 {
   "name": "qtools",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
+  "workspaces": [
+    "packages/plugin-sdk",
+    "tools/qtools-plugin"
+  ],
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build",
@@ -11,7 +15,10 @@
     "tauri": "tauri",
     "desktop": "tauri dev",
     "desktop:build": "tauri build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "plugin": "node tools/qtools-plugin/bin/qtools-plugin.mjs",
+    "plugin:test": "node --test packages/plugin-sdk/sdk.node.mjs tools/qtools-plugin/cli.node.mjs",
+    "plugin:examples": "node tools/qtools-plugin/build-examples.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",
@@ -26,6 +33,7 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.0.0",
     "happy-dom": "^21.0.4",
+    "semver": "^7.8.6",
     "typescript": "^5.9.0",
     "vite": "^7.0.0",
     "vitest": "^3.0.0"

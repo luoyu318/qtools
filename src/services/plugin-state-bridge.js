@@ -1,5 +1,5 @@
 // Served by Qtools inside sandboxed plugin frames, including already installed plugins.
-// This channel only moves ordinary form state; it never evaluates plugin-supplied HTML.
+// Transfers bounded JSON state; never evaluates plugin-supplied HTML or source.
 (() => {
   'use strict';
   const MAX_BYTES = 256 * 1024;
@@ -7,8 +7,12 @@
   const MAX_STATUSES = 200;
   const excludedInputTypes = new Set(['password', 'file']);
   let statePort;
+  let customAdapter;
   let activated = false;
   const activationWaiters = new Set();
+  const reports = [];
+  let reportWindow = Date.now();
+  let reportCount = 0;
 
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   const integer = value => Number.isSafeInteger(value) && value >= 0;
@@ -22,9 +26,47 @@
   const validateSize = value => {
     if (new TextEncoder().encode(JSON.stringify(value)).byteLength > MAX_BYTES) throw new Error('插件界面状态超过 256 KB，无法迁移。');
   };
+  const jsonCopy = value => {
+    const text = JSON.stringify(value, (_key, item) => {
+      if (['undefined', 'function', 'symbol', 'bigint'].includes(typeof item) || typeof item === 'number' && !Number.isFinite(item)) {
+        throw new Error('自定义状态必须是完整的 JSON 数据。');
+      }
+      return item;
+    });
+    if (typeof text !== 'string' || new TextEncoder().encode(text).byteLength > MAX_BYTES) throw new Error('插件界面状态超过 256 KB，无法迁移。');
+    return JSON.parse(text);
+  };
   const check = (condition, message = '插件界面状态无效，迁移已取消。') => {
     if (!condition) throw new Error(message);
   };
+  Object.defineProperty(window, '__qtoolsState', { configurable: false, writable: false, value: Object.freeze({
+    register(adapter) {
+      check(object(adapter) && integer(adapter.version) && adapter.version > 0 && adapter.version <= 1e6
+        && typeof adapter.snapshot === 'function' && typeof adapter.restore === 'function', '自定义状态适配器无效。');
+      check(!customAdapter, '已有自定义状态适配器，请先取消注册。');
+      customAdapter = adapter;
+      return () => { if (customAdapter === adapter) customAdapter = undefined; };
+    },
+  }) });
+  const report = payload => {
+    const now = Date.now();
+    if (now - reportWindow > 60_000) { reportWindow = now; reportCount = 0; }
+    if (++reportCount > 30) return;
+    if (statePort) statePort.postMessage({ event: 'runtime.report', payload });
+    else if (reports.length < 20) reports.push(payload);
+  };
+  const errorName = value => ['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError', 'AggregateError'].includes(value) ? value : 'Error';
+  const sourceName = value => typeof value === 'string' ? value.split(/[?#]/)[0].split('/').at(-1).replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 96) : '';
+  window.addEventListener('error', event => report({ kind: 'error', name: errorName(event.error?.name), source: sourceName(event.filename), line: event.lineno || 0, column: event.colno || 0 }));
+  window.addEventListener('unhandledrejection', event => report({ kind: 'unhandledrejection', name: errorName(event.reason?.name) }));
+  if (window.console) for (const level of ['debug', 'info', 'log', 'warn', 'error']) {
+    const original = window.console[level];
+    if (typeof original !== 'function') continue;
+    window.console[level] = function (...args) {
+      report({ kind: 'console', level, argumentCount: Math.min(args.length, 100) });
+      return original.apply(this, args);
+    };
+  }
   const uniqueIds = () => {
     const ids = new Map();
     for (const element of document.querySelectorAll('[id]')) {
@@ -159,7 +201,7 @@
     if (event.source !== window.parent || !event.data || event.ports.length !== 1) return;
     if (event.data.type === 'qtools:init') {
       event.ports[0].addEventListener('message', message => {
-        if (message.data?.protocol !== 'qtools.plugin/1' || message.data.event !== 'host.activate') return;
+        if (!['qtools.plugin/1', 'qtools.plugin/2'].includes(message.data?.protocol) || message.data.event !== 'host.activate') return;
         // A microtask checkpoint may run between separate event listeners. Wait
         // for the next task so every listener for this activation has finished.
         setTimeout(() => {
@@ -172,20 +214,32 @@
     }
     if (event.data.type !== 'qtools:state-init' || statePort) return;
     statePort = event.ports[0];
+    for (const payload of reports.splice(0)) statePort.postMessage({ event: 'runtime.report', payload });
     statePort.onmessage = async ({ data }) => {
       if (!object(data) || typeof data.id !== 'string' || !data.id.length || data.id.length > 64) return;
       try {
         if (data.method === 'ready') {
           await afterActivation();
           statePort.postMessage({ id: data.id, ok: true });
-        } else if (data.method === 'snapshot') statePort.postMessage({ id: data.id, ok: true, state: snapshot() });
+        } else if (data.method === 'snapshot') {
+          const adapter = customAdapter;
+          const state = adapter ? jsonCopy({ version: 2, custom: { version: adapter.version, data: await adapter.snapshot() } }) : snapshot();
+          validateSize(state);
+          statePort.postMessage({ id: data.id, ok: true, state });
+        }
         else if (data.method === 'restore') {
           await afterActivation();
-          restore(data.state);
+          if (object(data.state) && data.state.version === 2) {
+            const state = jsonCopy(data.state);
+            const adapter = customAdapter;
+            check(object(state.custom) && integer(state.custom.version) && adapter && adapter.version === state.custom.version,
+              '自定义状态适配器缺失或版本不匹配，内容已保留在原窗口。');
+            await adapter.restore(state.custom.data);
+          } else restore(data.state);
           statePort.postMessage({ id: data.id, ok: true });
         } else throw new Error('不支持的插件界面状态操作。');
       } catch (error) {
-        statePort.postMessage({ id: data.id, ok: false, error: error instanceof Error ? error.message : '插件界面状态迁移失败。' });
+        statePort.postMessage({ id: data.id, ok: false, error: error && typeof error.message === 'string' ? error.message.slice(0, 512) : '插件界面状态迁移失败。' });
       }
     };
     statePort.start();

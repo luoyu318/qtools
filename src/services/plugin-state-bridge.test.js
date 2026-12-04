@@ -62,6 +62,64 @@ afterEach(() => {
 });
 
 describe('sandboxed plugin form-state bridge', () => {
+  it('transfers async custom application state and refuses duplicate registration', async () => {
+    const context = bridge('<input id="form" value="ordinary">');
+    await context.activate();
+    let application = { tabs: [{ title: '文档', content: '编辑内容' }], selected: 0 };
+    const restore = async data => { application = data; };
+    const unregister = context.window.__qtoolsState.register({ version: 3, snapshot: async () => application, restore });
+    expect(() => context.window.__qtoolsState.register({ version: 3, snapshot: () => ({}), restore })).toThrow('先取消注册');
+    const captured = await context.request('snapshot');
+    expect(captured).toMatchObject({ ok: true, state: { version: 2, custom: { version: 3, data: application } } });
+    application = { tabs: [], selected: -1 };
+    expect((await context.request('restore', captured.state)).ok).toBe(true);
+    expect(application.tabs[0].content).toBe('编辑内容');
+    unregister();
+    expect((await context.request('snapshot')).state.version).toBe(1);
+    expect((await context.request('restore', captured.state))).toMatchObject({ ok: false, error: expect.stringContaining('版本不匹配') });
+  });
+
+  it('rejects invalid or oversized custom snapshots and propagates restore failures', async () => {
+    const context = bridge('<input id="form" value="preserved">');
+    await context.activate();
+    let snapshotValue = { value: 'x'.repeat(256 * 1024) };
+    const unregister = context.window.__qtoolsState.register({ version: 1, snapshot: () => snapshotValue, restore: () => { throw new Error('Editor refused state'); } });
+    expect((await context.request('snapshot')).ok).toBe(false);
+    snapshotValue = { value: Number.NaN };
+    expect((await context.request('snapshot')).ok).toBe(false);
+    snapshotValue = { value: undefined };
+    expect((await context.request('snapshot')).ok).toBe(false);
+    snapshotValue = { value: 'valid' };
+    const captured = await context.request('snapshot');
+    expect((await context.request('restore', captured.state))).toMatchObject({ ok: false, error: 'Editor refused state' });
+    expect(context.document.querySelector('#form').value).toBe('preserved');
+    unregister();
+    const cycle = {}; cycle.self = cycle;
+    context.window.__qtoolsState.register({ version: 1, snapshot: () => cycle, restore: () => {} });
+    expect((await context.request('snapshot')).ok).toBe(false);
+  });
+
+  it('reports bounded runtime metadata without error messages, console bodies or URL queries', () => {
+    const context = bridge();
+    context.window.dispatchEvent(new context.window.ErrorEvent('error', {
+      error: new TypeError('secret token=123'), message: 'private body', filename: 'http://localhost/runtime/plugin.js?token=secret', lineno: 5, colno: 12,
+    }));
+    context.window.console.warn('secret console body', { password: 'secret' });
+    const reports = context.statePort.replies.filter(reply => reply.event === 'runtime.report');
+    expect(reports).toContainEqual({ event: 'runtime.report', payload: { kind: 'error', name: 'TypeError', source: 'plugin.js', line: 5, column: 12 } });
+    expect(reports).toContainEqual({ event: 'runtime.report', payload: { kind: 'console', level: 'warn', argumentCount: 2 } });
+    expect(JSON.stringify(reports)).not.toMatch(/secret|password|private body|localhost/);
+    for (let count = 0; count < 100; count++) context.window.console.log('ignored');
+    expect(context.statePort.replies.filter(reply => reply.event === 'runtime.report').length).toBe(30);
+  });
+
+  it('accepts v2 activation before restoring state', async () => {
+    const context = bridge('<input value="draft">');
+    const captured = await context.request('snapshot');
+    await context.pluginPort.receive({ protocol: 'qtools.plugin/2', event: 'host.activate', payload: {} });
+    expect((await context.request('restore', captured.state)).ok).toBe(true);
+  });
+
   it('preserves empty and readonly values, selection, focus, scroll and status text without input events', async () => {
     const context = bridge('<textarea id="input">original</textarea><textarea id="output" readonly></textarea><p id="message" role="status"></p>');
     await context.activate();

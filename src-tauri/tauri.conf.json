@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Qtools",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.qtools.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -10,32 +10,56 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{
-      "label": "main",
-      "title": "Qtools",
-      "width": 800,
-      "height": 312,
-      "minWidth": 360,
-      "minHeight": 240,
-      "decorations": false,
-      "transparent": true,
-      "shadow": false,
-      "resizable": true,
-      "visible": false,
-      "alwaysOnTop": true,
-      "skipTaskbar": true,
-      "center": true
-    }],
+    "windows": [
+      {
+        "label": "main",
+        "title": "Qtools",
+        "width": 800,
+        "height": 312,
+        "minWidth": 360,
+        "minHeight": 240,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "resizable": true,
+        "visible": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "center": true
+      }
+    ],
     "security": {
-        "csp": "default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data:; connect-src ipc: http://ipc.localhost 'self'; object-src 'none'; base-uri 'self'; frame-src blob: http://127.0.0.1:*",
-      "assetProtocol": { "enable": true, "scope": ["$APPCACHE/icons/**"] }
+      "csp": "default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data:; connect-src ipc: http://ipc.localhost 'self'; object-src 'none'; base-uri 'self'; frame-src blob: http://127.0.0.1:*",
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$APPCACHE/icons/**"
+        ]
+      }
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico", "icons/icon.png"],
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
     "shortDescription": "应用搜索与效率工具",
-    "windows": { "nsis": { "languages": ["SimpChinese", "English"], "displayLanguageSelector": true } }
+    "windows": {
+      "nsis": {
+        "languages": [
+          "SimpChinese",
+          "English"
+        ],
+        "displayLanguageSelector": true
+      }
+    }
   }
 }

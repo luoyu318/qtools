@@ -156,6 +156,75 @@ mod tests {
             Some(value.as_str())
         );
     }
+
+    #[test]
+    fn plugin_data_backups_restore_only_their_owner_and_are_removed_on_uninstall() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        db.install_plugin("dev.example.one", "{}", "hash", &[])
+            .unwrap();
+        db.install_plugin("dev.example.two", "{}", "hash", &[])
+            .unwrap();
+        db.plugin_storage_set("dev.example.one", "prefs", r#"{"format":"old"}"#)
+            .unwrap();
+        db.plugin_storage_set("dev.example.two", "private", r#""kept""#)
+            .unwrap();
+        let backup = db.backup_plugin_data("dev.example.one", "1.0.0").unwrap();
+        db.plugin_storage_set("dev.example.one", "prefs", r#"{"format":"new"}"#)
+            .unwrap();
+        db.plugin_storage_set("dev.example.one", "extra", "true")
+            .unwrap();
+        assert!(db
+            .restore_plugin_data_backup("dev.example.two", &backup)
+            .is_err());
+        db.restore_plugin_data_backup("dev.example.one", &backup)
+            .unwrap();
+        assert_eq!(
+            db.plugin_storage_get("dev.example.one", "prefs")
+                .unwrap()
+                .as_deref(),
+            Some(r#"{"format":"old"}"#)
+        );
+        assert!(db
+            .plugin_storage_get("dev.example.one", "extra")
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            db.plugin_storage_get("dev.example.two", "private")
+                .unwrap()
+                .as_deref(),
+            Some(r#""kept""#)
+        );
+        assert_eq!(
+            db.plugin_data_backups("dev.example.one").unwrap()[0].version,
+            "1.0.0"
+        );
+        db.remove_plugin("dev.example.one").unwrap();
+        assert!(db
+            .plugin_data_backups("dev.example.one")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn failed_data_reset_rolls_back_package_registration_and_keeps_old_data() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let id = "dev.example.reset";
+        db.install_plugin(id, "{}", "old-hash", &[]).unwrap();
+        db.plugin_storage_set(id, "key", "true").unwrap();
+        db.connection.execute_batch("CREATE TRIGGER fail_reset BEFORE DELETE ON plugin_storage BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+        assert!(db
+            .install_plugin_data_policy(id, "{}", "new-hash", &[], true)
+            .is_err());
+        assert_eq!(db.plugin(id).unwrap().unwrap().package_hash, "old-hash");
+        assert_eq!(
+            db.plugin_storage_get(id, "key").unwrap().as_deref(),
+            Some("true")
+        );
+        db.install_plugin_data_policy(id, "{}", "new-hash", &[], false)
+            .unwrap();
+        assert_eq!(db.plugin(id).unwrap().unwrap().package_hash, "new-hash");
+        assert!(db.plugin_has_data(id).unwrap());
+    }
 }
 
 const DATABASE_MIGRATIONS: &[&str] = &["CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -164,7 +233,17 @@ const DATABASE_MIGRATIONS: &[&str] = &["CREATE TABLE IF NOT EXISTS preferences (
     CREATE TABLE IF NOT EXISTS usage (id TEXT PRIMARY KEY, last_used INTEGER NOT NULL, count INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, value TEXT NOT NULL);",
     "CREATE TABLE IF NOT EXISTS plugins (id TEXT PRIMARY KEY, manifest TEXT NOT NULL, package_hash TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, permissions TEXT NOT NULL DEFAULT '[]', installed_at INTEGER NOT NULL);
-     CREATE TABLE IF NOT EXISTS plugin_storage (plugin_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(plugin_id, key));"];
+     CREATE TABLE IF NOT EXISTS plugin_storage (plugin_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(plugin_id, key));",
+    "CREATE TABLE plugin_data_backups (id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL, version TEXT NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL);
+     CREATE INDEX plugin_data_backups_plugin ON plugin_data_backups(plugin_id, created_at);"];
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDataBackup {
+    pub id: String,
+    pub created_at: u64,
+    pub version: String,
+}
 
 #[derive(Clone, Debug)]
 pub struct PluginRow {
@@ -458,6 +537,111 @@ impl Database {
         ).map(|_| ()).map_err(|e| e.to_string())
     }
 
+    pub fn backup_plugin_data(&self, id: &str, version: &str) -> Result<String, String> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT key, value FROM plugin_storage WHERE plugin_id=?1 ORDER BY key")
+            .map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map([id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        let values = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let timestamp = crate::model::now_millis();
+        let backup_id = crate::plugin::make_session_id(timestamp);
+        self.connection.execute("INSERT INTO plugin_data_backups(id,plugin_id,version,created_at,data) VALUES (?1,?2,?3,?4,?5)",
+            params![backup_id,id,version,timestamp,serde_json::to_string(&values).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
+        // Keep ten recovery points per plugin. Backups are private host data.
+        self.connection.execute("DELETE FROM plugin_data_backups WHERE plugin_id=?1 AND id NOT IN (SELECT id FROM plugin_data_backups WHERE plugin_id=?1 ORDER BY created_at DESC,rowid DESC LIMIT 10)", [id]).map_err(|e|e.to_string())?;
+        Ok(backup_id)
+    }
+
+    pub fn plugin_has_data(&self, id: &str) -> Result<bool, String> {
+        self.connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM plugin_storage WHERE plugin_id=?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn install_plugin_data_policy(
+        &self,
+        id: &str,
+        manifest: &str,
+        hash: &str,
+        permissions: &[String],
+        reset_data: bool,
+    ) -> Result<(), String> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|error| error.to_string())?;
+        self.install_plugin(id, manifest, hash, permissions)?;
+        if reset_data {
+            transaction
+                .execute("DELETE FROM plugin_storage WHERE plugin_id=?1", [id])
+                .map_err(|error| error.to_string())?;
+        }
+        transaction.commit().map_err(|error| error.to_string())
+    }
+
+    pub fn plugin_data_backups(&self, id: &str) -> Result<Vec<PluginDataBackup>, String> {
+        let mut statement = self.connection.prepare("SELECT id,created_at,version FROM plugin_data_backups WHERE plugin_id=?1 ORDER BY created_at DESC,rowid DESC").map_err(|e|e.to_string())?;
+        let result = statement
+            .query_map([id], |row| {
+                Ok(PluginDataBackup {
+                    id: row.get(0)?,
+                    created_at: row.get(1)?,
+                    version: row.get(2)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string());
+        result
+    }
+
+    pub fn restore_plugin_data_backup(&self, id: &str, backup_id: &str) -> Result<(), String> {
+        let data: String = self
+            .connection
+            .query_row(
+                "SELECT data FROM plugin_data_backups WHERE id=?1 AND plugin_id=?2",
+                params![backup_id, id],
+                |row| row.get(0),
+            )
+            .map_err(|_| "未找到此插件的数据备份。".to_string())?;
+        let values: Vec<(String, String)> =
+            serde_json::from_str(&data).map_err(|e| e.to_string())?;
+        let size: usize = values
+            .iter()
+            .map(|(key, value)| key.len() + value.len())
+            .sum();
+        if size > crate::plugin::MAX_STORAGE_BYTES {
+            return Err("数据备份超过插件存储限制。".into());
+        }
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        transaction
+            .execute("DELETE FROM plugin_storage WHERE plugin_id=?1", [id])
+            .map_err(|e| e.to_string())?;
+        for (key, value) in values {
+            transaction
+                .execute(
+                    "INSERT INTO plugin_storage(plugin_id,key,value) VALUES (?1,?2,?3)",
+                    params![id, key, value],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        transaction.commit().map_err(|e| e.to_string())
+    }
+
     pub fn set_plugin_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
         let changed = self
             .connection
@@ -496,6 +680,9 @@ impl Database {
             .map_err(|e| e.to_string())?;
         transaction
             .execute("DELETE FROM plugin_storage WHERE plugin_id=?1", [id])
+            .map_err(|e| e.to_string())?;
+        transaction
+            .execute("DELETE FROM plugin_data_backups WHERE plugin_id=?1", [id])
             .map_err(|e| e.to_string())?;
         let changed = transaction
             .execute("DELETE FROM plugins WHERE id=?1", [id])

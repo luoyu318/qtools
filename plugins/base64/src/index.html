@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Base64 文本转换</title>
+    <link rel="stylesheet" href="./plugin.css" />
+  </head>
+  <body>
+    <main class="plugin" aria-labelledby="title">
+      <header class="heading">
+        <div>
+          <h1 id="title">Base64 文本转换</h1>
+          <p id="mode-label">UTF-8 文本与标准 Base64</p>
+        </div>
+        <span id="session-state" class="state">等待 Qtools</span>
+      </header>
+
+      <label for="input">输入</label>
+      <textarea id="input" spellcheck="false" placeholder="输入文本或 Base64 内容"></textarea>
+
+      <div class="actions">
+        <button id="encode" type="button">编码为 Base64</button>
+        <button id="decode" type="button" class="secondary">解码为文本</button>
+        <button id="clear" type="button" class="quiet">清空</button>
+      </div>
+
+      <label for="output">结果</label>
+      <textarea id="output" spellcheck="false" readonly placeholder="转换结果会显示在这里"></textarea>
+      <p id="message" role="status" aria-live="polite"></p>
+    </main>
+    <script src="./base64-runtime.js"></script>
+    <script src="./plugin.js"></script>
+  </body>
+</html>

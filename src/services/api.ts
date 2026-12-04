@@ -34,7 +34,7 @@ export async function request<T>(command: string, args: Record<string, unknown> 
   if (desktop) return invoke<T>(command, args);
   let result: unknown;
   switch (command) {
-    case 'bootstrap': result = { preferences: previewPrefs, status: previewStatus, version: '0.1.0-preview' } satisfies Bootstrap; break;
+    case 'bootstrap': result = { preferences: previewPrefs, status: previewStatus, version: '0.2.0-preview' } satisfies Bootstrap; break;
     case 'read_clipboard': result = null; break;
     case 'list_plugins': result = []; break;
     case 'match_plugin_context': result = []; break;
@@ -81,4 +81,5 @@ export async function subscribe<T>(event: string, callback: (payload: T) => void
 }
 
 export const iconUrl = (path: string) => desktop ? convertFileSrc(path) : path;
-export const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+export const errorText = (error: unknown) => error instanceof Error ? error.message
+  : error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message : String(error);

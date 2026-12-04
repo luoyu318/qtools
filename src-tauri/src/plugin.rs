@@ -5,10 +5,12 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
-    io::{Cursor, Read, Write},
-    path::{Component, Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    io::{Cursor, Read},
+    path::{Component, Path},
+    time::SystemTime,
 };
+#[cfg(test)]
+use std::{io::Write, path::PathBuf, time::UNIX_EPOCH};
 use zip::ZipArchive;
 
 pub const MAX_PACKAGE_BYTES: usize = 25 * 1024 * 1024;
@@ -37,6 +39,39 @@ pub struct ManifestV1 {
     pub contributes: Contributions,
     #[serde(default)]
     pub permissions: Vec<Permission>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_data"
+    )]
+    pub data: Option<DataCompatibility>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DataCompatibility {
+    pub version: u32,
+    #[serde(default)]
+    pub compatible_versions: Vec<u32>,
+}
+
+fn non_null_data<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<DataCompatibility>, D::Error> {
+    DataCompatibility::deserialize(deserializer).map(Some)
+}
+
+impl ManifestV1 {
+    pub fn data_version(&self) -> u32 {
+        self.data.as_ref().map_or(1, |data| data.version)
+    }
+    pub fn accepts_data_version(&self, version: u32) -> bool {
+        self.data_version() == version
+            || self
+                .data
+                .as_ref()
+                .is_some_and(|data| data.compatible_versions.contains(&version))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -84,6 +119,7 @@ pub struct Permission {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginDescriptor {
+    pub manifest_version: u8,
     pub id: String,
     pub version: String,
     pub name: String,
@@ -94,6 +130,8 @@ pub struct PluginDescriptor {
     pub granted_permissions: Vec<String>,
     pub enabled: bool,
     pub package_hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<DataCompatibility>,
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +147,15 @@ pub struct InspectedPackage {
     pub package_hash: String,
     pub compressed_bytes: usize,
     pub unpacked_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing: Option<ExistingPackage>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExistingPackage {
+    pub version: String,
+    pub package_hash: String,
 }
 
 #[derive(Debug)]
@@ -130,6 +177,7 @@ pub struct RuntimeFile {
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeBundle {
     pub manifest: ManifestV1,
+    pub package_hash: String,
     pub entry_html: String,
     pub files: Vec<RuntimeFile>,
 }
@@ -286,6 +334,7 @@ pub fn inject_state_bridge(html: &str, session_id: &str) -> String {
     result
 }
 
+#[cfg(test)]
 pub fn permission_granted(
     session: &Session,
     current_permissions: &[String],
@@ -484,8 +533,8 @@ fn validate_manifest(
     host_version: &str,
     files: &HashMap<String, Vec<u8>>,
 ) -> Result<(), String> {
-    if manifest.manifest_version != 1 {
-        return Err("只支持 manifestVersion 1。".into());
+    if !matches!(manifest.manifest_version, 1 | 2) {
+        return Err("只支持 manifestVersion 1 和 2。".into());
     }
     if !valid_plugin_id(&manifest.id) {
         return Err("插件 ID 必须为小写反向域名格式。".into());
@@ -525,22 +574,60 @@ fn validate_manifest(
         .iter()
         .map(|permission| (permission.id.as_str(), permission))
         .collect();
-    if permissions.len() != manifest.permissions.len() || permissions.len() > 16 {
+    if permissions.len() != manifest.permissions.len()
+        || permissions.len()
+            > if manifest.manifest_version == 1 {
+                16
+            } else {
+                32
+            }
+    {
         return Err("插件权限重复或数量超过限制。".into());
     }
-    const ALLOWED_PERMISSIONS: &[&str] = &[
+    const V1_PERMISSIONS: &[&str] = &[
         "context.text",
         "clipboard.readText",
         "storage",
         "ui.notify",
         "shell.openUrl",
     ];
+    let allowed = if manifest.manifest_version == 1 {
+        V1_PERMISSIONS
+    } else {
+        V2_PERMISSIONS
+    };
     for permission in &manifest.permissions {
-        if !ALLOWED_PERMISSIONS.contains(&permission.id.as_str())
+        if !allowed.contains(&permission.id.as_str())
             || permission.reason.trim().chars().count() < 8
             || permission.reason.chars().count() > 200
         {
             return Err(format!("插件权限说明无效：{}", permission.id));
+        }
+    }
+    if let Some(data) = &manifest.data {
+        if manifest.manifest_version != 2
+            || !manifest
+                .permissions
+                .iter()
+                .any(|permission| permission.id == "storage")
+            || data.version == 0
+            || data.version > i32::MAX as u32
+            || data.compatible_versions.len() > 32
+            || data
+                .compatible_versions
+                .iter()
+                .any(|version| *version == 0 || *version > i32::MAX as u32)
+            || data
+                .compatible_versions
+                .iter()
+                .collect::<HashSet<_>>()
+                .len()
+                != data.compatible_versions.len()
+        {
+            return Err(
+                "插件数据版本声明无效（仅支持 v2 storage，版本为正整数，兼容版本不可重复）。"
+                    .into(),
+            );
         }
     }
     let commands = &manifest.contributes.commands;
@@ -583,7 +670,9 @@ fn validate_manifest(
             {
                 return Err(format!("命令上下文定义无效：{}", command.id));
             }
-            if accepts.image || !accepts.file_extensions.is_empty() {
+            if manifest.manifest_version == 1
+                && (accepts.image || !accepts.file_extensions.is_empty())
+            {
                 return Err(format!(
                     "命令 {} 声明了当前运行时尚不支持的图片或文件上下文。",
                     command.id
@@ -636,6 +725,29 @@ fn validate_manifest(
     Ok(())
 }
 
+pub(crate) const V2_PERMISSIONS: &[&str] = &[
+    "context.text",
+    "context.image",
+    "context.files.selected",
+    "storage",
+    "clipboard.readText",
+    "clipboard.writeText",
+    "clipboard.readImage",
+    "clipboard.writeImage",
+    "ui.notify",
+    "ui.resize",
+    "shell.openUrl",
+    "network.request",
+    "network.private",
+    "credentials.use",
+    "fs.read",
+    "fs.write",
+    "fs.delete",
+    "fs.watch",
+    "fs.network",
+    "process.execute",
+];
+
 pub fn inspect(bytes: &[u8], host_version: &str) -> Result<InspectedPackage, String> {
     let package = validate_package(bytes, host_version)?;
     Ok(InspectedPackage {
@@ -643,9 +755,11 @@ pub fn inspect(bytes: &[u8], host_version: &str) -> Result<InspectedPackage, Str
         package_hash: package.package_hash,
         compressed_bytes: bytes.len(),
         unpacked_bytes: package.unpacked_bytes,
+        existing: None,
     })
 }
 
+#[cfg(test)]
 pub fn unpack_install(
     package: &ValidatedPackage,
     plugin_root: &Path,
@@ -718,6 +832,8 @@ pub fn descriptor(
     granted_permissions: Vec<String>,
 ) -> PluginDescriptor {
     PluginDescriptor {
+        data: manifest.data.clone(),
+        manifest_version: manifest.manifest_version,
         id: manifest.id.clone(),
         version: manifest.version.clone(),
         name: manifest.name.clone(),
@@ -863,6 +979,7 @@ pub fn load_runtime(plugin: &InstalledPlugin, plugin_root: &Path) -> Result<Runt
         fs::read_to_string(&entry_path).map_err(|e| format!("无法读取插件入口：{e}"))?;
     Ok(RuntimeBundle {
         manifest: plugin.manifest.clone(),
+        package_hash: plugin.descriptor.package_hash.clone(),
         entry_html,
         files,
     })
@@ -1068,6 +1185,69 @@ mod tests {
         let entries = command_entries(&[plugin.clone()]);
         assert_eq!(entries[0].id, "plugin:dev.qtools.base64/encode-text");
         assert_eq!(accepting_text(&[plugin], "text/plain").len(), 1);
+    }
+
+    #[test]
+    fn protocol_versions_gate_high_permissions_and_file_context_declarations() {
+        let v2 = MANIFEST.replace("\"manifestVersion\":1", "\"manifestVersion\":2")
+            .replace("\"context.text\",\"reason\":\"Process selected text input\"", "\"context.text\",\"reason\":\"Process selected text input\"},{\"id\":\"fs.read\",\"reason\":\"Read user approved folders\"},{\"id\":\"network.request\",\"reason\":\"Connect to approved services\"},{\"id\":\"context.files.selected\",\"reason\":\"Read explicitly chosen files\"")
+            .replace("\"textMimeTypes\":[\"text/plain\"]", "\"textMimeTypes\":[\"text/plain\"],\"fileExtensions\":[\".txt\"]");
+        let bytes = package(&[
+            ("manifest.json", v2.as_bytes()),
+            ("dist/index.html", b"<html></html>"),
+        ]);
+        let validated = validate_package(&bytes, "0.2.0").unwrap();
+        assert_eq!(validated.manifest.manifest_version, 2);
+        let v1 = v2.replace("\"manifestVersion\":2", "\"manifestVersion\":1");
+        assert!(validate_package(
+            &package(&[("manifest.json", v1.as_bytes()), ("dist/index.html", b"x")]),
+            "0.2.0"
+        )
+        .is_err());
+        let unknown = v2.replace("\"manifestVersion\":2", "\"manifestVersion\":3");
+        assert!(validate_package(
+            &package(&[
+                ("manifest.json", unknown.as_bytes()),
+                ("dist/index.html", b"x")
+            ]),
+            "0.2.0"
+        )
+        .unwrap_err()
+        .contains("manifestVersion"));
+    }
+
+    #[test]
+    fn data_compatibility_contract_is_validated_by_the_host() {
+        let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+        manifest["manifestVersion"] = serde_json::json!(2);
+        manifest["permissions"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"id":"storage","reason":"Save versioned plugin preferences"}));
+        manifest["data"] = serde_json::json!({"version":2,"compatibleVersions":[1]});
+        let validate = |manifest: &serde_json::Value| {
+            validate_package(
+                &package(&[
+                    ("manifest.json", manifest.to_string().as_bytes()),
+                    ("dist/index.html", b"x"),
+                ]),
+                "0.2.0",
+            )
+        };
+        assert!(validate(&manifest).is_ok());
+        for data in [
+            serde_json::json!(null),
+            serde_json::json!({"version":0}),
+            serde_json::json!({"version":2147483648_u64}),
+            serde_json::json!({"version":2,"compatibleVersions":[1,1]}),
+            serde_json::json!({"version":2,"compatibleVersions":[0]}),
+        ] {
+            let mut invalid = manifest.clone();
+            invalid["data"] = data;
+            assert!(validate(&invalid).is_err());
+        }
+        manifest["manifestVersion"] = serde_json::json!(1);
+        assert!(validate(&manifest).is_err());
     }
 
     #[test]

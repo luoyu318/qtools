@@ -1,0 +1,12 @@
+{
+  "name": "@qtools/plugin-sdk",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Versioned MessagePort SDK for isolated Qtools plugins",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": { ".": { "types": "./index.d.ts", "import": "./index.js" }, "./runtime.js": "./runtime.js" },
+  "files": ["index.js", "index.d.ts", "runtime.js", "README.md"],
+  "scripts": { "test": "node --test sdk.node.mjs" },
+  "license": "MIT"
+}

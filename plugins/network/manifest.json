@@ -1,0 +1,35 @@
+{
+  "manifestVersion": 2,
+  "id": "dev.qtools.example.network",
+  "version": "0.1.0",
+  "name": "插件联网示例",
+  "description": "精确来源授权、内网独立授权、响应分块与取消。",
+  "publisher": "Qtools examples",
+  "engines": {
+    "qtools": ">=0.2.0, <1.0.0"
+  },
+  "entry": "dist/index.html",
+  "contributes": {
+    "commands": [
+      {
+        "id": "main",
+        "title": "插件联网示例",
+        "keywords": [
+          "network",
+          "插件",
+          "示例"
+        ]
+      }
+    ]
+  },
+  "permissions": [
+    {
+      "id": "network.request",
+      "reason": "只向用户确认的网址发起请求和下载数据"
+    },
+    {
+      "id": "network.private",
+      "reason": "仅在用户选择本机或内网测试服务时访问该服务"
+    }
+  ]
+}

@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { decodeBase64ToUtf8, encodeUtf8ToBase64 } from './dist/base64.js';
+import { decodeBase64ToUtf8, encodeUtf8ToBase64 } from './src/base64.js';
 
 function loadRuntimeApi() {
   const window = {};
   const context = { window, TextEncoder, TextDecoder, Uint8Array, btoa, atob, String, Error, RegExp };
-  vm.runInNewContext(readFileSync(new URL('./dist/base64-runtime.js', import.meta.url), 'utf8'), context);
+  vm.runInNewContext(readFileSync(new URL('./src/base64-runtime.js', import.meta.url), 'utf8'), context);
   return window.QtoolsBase64;
 }
 

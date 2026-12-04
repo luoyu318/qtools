@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 
 const workspace = path.resolve(__dirname, '..');
@@ -178,7 +179,8 @@ async function main() {
     cwd: workspace, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env,
-      QTOOLS_TEST_DATA_DIR: runDirectory,
+      QTOOLS_DATA_DIR: runDirectory,
+      QTOOLS_CACHE_DIR: path.join(runDirectory, 'cache'),
       WEBVIEW2_USER_DATA_FOLDER: path.join(runDirectory, 'webview-profile'),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1`,
     },
@@ -188,7 +190,9 @@ async function main() {
   const connections = [];
   let mainPage;
   try {
-    mainPage = await pageMatching(target => !target.url.includes('?'));
+    mainPage = await pageMatching(target => process.env.QTOOLS_TEST_PRODUCTION === '1'
+      ? /^(https?|tauri):\/\//.test(target.url) && !target.url.includes(':1420/') && !target.url.includes('?')
+      : target.url.includes(':1420/') && !target.url.includes('?'));
     connections.push(mainPage);
     assert.equal(processHandle.exitCode, null, 'Isolated process exited; refusing to operate another instance');
     await waitFor(() => fs.existsSync(path.join(runDirectory, 'qtools.db')), 'Isolated database was not created');
@@ -202,6 +206,12 @@ async function main() {
     assert.equal((await mainPage.invoke('list_plugins')).length, 1);
 
     let frame = await openBase64(mainPage);
+    const v1Capabilities = await mainPage.invoke('plugin_request', { sessionId: frame.sessionId, requestId: '1', method: 'plugin.capabilities', params: {} });
+    assert.equal(v1Capabilities.protocol, 'qtools.plugin/1');
+    assert.equal(v1Capabilities.limits.requestsPerMinute, 60);
+    assert.ok(v1Capabilities.methods.includes('clipboard.readText'));
+    assert.ok(!v1Capabilities.methods.includes('network.request'));
+    console.log('PASS: installed manifest v1 retains protocol qtools.plugin/1 and reports only v1 capabilities.');
     const injected = await frame.evaluate('[...document.scripts].some(script=>script.src.endsWith("/__qtools_state_bridge__.js"))');
     assert.equal(injected, true, 'Already installed plugin must receive the host state bridge');
     const points = [[0.5, 0.5], [0.25, 0.25], [0.75, 0.75], [0.25, 0.75], [0.75, 0.25]];
@@ -266,7 +276,7 @@ async function main() {
     await waitFor(async () => !(await targets()).some(target => target.url.includes('pluginSession=' + closeSession)), 'Clicking close SVG did not close the window');
     await waitFor(() => mainPage.evaluate('!!document.querySelector(".search-input")'), 'Launcher missing after independent close');
     console.log('PASS: independent Close SVG center closes the plugin and returns to launcher.');
-    fs.writeFileSync(path.join(artifacts, 'result.json'), JSON.stringify({ executable, runDirectory, testedAt: new Date().toISOString(), pid: processHandle.pid, points, passed: true }, null, 2));
+    fs.writeFileSync(path.join(artifacts, 'result.json'), JSON.stringify({ executable, executableSha256: crypto.createHash('sha256').update(fs.readFileSync(executable)).digest('hex'), runDirectory, testedAt: new Date().toISOString(), pid: processHandle.pid, points, passed: true }, null, 2));
     console.log('Native plugin verification passed. Artifacts: ' + artifacts);
   } catch (error) {
     for (let index = 0; index < connections.length; index++) await connections[index].screenshot('failure-' + index).catch(() => {});
