@@ -1,0 +1,4 @@
+interface:
+  display_name: "Qtools 插件开发"
+  short_description: "为 agent 提供 Qtools 插件开发、授权接入、测试与打包流程"
+  default_prompt: "使用 $qtools-plugin-dev 开发一个 Qtools 插件，完成业务实现、所需权限、测试和可安装的 .qplugin 包。"

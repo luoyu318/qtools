@@ -2,6 +2,19 @@
 
 适用：Qtools 0.2.0 / Windows。新增插件采用 manifest v2 与 `qtools.plugin/2`；Base64 保留 v1 验证兼容。完整实施目标见 [开发方案](../plugin-development-plan.md)，本轮验收状态见 [任务清单](../plugin-development-tasks.md)。本指南描述接口与使用方式，最终交付验收以任务清单的证据为准。
 
+## 让 agent 开发插件
+
+仓库提供 [qtools-plugin-dev skill](../../skills/qtools-plugin-dev/SKILL.md)，包含按需读取的开发指引、SDK 类型、清单 Schema，以及可在仓库外安装的 SDK/CLI 压缩包。将整个 `skills/qtools-plugin-dev/` 目录放入 agent 支持的技能目录；Codex 默认使用 `~/.codex/skills/`（设置了 `CODEX_HOME` 时使用其下的 `skills/`）。
+
+可直接向 agent 提出需求，例如：
+
+```text
+使用 $qtools-plugin-dev 开发一个 JSON 格式化插件，支持选择文件导入、保存缩进偏好，
+切换独立窗口后保留内容。交付源码、业务测试、可安装的 .qplugin 和 SHA-256。
+```
+
+技能会区分浏览器模拟、插件自身测试与真实宿主验收；未具备 Windows 宿主环境时会明确列出未验证项。技能的工具链版本与本指南同为 0.2.0，更新平台时须同步工具包和接口快照。
+
 ## 从空目录开始
 
 在 Qtools 仓库根目录运行：

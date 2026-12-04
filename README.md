@@ -11,6 +11,7 @@
 - [插件平台开发方案](docs/plugin-development-plan.md)：联网、任意用户文件访问、原生执行等能力的设计与授权开放。
 - [插件开发任务清单与验收记录](docs/plugin-development-tasks.md)：逐项实施状态、证据与 Windows 交付。
 - [插件开发指南](docs/plugins/developer-guide.md)：从零生成模板、SDK、API、资源授权、打包和调试。
+- [Agent 插件开发 skill](skills/qtools-plugin-dev/SKILL.md)：供 agent 按真实 SDK/CLI 开发并交付插件，附独立开发工具包、类型与 Schema。
 - [插件平台 0.2.0 验收报告](docs/plugins/acceptance-2026-12-04.md)：54 项任务的验证映射、Windows 交付及实际验证边界。
 - [插件隔离验证实验页](docs/plugin-lab/index.html)：运行两个 sandbox 插件会话，验证隔离、权限和上下文边界。
 - [Base64 插件 MVP 示例](plugins/base64/README.md)：可安装的 `.qplugin`，覆盖 UTF-8 编解码、搜索激活和超级面板文本上下文。
