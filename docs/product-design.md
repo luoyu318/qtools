@@ -8,7 +8,7 @@
 
 ## 1. 产品定义与设计决策
 
-Qtools 是以全局搜索框为入口的 Windows 桌面效率工具，目标体验对齐 uTools：快捷键唤起、输入即搜索、回车执行、在搜索窗口内进入工具，逐步扩展内容处理和插件能力。
+Qtools 是以全局搜索框为入口的 Windows 桌面效率工具，支持快捷键唤起、输入即搜索、回车执行、在搜索窗口内进入工具，逐步扩展内容处理和插件能力。
 
 桌面程序已实现应用启动器、设置、内置工具及独立工具窗口。V0.3 正在增加用户主动提供的上下文处理；本文档中的性能、系统兼容和发布验收仍需实机验证。交互原型继续使用示例数据，不扫描本机应用、不注册系统快捷键、不启动真实应用。
 
@@ -22,9 +22,9 @@ Qtools 是以全局搜索框为入口的 Windows 桌面效率工具，目标体�
 | 桌面框架 | Tauri 2 + Rust |
 | 数据策略 | 本地优先，配置和索引使用 SQLite，图标使用文件缓存 |
 | 第一个版本 | 可日常使用的应用启动器，并建立统一指令接口 |
-| 插件路线 | 先实现内置工具，再提供 Qtools 插件协议；原版 uTools 插件兼容单独验证 |
+| 插件路线 | 先实现内置工具，再提供 Qtools 插件协议 |
 
-uTools 官方文档将功能入口和匹配指令声明在插件配置中，支持文本、图片、文件和窗口等输入。Qtools 参考这种交互与扩展模式，独立设计协议和实现。[S1]
+插件配置声明功能入口、匹配指令和上下文类型，插件协议与运行时由 Qtools 独立设计和实现。
 
 ## 2. 用户场景与版本范围
 
@@ -108,7 +108,7 @@ V0.1 必须交付完整可用链路。V0.2 的计算器、JSON、时间戳会在
 | 工具管理 | V0.2 启用内置工具；V0.3 增加安装、权限和禁用 |
 | 数据与关于 | 清空最近使用、清理缓存、诊断信息、版本与退出 |
 
-修改快捷键采用「尝试注册新组合 → 成功后写入配置并释放旧组合」流程。注册失败保留旧组合，显示具体原因；如果旧组合也不可用，托盘仍可打开主界面。Tauri 提供官方全局快捷键插件，实际能否注册取决于系统和其他程序的占用情况。[S2]
+修改快捷键采用「尝试注册新组合 → 成功后写入配置并释放旧组合」流程。注册失败保留旧组合，显示具体原因；如果旧组合也不可用，托盘仍可打开主界面。Tauri 提供官方全局快捷键插件，实际能否注册取决于系统和其他程序的占用情况。[S1]
 
 ## 4. 交互规则与状态机
 
@@ -211,7 +211,7 @@ V0.1 仅本地提供者；V0.2 增加动态工具结果时为每个提供者设�
 | AppsFolder | 补充商店应用和系统应用 | 在后台 COM 工作线程枚举 Shell 项，读取显示名称和标识 |
 | 自定义入口 | 便携软件、目录、文件、网址 | 用户选择目标后创建稳定入口 |
 
-Windows 将 Programs、CommonPrograms 和 AppsFolder 等定义为已知文件夹；AppsFolder 为虚拟文件夹，不能当作普通磁盘目录扫描。[S3]
+Windows 将 Programs、CommonPrograms 和 AppsFolder 等定义为已知文件夹；AppsFolder 为虚拟文件夹，不能当作普通磁盘目录扫描。[S2]
 
 使用文件系统变更通知更新开始菜单索引，并进行合并刷新；AppsFolder 在启动、手动刷新以及必要的后台周期中重新核对。所有扫描都有取消和最大并发限制。默认不扫描整盘，也不遍历 Program Files 中所有可执行文件。
 
@@ -234,7 +234,7 @@ LaunchTarget =
 - 首版网址入口仅接受 http/https；额外协议由后续显式支持。
 - 不将用户搜索文本拼接成 PowerShell、cmd 或其他命令行。
 
-Windows 官方提供 ShellExecute / ShellExecuteEx 对文件和 Shell 对象执行默认操作，并提供 IApplicationActivationManager 激活指定 Windows 商店应用。[S4][S5]
+Windows 官方提供 ShellExecute / ShellExecuteEx 对文件和 Shell 对象执行默认操作，并提供 IApplicationActivationManager 激活指定 Windows 商店应用。[S3][S4]
 
 ### 6.3 技术验证门槛
 
@@ -301,7 +301,7 @@ flowchart TB
 
 ### 7.3 后台生命周期
 
-1. 单实例插件优先初始化；重复启动通知已有实例显示，不创建第二份索引服务。[S6]
+1. 单实例插件优先初始化；重复启动通知已有实例显示，不创建第二份索引服务。[S5]
 2. 加载设置和缓存，创建隐藏的主窗口，等待前端就绪。
 3. 注册快捷键与托盘，后台更新索引。
 4. 唤起时确定显示器、调整窗口、显示并尝试聚焦；失败时提供托盘可见反馈。
@@ -320,7 +320,7 @@ flowchart TB
 
 JSON、时间戳和计算器等内置工具先通过统一注册表适配，继续使用现有实现、草稿和窗口迁移机制。外部插件复用注册表和搜索动作，但具有独立 ID 空间、权限状态和命名空间存储；不得直接调用宿主 Tauri API。
 
-v1 外部插件只提供用户主动激活的面板命令。插件市场、自动更新、后台常驻、插件间通信、原生二进制和任意系统访问暂不开放。协议不承诺兼容 uTools 插件；兼容性如有需求须独立验证和评估。
+v1 外部插件只提供用户主动激活的面板命令。插件市场、自动更新、后台常驻、插件间通信、原生二进制和任意系统访问暂不开放。协议按 Qtools 插件格式定义，其他格式的兼容需求须独立验证和评估。
 
 ### 8.3 安全门槛与实施顺序
 
@@ -430,7 +430,7 @@ Qtools/
       tools/
 ```
 
-当前默认决策足以启动 V0.1 开发，无需再逐项确认技术栈。若目标改为“直接运行现有 uTools 插件”，应在继续扩展工具平台前重新评估运行时，这是会影响架构的关键变化。
+当前默认决策足以启动 V0.1 开发，无需再逐项确认技术栈。若后续增加其他插件格式的兼容需求，应在继续扩展工具平台前重新评估运行时，这是会影响架构的关键变化。
 
 ## 12. 交互原型使用说明
 
@@ -448,10 +448,9 @@ Qtools/
 
 查阅日期：2026-12-02。用于确认可行接口，实际依赖版本在初始化项目时锁定。
 
-- [S1 uTools 插件配置与 preload 能力](https://www.u-tools.cn/docs/development/plugin-json.html)
-- [S2 Tauri 全局快捷键接口](https://v2.tauri.app/reference/javascript/global-shortcut/)
-- [S3 Windows 已知文件夹](https://learn.microsoft.com/en-us/windows/win32/shell/knownfolderid)
-- [S4 Windows Shell 启动操作](https://learn.microsoft.com/en-us/windows/win32/shell/launch)
-- [S5 Windows 应用激活接口](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-iapplicationactivationmanager)
-- [S6 Tauri 单实例插件](https://v2.tauri.app/plugin/single-instance/)
-- [S7 Tauri 权限边界](https://v2.tauri.app/security/capabilities/)
+- [S1 Tauri 全局快捷键接口](https://v2.tauri.app/reference/javascript/global-shortcut/)
+- [S2 Windows 已知文件夹](https://learn.microsoft.com/en-us/windows/win32/shell/knownfolderid)
+- [S3 Windows Shell 启动操作](https://learn.microsoft.com/en-us/windows/win32/shell/launch)
+- [S4 Windows 应用激活接口](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-iapplicationactivationmanager)
+- [S5 Tauri 单实例插件](https://v2.tauri.app/plugin/single-instance/)
+- [S6 Tauri 权限边界](https://v2.tauri.app/security/capabilities/)
