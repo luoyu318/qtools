@@ -2180,7 +2180,6 @@ pub fn run() {
                 }
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    let mut show_main = true;
                     if let Some(state) = window.app_handle().try_state::<AppState>() {
                         // A final close can arrive before the last native resize event is
                         // delivered. Capture the current logical size while the session
@@ -2243,7 +2242,6 @@ pub fn run() {
                             );
                         }
                         if let Some(generation) = cancelled_generation {
-                            show_main = false;
                             let _ = rollback_plugin_transfer(
                                 window.app_handle(),
                                 session_id,
@@ -2252,9 +2250,6 @@ pub fn run() {
                         }
                     }
                     let _ = window.destroy();
-                    if show_main {
-                        let _ = show_launcher(window.app_handle());
-                    }
                 }
                 return;
             }
