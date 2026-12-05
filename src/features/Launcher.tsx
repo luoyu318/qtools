@@ -151,16 +151,6 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   useEvent<string>('plugin-detached', sessionId => {
     setPluginLaunch(current => current?.activation.sessionId === sessionId ? null : current);
   });
-  useEvent<PluginLaunch>('attach-plugin', launch => {
-    if (pluginLaunch) {
-      void request('cancel_plugin_transfer', { sessionId: launch.activation.sessionId }).catch(error => notify(errorText(error)));
-      notify('请先返回搜索，再将插件移回主窗口。');
-      return;
-    }
-    invalidateClipboardRead();
-    setMatchedContext(null); setQuery(''); setSelected(0);
-    setPluginLaunch(launch);
-  });
   useEffect(() => { applyClipboard(); }, [applyClipboard]);
   const matchImageContext = useCallback(async (file: File) => {
     autoResizeEnabled.current = true;

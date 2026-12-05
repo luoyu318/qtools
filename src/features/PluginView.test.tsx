@@ -60,7 +60,7 @@ const launch: PluginLaunch = {
   runtime: {
     manifest: {
       manifestVersion: 1, id: 'base64', name: 'Base64 文本转换', version: '1.0.0',
-      entry: 'index.html', engines: { qtools: '*' }, contributes: { commands: [] }, permissions: [],
+      entry: 'index.html', engines: { qtools: '*' }, contributes: { commands: [{ id: 'encode-text', title: 'Base64 编码', keywords: [] }] }, permissions: [],
     },
     entryHtml: '', files: [],
   },
@@ -126,6 +126,15 @@ describe('PluginView header interactions and lifecycle', () => {
     await act(async () => { container.querySelector('.plugin-header-icon img')!.dispatchEvent(new Event('error')); });
     expect(container.querySelector('.plugin-header-icon img')).toBeNull();
     expect(container.querySelector('.plugin-header-icon svg')).not.toBeNull();
+  });
+
+  it.each([
+    { detached: true, title: 'Base64 编码' },
+    { detached: false, title: 'Base64 文本转换' },
+  ])('uses the tool title in the detached window only (detached=$detached)', async ({ detached, title }) => {
+    await mount(detached);
+    expect(container.querySelector('.plugin-header strong')?.textContent).toBe(title);
+    expect(container.querySelector('iframe')?.getAttribute('title')).toBe(title);
   });
 
   const unmount = async () => {
@@ -359,15 +368,17 @@ describe('PluginView header interactions and lifecycle', () => {
     await mount();
     expect(button('返回搜索')).toBeDefined();
     expect(button('独立窗口')).toBeDefined();
+    expect(container.querySelector('.plugin-header .badge')).toBeNull();
     const actions = container.querySelector('.plugin-header-actions')!;
     expect(actions.contains(button('独立窗口'))).toBe(true);
     expect(container.querySelector('.window-controls')).toBeNull();
   });
 
-  it('shows return-to-main and native controls only in a detached window', async () => {
+  it('shows native controls without a return-to-main action in a detached window', async () => {
     await mount(true);
     const actions = container.querySelector('.plugin-header-actions')!;
-    expect(actions.contains(button('返回主窗口'))).toBe(true);
+    expect(button('返回主窗口')).toBeUndefined();
+    expect(container.querySelector('.plugin-header .badge')).toBeNull();
     expect(actions.querySelector('.window-controls')).not.toBeNull();
     expect(button('最小化')).toBeDefined();
     expect(button('最大化')).toBeDefined();
@@ -455,23 +466,19 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(api.request.mock.calls.filter(([command]) => command === 'end_plugin_session')).toHaveLength(0);
   });
 
-  for (const detached of [false, true]) {
-    it(`captures current form state before ${detached ? 'returning to main' : 'opening an independent window'}`, async () => {
-      const runtime = simulateRuntime();
-      await mount(detached);
-      await becomeReady();
-      const action = button(detached ? '返回主窗口' : '独立窗口');
-      await press(action.querySelector('svg')!);
-      const command = detached ? 'attach_plugin' : 'open_plugin_window';
-      expect(runtime.stateCalls.map(call => call.method)).toEqual(['ready', 'snapshot']);
-      expect(api.request).toHaveBeenCalledWith(command, { sessionId: launch.activation.sessionId, viewState: runtime.snapshot });
-      expect(api.window.startDragging).not.toHaveBeenCalled();
-      expect(onBack).not.toHaveBeenCalled();
-      expect(container.querySelector('iframe')).not.toBeNull();
-      expect(container.querySelector('.plugin-moving')).not.toBeNull();
-      expect(api.request.mock.calls.some(([name]) => name === 'end_plugin_session')).toBe(false);
-    });
-  }
+  it('captures the current form state before opening an independent window', async () => {
+    const runtime = simulateRuntime();
+    await mount();
+    await becomeReady();
+    await press(button('独立窗口').querySelector('svg')!);
+    expect(runtime.stateCalls.map(call => call.method)).toEqual(['ready', 'snapshot']);
+    expect(api.request).toHaveBeenCalledWith('open_plugin_window', { sessionId: launch.activation.sessionId, viewState: runtime.snapshot });
+    expect(api.window.startDragging).not.toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+    expect(container.querySelector('iframe')).not.toBeNull();
+    expect(container.querySelector('.plugin-moving')).not.toBeNull();
+    expect(api.request.mock.calls.some(([name]) => name === 'end_plugin_session')).toBe(false);
+  });
 
   it('preserves the source and re-enables its action when the transfer is cancelled', async () => {
     simulateRuntime();
@@ -514,7 +521,7 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(api.request.mock.calls.some(([name]) => name === 'plugin_session_ready')).toBe(false);
     await act(async () => { runtime.restore!(); });
     expect(api.request).toHaveBeenCalledWith('plugin_session_ready', { sessionId: launch.activation.sessionId });
-    expect(button('返回主窗口').disabled).toBe(false);
+    expect(button('返回主窗口')).toBeUndefined();
   });
 
   it('preserves source contents when a custom snapshot never resolves', async () => {

@@ -347,8 +347,10 @@ describe('Launcher context', () => {
   });
 
   it('removes only the matching embedded plugin after a detach is committed', async () => {
+    searchResults = [plugin];
     await mount();
-    await emit('attach-plugin', pluginLaunch);
+    await changeSearch('base64');
+    await clickEntry('Base64 编码');
     const view = container.querySelector('.plugin-stub');
     await emit('plugin-detached', 'unrelated-session');
     expect(container.querySelector('.plugin-stub')).toBe(view);
@@ -358,31 +360,11 @@ describe('Launcher context', () => {
     expect(api.request.mock.calls.some(([command]) => command === 'set_tool_active')).toBe(false);
   });
 
-  it('renders an attached plugin and its state inside the main panel', async () => {
-    await mount();
-    await changeSearch('previous query');
-    const attachment = { ...pluginLaunch, viewState: { version: 1, fields: [{ id: 'input', value: 'kept input' }] } };
-    await emit('attach-plugin', attachment);
-    expect(container.querySelector('.plugin-stub')?.getAttribute('data-session')).toBe(attachment.activation.sessionId);
-    expect(api.request.mock.calls.some(([command]) => command === 'start_plugin_session')).toBe(false);
-    await act(async () => { container.querySelector<HTMLButtonElement>('.plugin-stub button')!.click(); });
-    expect(search().value).toBe('');
-  });
-
-  it('cancels an incoming plugin transfer while preserving an already embedded plugin', async () => {
-    await mount();
-    await emit('attach-plugin', pluginLaunch);
-    const view = container.querySelector('.plugin-stub');
-    const incoming = { ...pluginLaunch, activation: { ...pluginLaunch.activation, sessionId: 'other-plugin-session' } };
-    await emit('attach-plugin', incoming);
-    expect(container.querySelector('.plugin-stub')).toBe(view);
-    expect(view?.getAttribute('data-session')).toBe(pluginLaunch.activation.sessionId);
-    expect(api.request).toHaveBeenCalledWith('cancel_plugin_transfer', { sessionId: incoming.activation.sessionId });
-  });
-
   it('returns from an embedded plugin to search with Escape', async () => {
+    searchResults = [plugin];
     await mount();
-    await emit('attach-plugin', pluginLaunch);
+    await changeSearch('base64');
+    await clickEntry('Base64 编码');
     const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
     await act(async () => { document.dispatchEvent(event); });
     expect(event.defaultPrevented).toBe(true);

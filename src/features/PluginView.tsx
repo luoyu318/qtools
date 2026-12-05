@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUpRight, ArrowDownLeft, AlertTriangle, LoaderCircle } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, AlertTriangle, LoaderCircle } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { WindowControls } from '../components/WindowControls';
 import { PluginIcon } from '../components/PluginIcon';
@@ -56,6 +56,9 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
   const preferences = useRef({ theme: launch.activation.theme, accentColor: launch.activation.accentColor });
   const source = launch.runtimeUrl;
   const name = launch.runtime.manifest.name;
+  const title = detached
+    ? launch.runtime.manifest.contributes.commands.find(command => command.id === launch.activation.commandId)?.title || name
+    : name;
   const protocol = launch.runtime.manifest.manifestVersion === 2 ? 'qtools.plugin/2' : 'qtools.plugin/1';
 
   const emit = useCallback((event: string, payload: unknown) => {
@@ -276,13 +279,13 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
     }, 10_000);
   }, [close, handleRequest, launch.activation.sessionId, protocol]);
 
-  const move = async () => {
+  const detach = async () => {
     if (!ready.current || closed.current || moving.current) return;
     moving.current = true; setBusy(true);
     try {
       const viewState = await stateRequest('snapshot');
       if (closed.current) return;
-      await request(detached ? 'attach_plugin' : 'open_plugin_window', { sessionId: launch.activation.sessionId, viewState });
+      await request('open_plugin_window', { sessionId: launch.activation.sessionId, viewState });
       // The backend commits only after the target has restored its view and
       // reported ready. Cancellation leaves this iframe and its inputs intact.
     } catch (error) {
@@ -352,7 +355,7 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
     };
   }, [disconnect, emit, launch.activation.sessionId, launch.viewState]);
 
-  return <section className={`plugin-view ${detached ? 'is-detached' : 'is-embedded'}`} aria-label={name}>
+  return <section className={`plugin-view ${detached ? 'is-detached' : 'is-embedded'}`} aria-label={title}>
     <header className="plugin-header" onMouseDown={event => {
       const target = event.target;
       if (!desktop || event.button !== 0) return;
@@ -360,11 +363,11 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
       void getCurrentWindow().startDragging().catch(error => callbacks.current.onError(errorText(error)));
     }} onDragStart={event => { event.preventDefault(); }}>
       {!detached && <button className="icon-button" aria-label="返回搜索" title="返回搜索" disabled={busy} onClick={() => close()}><ArrowLeft size={18} /></button>}
-      <PluginIcon icon={launch.runtime.icon} className="plugin-header-icon" size={17} /><strong>{name}</strong><span className="badge">{permissionFor(launch, 'process.execute') ? '含本机扩展' : '隔离插件'}</span>
+      <PluginIcon icon={launch.runtime.icon} className="plugin-header-icon" size={17} /><strong>{title}</strong>
       <div className="plugin-header-actions">
-        <button className="button small detach-button" onClick={() => void move()} disabled={connecting || busy || Boolean(failed)}>
-          {detached ? <ArrowDownLeft size={15} /> : <ArrowUpRight size={15} />}{busy ? '正在迁移…' : detached ? '返回主窗口' : '独立窗口'}
-        </button>
+        {!detached && <button className="button small detach-button" onClick={() => void detach()} disabled={connecting || busy || Boolean(failed)}>
+          <ArrowUpRight size={15} />{busy ? '正在迁移…' : '独立窗口'}
+        </button>}
         {detached && <WindowControls />}
       </div>
     </header>
@@ -375,9 +378,9 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
     </div>}
     {failed ? <div className="plugin-failure" role="alert"><AlertTriangle size={21} /><strong>插件无法继续运行</strong><span>{failed}</span><button className="button small" onClick={onBack}>返回搜索</button></div>
       : <div className="plugin-frame-wrap">
-        {connecting && <div className="plugin-loading"><LoaderCircle className="spin" size={20} /><span>正在启动 {name}…</span></div>}
+        {connecting && <div className="plugin-loading"><LoaderCircle className="spin" size={20} /><span>正在启动 {title}…</span></div>}
         {busy && <div className="plugin-loading plugin-moving"><LoaderCircle className="spin" size={20} /><span>正在切换窗口…</span></div>}
-        <iframe ref={frame} title={name} sandbox="allow-scripts" referrerPolicy="no-referrer" src={source} onLoad={onFrameLoad} inert={busy || Boolean(consent)} />
+        <iframe ref={frame} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer" src={source} onLoad={onFrameLoad} inert={busy || Boolean(consent)} />
       </div>}
     {consent && <PluginPermissionDialog key={`${consent.permission.id}-${consent.scope.kind || ''}`} name={name} version={launch.runtime.manifest.version} packageHash={launch.runtime.packageHash} permission={consent.permission} proposed={consent.scope} session sessionId={launch.activation.sessionId} pluginId={launch.runtime.manifest.id}
       hasNetworkAndFiles={Boolean(permissionFor(launch, 'network.request') && (permissionFor(launch, 'fs.read') || permissionFor(launch, 'context.files.selected')))}

@@ -16,7 +16,7 @@ use shortcut_drop::ShortcutInput;
 use std::{
     collections::HashSet,
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Cursor, Write},
     net::{TcpListener, TcpStream},
     path::{Component, Path, PathBuf},
     sync::{
@@ -1339,19 +1339,21 @@ async fn open_plugin_window(
     } else {
         (requested.width.max(520.0), requested.height.max(380.0))
     };
-    let (generation, _) = begin_plugin_transfer(
+    let (generation, launch) = begin_plugin_transfer(
         &state,
         &session_id,
         window.label(),
         label.clone(),
         view_state,
     )?;
-    if let Err(failure) = WebviewWindowBuilder::new(
+    let title = plugin_command_title(&launch);
+    let icon = launch.runtime.icon.as_deref().and_then(plugin_window_icon);
+    let plugin_window = match WebviewWindowBuilder::new(
         &app,
         label,
         WebviewUrl::App(format!("index.html?pluginSession={session_id}").into()),
     )
-    .title("Qtools 插件")
+    .title(title)
     .inner_size(width, height)
     .min_inner_size(520.0, 380.0)
     .decorations(false)
@@ -1359,39 +1361,61 @@ async fn open_plugin_window(
     .center()
     .build()
     {
-        let _ = rollback_plugin_transfer(&app, &session_id, generation);
-        return Err(error(failure));
+        Ok(window) => window,
+        Err(failure) => {
+            let _ = rollback_plugin_transfer(&app, &session_id, generation);
+            return Err(error(failure));
+        }
+    };
+    if let Some(icon) = icon {
+        // The browser header can render SVG too; native window icons use the
+        // decodable raster artwork when available and otherwise keep Qtools' icon.
+        let _ = plugin_window.set_icon(icon);
     }
     expire_plugin_transfer(app, session_id, generation);
     Ok(())
 }
 
-#[tauri::command]
-fn attach_plugin(
-    app: tauri::AppHandle,
-    window: WebviewWindow,
-    session_id: String,
-    view_state: Option<serde_json::Value>,
-) -> Result<(), String> {
-    if window.label() != format!("plugin-{session_id}") {
-        return Err("插件窗口身份不匹配。".into());
+fn plugin_command_title(launch: &plugin::PluginLaunch) -> &str {
+    launch
+        .runtime
+        .manifest
+        .contributes
+        .commands
+        .iter()
+        .find(|command| command.id == launch.activation.command_id)
+        .map(|command| command.title.as_str())
+        .unwrap_or(&launch.runtime.manifest.name)
+}
+
+fn plugin_window_icon(icon: &str) -> Option<tauri::image::Image<'static>> {
+    let (metadata, encoded) = icon.strip_prefix("data:")?.split_once(',')?;
+    if !metadata.starts_with("image/")
+        || !metadata
+            .split(';')
+            .any(|parameter| parameter.eq_ignore_ascii_case("base64"))
+    {
+        return None;
     }
-    let state = app.state::<AppState>();
-    let (generation, launch) = begin_plugin_transfer(
-        &state,
-        &session_id,
-        window.label(),
-        "main".into(),
-        view_state,
-    )?;
-    let result = show_launcher(&app)
-        .and_then(|_| app.emit_to("main", "attach-plugin", launch).map_err(error));
-    if let Err(failure) = result {
-        let _ = rollback_plugin_transfer(&app, &session_id, generation);
-        return Err(failure);
+    let bytes = BASE64.decode(encoded).ok()?;
+    if bytes.len() > plugin_icon::MAX_ICON_BYTES {
+        return None;
     }
-    expire_plugin_transfer(app, session_id, generation);
-    Ok(())
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(512);
+    limits.max_image_height = Some(512);
+    limits.max_alloc = Some(8 * 1024 * 1024);
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(tauri::image::Image::new_owned(
+        rgba.into_raw(),
+        width,
+        height,
+    ))
 }
 
 #[tauri::command]
@@ -1480,16 +1504,10 @@ fn plugin_session_ready(
     };
     let app = window.app_handle();
     state.plugin_host.resume_session(&session_id);
-    if let Some(previous_owner) = previous_owner {
-        if window.label() == "main" {
-            if let Some(previous) = app.get_webview_window(&previous_owner) {
-                let _ = previous.destroy();
-            }
-        } else {
-            let _ = app.emit_to("main", "plugin-detached", &session_id);
-            if let Some(main) = app.get_webview_window("main") {
-                let _ = main.hide();
-            }
+    if previous_owner.is_some() && window.label() != "main" {
+        let _ = app.emit_to("main", "plugin-detached", &session_id);
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.hide();
         }
     }
     Ok(())
@@ -2270,7 +2288,6 @@ pub fn run() {
             start_plugin_session,
             focus_plugin_window,
             open_plugin_window,
-            attach_plugin,
             cancel_plugin_transfer,
             get_plugin_session_launch,
             cancel_plugin_session,
@@ -2316,8 +2333,63 @@ pub fn run() {
 
 #[cfg(test)]
 mod window_size_tests {
-    use super::clamp_window_size;
+    use super::{clamp_window_size, plugin_command_title, plugin_window_icon, BASE64};
     use crate::model::WindowSize;
+    use crate::plugin::{Activation, PluginLaunch, RuntimeBundle};
+    use base64::Engine as _;
+    use std::io::Cursor;
+
+    fn test_launch(command_id: &str) -> PluginLaunch {
+        let manifest = serde_json::from_value(serde_json::json!({
+            "manifestVersion": 1,
+            "id": "dev.example.test",
+            "version": "1.0.0",
+            "name": "示例插件",
+            "engines": { "qtools": "*" },
+            "entry": "index.html",
+            "contributes": { "commands": [{ "id": "convert", "title": "JSON 格式化", "keywords": [] }] }
+        }))
+        .unwrap();
+        PluginLaunch {
+            activation: Activation {
+                session_id: "test-session".into(),
+                command_id: command_id.into(),
+                invocation: "search".into(),
+                query: String::new(),
+                context: None,
+                theme: "light".into(),
+                accent_color: "#695CDB".into(),
+            },
+            runtime: RuntimeBundle {
+                manifest,
+                package_hash: String::new(),
+                icon: None,
+                entry_html: String::new(),
+                files: Vec::new(),
+            },
+            runtime_url: String::new(),
+            granted_permissions: Vec::new(),
+            view_state: None,
+        }
+    }
+
+    #[test]
+    fn detached_window_uses_active_command_title_with_plugin_name_fallback() {
+        assert_eq!(plugin_command_title(&test_launch("convert")), "JSON 格式化");
+        assert_eq!(plugin_command_title(&test_launch("missing")), "示例插件");
+    }
+
+    #[test]
+    fn native_window_icon_decodes_supported_raster_data_and_ignores_unsupported_images() {
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(2, 2)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let data_url = format!("data:image/png;base64,{}", BASE64.encode(png.into_inner()));
+        assert!(plugin_window_icon(&data_url).is_some());
+        assert!(plugin_window_icon("data:image/svg+xml;base64,PHN2Zy8+").is_none());
+        assert!(plugin_window_icon("data:image/png;base64,not-base64!").is_none());
+    }
 
     #[test]
     fn restored_window_size_is_bounded_by_work_area_and_minimums() {
