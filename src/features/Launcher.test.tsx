@@ -332,6 +332,18 @@ describe('Launcher context', () => {
     expect(search().value).toBe('');
   });
 
+  it('focuses an already detached copy for a recognized super-panel activation too', async () => {
+    pluginResult = [plugin];
+    api.existingPluginWindow = true;
+    await mount();
+    await paste('recognized clipboard text');
+    await clickEntry('Base64 编码');
+    expect(api.request).toHaveBeenCalledWith('focus_plugin_window', { pluginId: 'base64', commandId: 'encode' });
+    expect(api.request.mock.calls.some(([command]) => command === 'start_plugin_session')).toBe(false);
+    expect(container.querySelector('.plugin-stub')).toBeNull();
+    expect(container.querySelector('.search-input')).not.toBeNull();
+  });
+
   it('passes the recognized super-panel context to the embedded plugin', async () => {
     pluginResult = [plugin];
     await mount();
@@ -341,7 +353,7 @@ describe('Launcher context', () => {
       pluginId: 'base64', commandId: 'encode', invocation: 'superPanel', query: '',
       context: { kind: 'text', source: 'paste', mimeType: 'text/plain', text: 'the recognized clipboard input' },
     } });
-    expect(api.request.mock.calls.some(([command]) => command === 'focus_plugin_window')).toBe(false);
+    expect(api.request).toHaveBeenCalledWith('focus_plugin_window', { pluginId: 'base64', commandId: 'encode' });
     expect(container.querySelector('.plugin-stub')).not.toBeNull();
     expect(api.request.mock.calls.some(([command]) => command === 'open_plugin_window')).toBe(false);
   });

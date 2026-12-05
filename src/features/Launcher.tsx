@@ -90,7 +90,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
             kind: 'text' as const, source: matchedContext.source, mimeType: matchedContext.mimeType, text: matchedContext.value,
           } : null,
         };
-        if (input.invocation === 'search' && await request<boolean>('focus_plugin_window', {
+        if (await request<boolean>('focus_plugin_window', {
           pluginId: input.pluginId, commandId: input.commandId,
         })) {
           setQuery(''); setMatchedContext(null); setSelected(0);

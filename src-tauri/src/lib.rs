@@ -1264,19 +1264,24 @@ fn focus_plugin_window(
         return Err("只能从主窗口查找插件窗口。".into());
     }
     let state = app.state::<AppState>();
-    let candidates: Vec<String> = state
-        .plugin_sessions
-        .lock()
-        .map_err(error)?
-        .iter()
-        .filter(|(_, session)| session.is_open_detached_tool(&plugin_id, &command_id))
-        .map(|(session_id, _)| format!("plugin-{session_id}"))
-        .collect();
+    let sessions = state.plugin_sessions.lock().map_err(error)?;
+    let mut candidates = Vec::new();
+    let mut opening = false;
+    for (session_id, session) in sessions.iter() {
+        if session.is_open_detached_tool(&plugin_id, &command_id) {
+            opening |= session.is_detaching_to_window(&plugin_id, &command_id);
+            candidates.push(format!("plugin-{session_id}"));
+        }
+    }
+    drop(sessions);
     let Some(label) = candidates
         .into_iter()
         .find(|label| app.get_webview_window(label).is_some())
     else {
-        return Ok(false);
+        // A window may not yet exist between registering the transfer and
+        // building its WebviewWindow. Treat that in-flight detach as the
+        // existing tool so a second session cannot be created in the gap.
+        return Ok(opening);
     };
     let existing = app.get_webview_window(&label).ok_or("插件窗口已关闭。")?;
     existing.show().map_err(error)?;
