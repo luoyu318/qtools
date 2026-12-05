@@ -350,13 +350,16 @@ describe('PluginView header interactions and lifecycle', () => {
     await mount();
     expect(button('返回搜索')).toBeDefined();
     expect(button('独立窗口')).toBeDefined();
+    const actions = container.querySelector('.plugin-header-actions')!;
+    expect(actions.contains(button('独立窗口'))).toBe(true);
     expect(container.querySelector('.window-controls')).toBeNull();
   });
 
   it('shows return-to-main and native controls only in a detached window', async () => {
     await mount(true);
-    expect(button('返回主窗口')).toBeDefined();
-    expect(container.querySelector('.window-controls')).not.toBeNull();
+    const actions = container.querySelector('.plugin-header-actions')!;
+    expect(actions.contains(button('返回主窗口'))).toBe(true);
+    expect(actions.querySelector('.window-controls')).not.toBeNull();
     expect(button('最小化')).toBeDefined();
     expect(button('最大化')).toBeDefined();
     expect(button('关闭')).toBeDefined();

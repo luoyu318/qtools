@@ -31,6 +31,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   const [executing, setExecuting] = useState(false);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
+  const autoResizeEnabled = useRef(!desktop || !bootstrap.mainWindowSizeSaved);
   const searchInput = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLUListElement>(null);
   const panel = useRef<HTMLElement>(null);
@@ -65,6 +66,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   useEffect(() => {
     if (!desktop || !panel.current) return;
     const observer = new ResizeObserver(() => {
+      if (!autoResizeEnabled.current) return;
       const pluginContent = panel.current?.querySelector('.plugin-view.is-embedded');
       const height = pluginContent ? 622 : panel.current?.scrollHeight;
       if (height) void request('resize_main', { height: height + 18 }).catch(console.error);
@@ -74,6 +76,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   }, [Boolean(pluginLaunch)]);
   const open = useCallback(async (entry: Entry) => {
     if (executeLock.current) return;
+    autoResizeEnabled.current = true;
     executeLock.current = true; setExecuting(true);
     try {
       if (entry.target.type === 'plugin') {
@@ -99,6 +102,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   }, [matchedContext, notify, query]);
   const matchPastedText = useCallback(async (text: string, preventDefault: () => void, isCurrent: () => boolean = () => true, source: PluginTextContext['source'] = 'paste', mimeType = 'text/plain') => {
     if (!text.trim()) return false;
+    autoResizeEnabled.current = true;
     preventDefault();
     try {
       let candidates: Entry[] = [];
@@ -153,6 +157,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   });
   useEffect(() => { applyClipboard(); }, [applyClipboard]);
   const matchImageContext = useCallback(async (file: File) => {
+    autoResizeEnabled.current = true;
     setQuery('');
     if (!file.type.startsWith('image/')) return false;
     if (file.size > 5 * 1024 * 1024) {
@@ -172,6 +177,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   }, [notify]);
   const handleDrop = useCallback(async (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
+    autoResizeEnabled.current = true;
     invalidateClipboardRead();
     const file = event.dataTransfer.files[0];
     if (file) {
@@ -255,6 +261,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       }}>
         <Search className="search-glyph" size={22} />
         {matchedContext && <button className="super-panel-chip" type="button" title={matchedContext.kind === 'text' ? matchedContext.value : matchedContext.name} aria-label={matchedContext.kind === 'text' ? '编辑识别内容' : '清除图片识别'} onClick={() => {
+          autoResizeEnabled.current = true;
           invalidateClipboardRead();
           if (matchedContext.kind === 'text') setQuery(matchedContext.value.slice(0, 240));
           setMatchedContext(null); setSelected(0); focus();
@@ -270,7 +277,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
             if (image) { event.preventDefault(); void matchImageContext(image); return; }
             void matchPastedText(text, () => event.preventDefault(), () => id === contextRequest.current);
           }}
-          onChange={event => { clipboardRequest.current++; clipboardReadPending.current = false; contextRequest.current++; setQuery(event.target.value); setSelected(0); }}
+          onChange={event => { autoResizeEnabled.current = true; clipboardRequest.current++; clipboardReadPending.current = false; contextRequest.current++; setQuery(event.target.value); setSelected(0); }}
           onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; compositionEnded.current = performance.now(); }} />
         {query && <button className="icon-button" aria-label="清空搜索" onClick={() => { invalidateClipboardRead(); setQuery(''); setSelected(0); focus(); }}><X size={16} /></button>}
         <button className="icon-button header-settings" aria-label="打开设置" title="设置" onClick={() => void settings()}><BrandLogo /></button>

@@ -57,13 +57,19 @@ function deferred<T>() {
 describe('Launcher context', () => {
   let container: HTMLDivElement;
   let root: Root;
+  let resizeCallback: ResizeObserverCallback | undefined;
   let pluginResult: Entry[] | Promise<Entry[]>;
   let searchResults: Entry[];
   const notify = vi.fn();
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    resizeCallback = undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { resizeCallback = callback; }
+      observe() {}
+      disconnect() {}
+    });
     vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
     api.request.mockReset();
     api.listeners.clear();
@@ -146,6 +152,19 @@ describe('Launcher context', () => {
     expect(api.request).toHaveBeenCalledWith('match_plugin_context', { context: {
       kind: 'text', source: 'clipboard', mimeType: 'text/plain', text: 'recognized clipboard input',
     } });
+  });
+
+  it('keeps a restored panel size until the user changes its contents', async () => {
+    const restoredBootstrap = { ...bootstrap, mainWindowSizeSaved: true };
+    await act(async () => { root.render(<Launcher bootstrap={restoredBootstrap} notify={notify} onPreviewSettings={() => {}} />); });
+    await settle();
+    await act(async () => { resizeCallback?.([], {} as ResizeObserver); });
+    expect(api.request.mock.calls.some(([command]) => command === 'resize_main')).toBe(false);
+
+    await changeSearch('json');
+    Object.defineProperty(container.querySelector('.launcher'), 'scrollHeight', { configurable: true, value: 200 });
+    await act(async () => { resizeCallback?.([], {} as ResizeObserver); });
+    expect(api.request.mock.calls.some(([command]) => command === 'resize_main')).toBe(true);
   });
 
   it('leaves unrecognized clipboard text out of the search field', async () => {

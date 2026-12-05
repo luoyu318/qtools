@@ -595,11 +595,25 @@ fn show_launcher(app: &tauri::AppHandle) -> Result<(), String> {
     if let Some(monitor) = monitor {
         let area = monitor.work_area();
         let scale = monitor.scale_factor();
-        let width = (800.0_f64.min(area.size.width as f64 / scale - 24.0)).max(300.0);
         let current = window.inner_size().map_err(error)?;
-        let height = (current.height as f64 / scale)
-            .min(area.size.height as f64 / scale - 24.0)
-            .max(200.0);
+        let current_scale = window.scale_factor().map_err(error)?;
+        let requested = app
+            .state::<AppState>()
+            .database
+            .lock()
+            .map_err(error)?
+            .window_size("main")
+            .unwrap_or(WindowSize {
+                width: 800.0,
+                height: current.height as f64 / current_scale,
+            });
+        let (width, height) = clamp_window_size(
+            requested,
+            area.size.width as f64 / scale - 24.0,
+            area.size.height as f64 / scale - 24.0,
+            360.0,
+            240.0,
+        );
         window
             .set_size(tauri::LogicalSize::new(width, height))
             .map_err(error)?;
@@ -620,6 +634,21 @@ fn show_launcher(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn clamp_window_size(
+    size: WindowSize,
+    available_width: f64,
+    available_height: f64,
+    min_width: f64,
+    min_height: f64,
+) -> (f64, f64) {
+    let max_width = available_width.max(1.0);
+    let max_height = available_height.max(1.0);
+    (
+        size.width.clamp(min_width.min(max_width), max_width),
+        size.height.clamp(min_height.min(max_height), max_height),
+    )
+}
+
 fn toggle_launcher(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
@@ -634,10 +663,17 @@ fn toggle_launcher(app: &tauri::AppHandle) {
 
 #[tauri::command]
 fn bootstrap(state: State<AppState>) -> Result<Bootstrap, String> {
+    let main_window_size_saved = state
+        .database
+        .lock()
+        .map_err(error)?
+        .window_size("main")
+        .is_some();
     Ok(Bootstrap {
         preferences: state.preferences.read().map_err(error)?.clone(),
         status: state.status.lock().map_err(error)?.clone(),
         version: env!("CARGO_PKG_VERSION").into(),
+        main_window_size_saved,
     })
 }
 #[tauri::command]
@@ -1211,6 +1247,39 @@ async fn open_plugin_window(
     if app.get_webview_window(&label).is_some() {
         return Err("插件独立窗口已存在，请稍候再试。".into());
     }
+    let plugin_id = state
+        .plugin_sessions
+        .lock()
+        .map_err(error)?
+        .get(&session_id)
+        .map(|session| session.plugin_id.clone())
+        .ok_or("插件会话已结束。")?;
+    let requested = state
+        .database
+        .lock()
+        .map_err(error)?
+        .plugin_window_size(&plugin_id)
+        .unwrap_or(WindowSize {
+            width: 800.0,
+            height: 640.0,
+        });
+    let monitor = window
+        .current_monitor()
+        .map_err(error)?
+        .or(app.primary_monitor().map_err(error)?);
+    let (width, height) = if let Some(monitor) = monitor {
+        let work_area = monitor.work_area();
+        let scale = monitor.scale_factor();
+        clamp_window_size(
+            requested,
+            work_area.size.width as f64 / scale - 24.0,
+            work_area.size.height as f64 / scale - 24.0,
+            520.0,
+            380.0,
+        )
+    } else {
+        (requested.width.max(520.0), requested.height.max(380.0))
+    };
     let (generation, _) = begin_plugin_transfer(
         &state,
         &session_id,
@@ -1224,7 +1293,7 @@ async fn open_plugin_window(
         WebviewUrl::App(format!("index.html?pluginSession={session_id}").into()),
     )
     .title("Qtools 插件")
-    .inner_size(800.0, 640.0)
+    .inner_size(width, height)
     .min_inner_size(520.0, 380.0)
     .decorations(false)
     .visible(false)
@@ -1677,13 +1746,37 @@ async fn open_settings(app: tauri::AppHandle, window: WebviewWindow) -> Result<(
         settings.show().map_err(error)?;
         settings.set_focus().map_err(error)?;
     } else {
+        let requested = app
+            .state::<AppState>()
+            .database
+            .lock()
+            .map_err(error)?
+            .window_size("settings")
+            .unwrap_or(WindowSize {
+                width: 940.0,
+                height: 680.0,
+            });
+        let monitor = app.primary_monitor().map_err(error)?;
+        let (width, height) = if let Some(monitor) = monitor {
+            let work_area = monitor.work_area();
+            let scale = monitor.scale_factor();
+            clamp_window_size(
+                requested,
+                work_area.size.width as f64 / scale - 24.0,
+                work_area.size.height as f64 / scale - 24.0,
+                680.0,
+                500.0,
+            )
+        } else {
+            (requested.width.max(680.0), requested.height.max(500.0))
+        };
         WebviewWindowBuilder::new(
             &app,
             "settings",
             WebviewUrl::App("index.html?settings".into()),
         )
         .title("Qtools 设置")
-        .inner_size(940.0, 680.0)
+        .inner_size(width, height)
         .min_inner_size(680.0, 500.0)
         .decorations(false)
         .center()
@@ -1952,11 +2045,84 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if matches!(window.label(), "main" | "settings") {
+                if let tauri::WindowEvent::Resized(size) = event {
+                    let scale = window.scale_factor().unwrap_or(1.0);
+                    if scale.is_finite() && scale > 0.0 {
+                        let size = WindowSize {
+                            width: size.width as f64 / scale,
+                            height: size.height as f64 / scale,
+                        };
+                        let minimum = if window.label() == "settings" {
+                            (680.0, 500.0)
+                        } else {
+                            (360.0, 240.0)
+                        };
+                        if size.width >= minimum.0 && size.height >= minimum.1 {
+                            if let Some(state) = window.app_handle().try_state::<AppState>() {
+                                if let Ok(database) = state.database.lock() {
+                                    let _ = database.save_window_size(window.label(), size);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(session_id) = window.label().strip_prefix("plugin-") {
+                if let tauri::WindowEvent::Resized(size) = event {
+                    let scale = window.scale_factor().unwrap_or(1.0);
+                    if scale.is_finite() && scale > 0.0 {
+                        let size = WindowSize {
+                            width: size.width as f64 / scale,
+                            height: size.height as f64 / scale,
+                        };
+                        if size.width >= 520.0 && size.height >= 380.0 {
+                            if let Some(state) = window.app_handle().try_state::<AppState>() {
+                                let plugin_id =
+                                    state.plugin_sessions.lock().ok().and_then(|sessions| {
+                                        sessions
+                                            .get(session_id)
+                                            .map(|session| session.plugin_id.clone())
+                                    });
+                                if let Some(plugin_id) = plugin_id {
+                                    if let Ok(database) = state.database.lock() {
+                                        let _ = database.save_plugin_window_size(&plugin_id, size);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let mut show_main = true;
                     if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        // A final close can arrive before the last native resize event is
+                        // delivered. Capture the current logical size while the session
+                        // identity is still available so reopening the same plugin restores it.
+                        let plugin_id = state.plugin_sessions.lock().ok().and_then(|sessions| {
+                            sessions
+                                .get(session_id)
+                                .map(|session| session.plugin_id.clone())
+                        });
+                        if let Some(plugin_id) = plugin_id {
+                            if let (Ok(native_size), Ok(scale)) =
+                                (window.inner_size(), window.scale_factor())
+                            {
+                                if scale.is_finite() && scale > 0.0 {
+                                    let size = WindowSize {
+                                        width: native_size.width as f64 / scale,
+                                        height: native_size.height as f64 / scale,
+                                    };
+                                    if size.width >= 520.0 && size.height >= 380.0 {
+                                        if let Ok(database) = state.database.lock() {
+                                            let _ =
+                                                database.save_plugin_window_size(&plugin_id, size);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let mut ended = false;
                         let mut cancelled_generation = None;
                         let mut pending_target = None;
@@ -2083,4 +2249,40 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Qtools 无法启动");
     app.run(|_, _| {});
+}
+
+#[cfg(test)]
+mod window_size_tests {
+    use super::clamp_window_size;
+    use crate::model::WindowSize;
+
+    #[test]
+    fn restored_window_size_is_bounded_by_work_area_and_minimums() {
+        assert_eq!(
+            clamp_window_size(
+                WindowSize {
+                    width: 1800.0,
+                    height: 900.0,
+                },
+                1200.0,
+                700.0,
+                360.0,
+                240.0,
+            ),
+            (1200.0, 700.0)
+        );
+        assert_eq!(
+            clamp_window_size(
+                WindowSize {
+                    width: 100.0,
+                    height: 100.0,
+                },
+                300.0,
+                200.0,
+                360.0,
+                240.0,
+            ),
+            (300.0, 200.0)
+        );
+    }
 }

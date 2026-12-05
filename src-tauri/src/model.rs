@@ -49,6 +49,13 @@ pub struct Preferences {
     pub screen: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowSize {
+    pub width: f64,
+    pub height: f64,
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -117,6 +124,8 @@ pub struct Bootstrap {
     pub preferences: Preferences,
     pub status: IndexStatus,
     pub version: String,
+    #[serde(default)]
+    pub main_window_size_saved: bool,
 }
 
 pub fn now_millis() -> u64 {

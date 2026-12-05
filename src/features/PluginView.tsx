@@ -360,10 +360,12 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
     }} onDragStart={event => { event.preventDefault(); }}>
       {!detached && <button className="icon-button" aria-label="返回搜索" title="返回搜索" disabled={busy} onClick={() => close()}><ArrowLeft size={18} /></button>}
       <strong>{name}</strong><span className="badge">{permissionFor(launch, 'process.execute') ? '含本机扩展' : '隔离插件'}</span>
-      <button className="button small detach-button" onClick={() => void move()} disabled={connecting || busy || Boolean(failed)}>
-        {detached ? <ArrowDownLeft size={15} /> : <ArrowUpRight size={15} />}{busy ? '正在迁移…' : detached ? '返回主窗口' : '独立窗口'}
-      </button>
-      {detached && <WindowControls />}
+      <div className="plugin-header-actions">
+        <button className="button small detach-button" onClick={() => void move()} disabled={connecting || busy || Boolean(failed)}>
+          {detached ? <ArrowDownLeft size={15} /> : <ArrowUpRight size={15} />}{busy ? '正在迁移…' : detached ? '返回主窗口' : '独立窗口'}
+        </button>
+        {detached && <WindowControls />}
+      </div>
     </header>
     {protocol === 'qtools.plugin/2' && (permissionFor(launch, 'context.files.selected') || permissionFor(launch, 'context.image')) && <div className="plugin-context-actions">
       {permissionFor(launch, 'context.files.selected') && <button className="button small" disabled={connecting || busy || contextBusy} onClick={() => void selectContext('files')}>添加文件</button>}

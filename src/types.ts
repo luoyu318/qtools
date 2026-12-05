@@ -47,6 +47,7 @@ export interface Bootstrap {
   preferences: Preferences;
   status: IndexStatus;
   version: string;
+  mainWindowSizeSaved?: boolean;
 }
 export interface SearchResponse { requestId: number; items: Entry[]; status: IndexStatus }
 export interface ShortcutInput { id?: string; title: string; kind: 'file' | 'directory' | 'url'; target: string; aliases: string[] }

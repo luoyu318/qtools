@@ -1,4 +1,4 @@
-use crate::model::{Entry, Preferences};
+use crate::model::{Entry, Preferences, WindowSize};
 use rusqlite::{params, Connection};
 use std::{collections::HashMap, path::Path};
 
@@ -72,6 +72,57 @@ mod tests {
             db.clear_usage().unwrap();
             assert!(db.usage().unwrap().is_empty());
             assert_eq!(db.preferences().theme, "dark");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn window_sizes_are_kept_separate_and_survive_reopening() {
+        let path = std::env::temp_dir().join(format!(
+            "qtools-window-size-test-{}-{}.db",
+            std::process::id(),
+            crate::model::now_millis()
+        ));
+        let main = WindowSize {
+            width: 720.0,
+            height: 480.0,
+        };
+        let settings = WindowSize {
+            width: 1120.0,
+            height: 760.0,
+        };
+        let plugin = WindowSize {
+            width: 1260.0,
+            height: 820.0,
+        };
+        {
+            let db = Database::open(&path).unwrap();
+            db.save_window_size("main", main).unwrap();
+            db.save_window_size("settings", settings).unwrap();
+            db.save_plugin_window_size("dev.qtools.example", plugin)
+                .unwrap();
+            assert!(db.save_window_size("plugin-1", main).is_err());
+            assert!(db
+                .save_window_size("plugin:dev.qtools.other", main)
+                .is_err());
+            db.connection
+                .execute(
+                    "INSERT OR REPLACE INTO preferences (key, value) VALUES (?1, ?2)",
+                    params![
+                        "window-size:plugin:dev.qtools.legacy",
+                        serde_json::to_string(&main).unwrap()
+                    ],
+                )
+                .unwrap();
+        }
+        {
+            let db = Database::open(&path).unwrap();
+            assert_eq!(db.window_size("main"), Some(main));
+            assert_eq!(db.window_size("settings"), Some(settings));
+            assert_eq!(db.plugin_window_size("dev.qtools.example"), Some(plugin));
+            assert_eq!(db.plugin_window_size("dev.qtools.other"), None);
+            assert_eq!(db.plugin_window_size("invalid"), None);
+            assert_eq!(db.plugin_window_size("dev.qtools.legacy"), Some(main));
         }
         std::fs::remove_file(path).unwrap();
     }
@@ -311,6 +362,72 @@ impl Database {
             .execute(
                 "INSERT OR REPLACE INTO preferences VALUES ('general', ?1)",
                 [serde_json::to_string(prefs).map_err(|e| e.to_string())?],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn window_size(&self, label: &str) -> Option<WindowSize> {
+        if !matches!(label, "main" | "settings") {
+            return None;
+        }
+        self.read_window_size(&format!("window-size:{label}"))
+    }
+
+    pub fn plugin_window_size(&self, plugin_id: &str) -> Option<WindowSize> {
+        if !crate::plugin::valid_plugin_id(plugin_id) {
+            return None;
+        }
+        // Keep compatibility with the first implementation, which stored these
+        // values under `window-size:plugin:<id>`.
+        self.read_window_size(&format!("plugin-window-size:{plugin_id}"))
+            .or_else(|| self.read_window_size(&format!("window-size:plugin:{plugin_id}")))
+    }
+
+    fn read_window_size(&self, key: &str) -> Option<WindowSize> {
+        self.connection
+            .query_row("SELECT value FROM preferences WHERE key=?1", [key], |row| {
+                row.get::<_, String>(0)
+            })
+            .ok()
+            .and_then(|value| serde_json::from_str::<WindowSize>(&value).ok())
+            .filter(|size| {
+                size.width.is_finite()
+                    && size.height.is_finite()
+                    && size.width >= 1.0
+                    && size.height >= 1.0
+            })
+    }
+
+    pub fn save_window_size(&self, label: &str, size: WindowSize) -> Result<(), String> {
+        if !matches!(label, "main" | "settings") {
+            return Err("窗口类型无效".into());
+        }
+        self.save_window_size_key(&format!("window-size:{label}"), size)
+    }
+
+    pub fn save_plugin_window_size(&self, plugin_id: &str, size: WindowSize) -> Result<(), String> {
+        if !crate::plugin::valid_plugin_id(plugin_id) {
+            return Err("插件 ID 无效".into());
+        }
+        self.save_window_size_key(&format!("plugin-window-size:{plugin_id}"), size)
+    }
+
+    fn save_window_size_key(&self, key: &str, size: WindowSize) -> Result<(), String> {
+        if !size.width.is_finite()
+            || !size.height.is_finite()
+            || size.width < 1.0
+            || size.height < 1.0
+        {
+            return Err("窗口尺寸无效".into());
+        }
+        self.connection
+            .execute(
+                "INSERT OR REPLACE INTO preferences (key, value) VALUES (?1, ?2)",
+                params![
+                    key,
+                    serde_json::to_string(&size).map_err(|e| e.to_string())?
+                ],
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
