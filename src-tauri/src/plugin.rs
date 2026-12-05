@@ -238,6 +238,13 @@ pub struct SessionTransfer {
 }
 
 impl Session {
+    pub fn is_open_detached_tool(&self, plugin_id: &str, command_id: &str) -> bool {
+        self.plugin_id == plugin_id
+            && self.command_id == command_id
+            && self.owner_label != "main"
+            && self.pending_transfer.is_none()
+    }
+
     pub fn owns_window(&self, label: &str) -> bool {
         self.owner_label == label
     }
@@ -1042,6 +1049,28 @@ mod tests {
             pending_transfer: None,
             transfer_generation: 0,
         }
+    }
+
+    #[test]
+    fn detached_tool_identity_matches_plugin_and_command_only() {
+        let mut detached = session();
+        detached.plugin_id = "dev.qtools.json".into();
+        detached.command_id = "format".into();
+        detached.owner_label = "plugin-session-json".into();
+
+        assert!(detached.is_open_detached_tool("dev.qtools.json", "format"));
+        assert!(!detached.is_open_detached_tool("dev.qtools.json", "minify"));
+        assert!(!detached.is_open_detached_tool("dev.qtools.other", "format"));
+
+        detached.owner_label = "main".into();
+        assert!(!detached.is_open_detached_tool("dev.qtools.json", "format"));
+        detached.owner_label = "plugin-session-json".into();
+        detached.pending_transfer = Some(SessionTransfer {
+            target_label: "main".into(),
+            view_state: None,
+            generation: 1,
+        });
+        assert!(!detached.is_open_detached_tool("dev.qtools.json", "format"));
     }
 
     #[test]

@@ -1254,6 +1254,44 @@ fn get_plugin_session_launch(
 }
 
 #[tauri::command]
+fn focus_plugin_window(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    plugin_id: String,
+    command_id: String,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("只能从主窗口查找插件窗口。".into());
+    }
+    let state = app.state::<AppState>();
+    let candidates: Vec<String> = state
+        .plugin_sessions
+        .lock()
+        .map_err(error)?
+        .iter()
+        .filter(|(_, session)| session.is_open_detached_tool(&plugin_id, &command_id))
+        .map(|(session_id, _)| format!("plugin-{session_id}"))
+        .collect();
+    let Some(label) = candidates
+        .into_iter()
+        .find(|label| app.get_webview_window(label).is_some())
+    else {
+        return Ok(false);
+    };
+    let existing = app.get_webview_window(&label).ok_or("插件窗口已关闭。")?;
+    existing.show().map_err(error)?;
+    let _ = existing.unminimize();
+    plugin_platform::set_window_activity(&state, &label, false);
+    existing.set_focus().map_err(error)?;
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.emit("launcher-hidden", ());
+        plugin_platform::set_window_activity(&state, "main", true);
+        let _ = main.hide();
+    }
+    Ok(true)
+}
+
+#[tauri::command]
 async fn open_plugin_window(
     app: tauri::AppHandle,
     window: WebviewWindow,
@@ -2230,6 +2268,7 @@ pub fn run() {
             uninstall_plugin,
             match_plugin_context,
             start_plugin_session,
+            focus_plugin_window,
             open_plugin_window,
             attach_plugin,
             cancel_plugin_transfer,

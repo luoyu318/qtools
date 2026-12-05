@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   request: vi.fn(),
   listeners: new Map<string, (payload: unknown) => void>(),
   clipboardText: null as string | null,
+  existingPluginWindow: false,
 }));
 
 vi.mock('../services/api', () => ({
@@ -74,6 +75,7 @@ describe('Launcher context', () => {
     api.request.mockReset();
     api.listeners.clear();
     api.clipboardText = null;
+    api.existingPluginWindow = false;
     notify.mockReset();
     pluginResult = [];
     searchResults = [];
@@ -82,6 +84,7 @@ describe('Launcher context', () => {
         case 'search': return { requestId: args.requestId, items: searchResults, status: bootstrap.status };
         case 'match_plugin_context': return pluginResult;
         case 'read_clipboard': return api.clipboardText;
+        case 'focus_plugin_window': return api.existingPluginWindow;
         case 'start_plugin_session': return pluginLaunch;
         default: return null;
       }
@@ -316,6 +319,19 @@ describe('Launcher context', () => {
     expect(api.request.mock.calls.some(([command]) => command === 'open_plugin_window' || command === 'hide_main')).toBe(false);
   });
 
+  it('focuses an already detached copy of the searched plugin command', async () => {
+    searchResults = [plugin];
+    api.existingPluginWindow = true;
+    await mount();
+    await changeSearch('json');
+    await clickEntry('Base64 编码');
+    expect(api.request).toHaveBeenCalledWith('focus_plugin_window', { pluginId: 'base64', commandId: 'encode' });
+    expect(api.request.mock.calls.some(([command]) => command === 'start_plugin_session')).toBe(false);
+    expect(container.querySelector('.plugin-stub')).toBeNull();
+    expect(container.querySelector('.search-input')).not.toBeNull();
+    expect(search().value).toBe('');
+  });
+
   it('passes the recognized super-panel context to the embedded plugin', async () => {
     pluginResult = [plugin];
     await mount();
@@ -325,6 +341,7 @@ describe('Launcher context', () => {
       pluginId: 'base64', commandId: 'encode', invocation: 'superPanel', query: '',
       context: { kind: 'text', source: 'paste', mimeType: 'text/plain', text: 'the recognized clipboard input' },
     } });
+    expect(api.request.mock.calls.some(([command]) => command === 'focus_plugin_window')).toBe(false);
     expect(container.querySelector('.plugin-stub')).not.toBeNull();
     expect(api.request.mock.calls.some(([command]) => command === 'open_plugin_window')).toBe(false);
   });
