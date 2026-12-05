@@ -84,6 +84,16 @@ export function SettingsView({ bootstrap, notify, onBack }: {
   const filtered = entries.filter(entry => [entry.title, ...entry.aliases].some(text => text.toLowerCase().includes(filter.toLowerCase())));
   const hasOtherModal = Boolean(editing || shortcut || confirmClear);
   const hasModal = hasOtherModal || dropModalOpen;
+  const handleWindowDragMouseDown = (event: React.MouseEvent) => {
+    if (!desktop || event.button !== 0) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest('button, a, input, select, textarea, [role="button"]')) return;
+    if (!event.currentTarget.matches('.settings-drag-region') && !target.closest('.settings-heading, .plugin-manager-heading')) return;
+    const window = getCurrentWindow();
+    const action = event.detail === 2 ? window.toggleMaximize() : window.startDragging();
+    void action.catch(error => notify(errorText(error)));
+  };
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
@@ -100,25 +110,16 @@ export function SettingsView({ bootstrap, notify, onBack }: {
     return () => document.removeEventListener('keydown', onKeyDown, true);
   }, [hasModal, dropModalOpen, recording, onBack, notify, page, pluginDetailOpen]);
   return <div className="settings-shell">
-    <header className="settings-windowbar" onMouseDown={event => {
-      if (!desktop || event.button !== 0) return;
-      const target = event.target;
-      if (target instanceof Element && target.closest('button, a, input, select, textarea, [role="button"]')) return;
-      void getCurrentWindow().startDragging().catch(error => notify(errorText(error)));
-    }}><span className="settings-window-title">Qtools 设置</span><WindowControls /></header>
+    <div className="settings-drag-region" onMouseDown={handleWindowDragMouseDown} aria-hidden="true" />
+    <div className="settings-window-controls"><WindowControls /></div>
     <div className="settings-layout">
     <aside className="settings-sidebar">
       <div className="settings-brand"><BrandLogo /><strong>Qtools</strong><span className="badge">设置</span></div>
       <nav aria-label="设置导航">{pages.map(item => <button key={item.id} className={page === item.id ? 'active' : ''} onClick={() => setPage(item.id)}><item.icon size={16} />{item.title}</button>)}</nav>
       <div className="sidebar-bottom"><Keyboard size={14} />{preferences.hotkey.replaceAll('+', ' + ')}</div>
     </aside>
-    <main className={`settings-main${page === 'plugins' ? ' plugin-settings-main' : ''}`}>
-      {page !== 'plugins' && <header className="settings-heading" onMouseDown={event => {
-        if (!desktop || event.button !== 0) return;
-        const target = event.target;
-        if (target instanceof Element && target.closest('button, a, input, select, textarea, [role="button"]')) return;
-        void getCurrentWindow().startDragging().catch(error => notify(errorText(error)));
-      }}><div><h1>{current.title}</h1><p>{current.description}</p></div>{onBack && <button className="button small" onClick={onBack}><ArrowLeft size={14} />返回搜索</button>}</header>}
+    <main className={`settings-main${page === 'plugins' ? ' plugin-settings-main' : ''}`} onMouseDown={handleWindowDragMouseDown}>
+      {page !== 'plugins' && <header className="settings-heading"><div><h1>{current.title}</h1><p>{current.description}</p></div>{onBack && <button className="button small" onClick={onBack}><ArrowLeft size={14} />返回搜索</button>}</header>}
       {!desktop && page !== 'plugins' && <div className="notice">浏览器预览使用示例应用。系统快捷键、索引和独立窗口请在桌面版体验。</div>}
       {page === 'general' && <>
         {status.shortcutError && <div className="notice error">{status.shortcutError}</div>}

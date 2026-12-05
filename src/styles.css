@@ -76,17 +76,17 @@
 .accent-custom-chip{background:linear-gradient(135deg,#6c5fde,#278fc5,#47a86f)}
 @media(max-width:560px){.theme-skin-grid{grid-template-columns:1fr}.accent-section .appearance-section-heading{align-items:flex-start}.accent-actions{align-items:flex-end;flex-direction:column;gap:6px}.theme-skin-preview{width:64px}}
 
-/* Keep the frameless settings window controls in a stationary window bar. */
-.settings-shell{display:flex;flex-direction:column;height:100vh;min-height:0;overflow:hidden}
-.settings-windowbar{height:42px;min-height:42px;display:flex;align-items:center;justify-content:space-between;padding:0 12px 0 18px;background:var(--bg);border-bottom:1px solid var(--border);user-select:none}
-.settings-window-title{font-size:11px;color:var(--muted)}
-.settings-layout{display:flex;flex:1;min-height:0}
+/* Settings uses a two-pane layout without a separate title bar. Window controls
+   sit in the upper-right corner of the content pane. */
+.settings-shell{position:relative;min-height:0;overflow:hidden}
+.settings-layout{display:flex;flex:1;min-width:0;min-height:0}
 .settings-sidebar{height:100%;overflow-y:auto}
-.settings-main{min-height:0}
-.settings-heading .window-controls{display:none}
-.browser-preview .settings-shell{height:auto;min-height:min(680px,100vh);overflow:hidden}
-.browser-preview .settings-layout{min-height:600px}
-@media(max-width:560px){.settings-windowbar{padding-left:12px}.settings-main{min-height:0}}
+.settings-window-controls{position:absolute;top:10px;right:12px;z-index:8}
+.settings-main{position:relative;padding-top:52px}
+.settings-main.plugin-settings-main{padding-top:52px}
+.settings-drag-region{position:absolute;inset:0 0 auto;height:66px;z-index:5}
+.browser-preview .settings-main,.browser-preview .settings-main.plugin-settings-main{padding-top:31px}
+@media(max-width:560px){.settings-window-controls{top:8px;right:8px}.settings-main,.settings-main.plugin-settings-main{padding-top:48px}}
 
 .plugin-view{display:flex;flex-direction:column;width:100%;height:100vh;min-height:0;background:var(--bg);overflow:hidden}
 .plugin-view.is-embedded{height:620px;max-height:calc(100vh - 18px)}
@@ -225,5 +225,5 @@
 .plugin-backups>div{display:flex;align-items:center;justify-content:space-between;gap:10px}
 @media(min-width:1440px){.plugin-card-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:850px){.plugin-filterbar{flex-wrap:wrap}.plugin-search{margin-left:auto}.plugin-sort{margin-left:auto}}
-@media(max-width:700px){.settings-main.plugin-settings-main{padding:22px 18px 0}.plugin-card-grid{grid-template-columns:1fr}.plugin-list-summary>span{display:none}.plugin-detail-hero{padding:16px}.plugin-detail-content{padding:18px}}
+@media(max-width:700px){.settings-main.plugin-settings-main{padding:48px 18px 0}.plugin-card-grid{grid-template-columns:1fr}.plugin-list-summary>span{display:none}.plugin-detail-hero{padding:16px}.plugin-detail-content{padding:18px}}
 @media(max-width:560px){.plugin-manager-heading{align-items:flex-start;flex-direction:column}.plugin-manager-actions{width:100%;justify-content:flex-end}.plugin-manager-heading h1{font-size:22px}.plugin-filterbar{align-items:stretch;gap:8px}.plugin-status-filters{width:100%;justify-content:space-between}.plugin-search{order:2;width:auto;flex:1;margin:0}.plugin-sort{order:3;width:96px;margin:0}.plugin-status-filters button{padding:7px}.plugin-card{padding:14px}.plugin-card-footer{gap:6px}.plugin-card-pill{font-size:8px}.plugin-detail-topline{gap:7px}.plugin-detail-topline>span{font-size:9px}.plugin-detail-hero{align-items:flex-start;flex-wrap:wrap}.plugin-detail-identity h2{font-size:18px}.plugin-detail-actions{width:100%;margin:0 0 0 57px}.plugin-detail-tabs{gap:18px;overflow-x:auto;padding:0 14px}.plugin-detail-tabs button{font-size:10px}.plugin-detail-content{padding:15px}.plugin-detail-footer{align-items:flex-start;flex-direction:column}.plugin-command-row{flex-wrap:wrap}.plugin-command-row code{width:100%;margin-left:22px}.plugin-installed-permissions-row{padding:9px}.plugin-backups>div{align-items:flex-start;flex-direction:column}}

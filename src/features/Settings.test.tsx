@@ -12,7 +12,9 @@ const api = vi.hoisted(() => ({
   handlers: [] as ((event: { payload: unknown }) => void)[],
   stops: [] as ReturnType<typeof vi.fn>[],
   close: vi.fn(),
+  startDragging: vi.fn(),
   isMaximized: vi.fn(),
+  toggleMaximize: vi.fn(),
   onResized: vi.fn(),
 }));
 vi.mock('../services/api', () => ({
@@ -24,7 +26,7 @@ vi.mock('../services/api', () => ({
 }));
 vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ onDragDropEvent: api.listen }) }));
 vi.mock('@tauri-apps/api/window', () => ({
-  getCurrentWindow: () => ({ close: api.close, isMaximized: api.isMaximized, onResized: api.onResized }),
+  getCurrentWindow: () => ({ close: api.close, startDragging: api.startDragging, isMaximized: api.isMaximized, toggleMaximize: api.toggleMaximize, onResized: api.onResized }),
 }));
 
 const bootstrap: Bootstrap = {
@@ -82,12 +84,44 @@ describe('Settings shortcut drag integration', () => {
     expect(labels).toContain('插件管理');
   });
 
+  it('uses a two-pane settings layout without a separate title bar', async () => {
+    await render();
+    const shell = container.querySelector('.settings-shell')!;
+    expect(shell.querySelector('.settings-windowbar')).toBeNull();
+    expect(shell.querySelector(':scope > .settings-drag-region')).not.toBeNull();
+    expect(shell.querySelector(':scope > .settings-drag-region')?.hasAttribute('data-tauri-drag-region')).toBe(false);
+    expect(shell.querySelector(':scope > .settings-window-controls .window-controls')).not.toBeNull();
+    expect(shell.querySelector(':scope > .settings-layout > .settings-sidebar')).not.toBeNull();
+    expect(shell.querySelector(':scope > .settings-layout > .settings-main')).not.toBeNull();
+  });
+
+  it('starts dragging from the right pane top strip on a single press', async () => {
+    await render();
+    const dragRegion = container.querySelector('.settings-drag-region')!;
+    await act(async () => { dragRegion.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 })); });
+    expect(api.startDragging).toHaveBeenCalledTimes(1);
+    expect(api.toggleMaximize).not.toHaveBeenCalled();
+  });
+
+  it('toggles maximize once on the second press of a title strip double click', async () => {
+    await render();
+    const dragRegion = container.querySelector('.settings-drag-region')!;
+    await act(async () => {
+      dragRegion.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 }));
+      dragRegion.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 2 }));
+    });
+    expect(api.startDragging).toHaveBeenCalledTimes(1);
+    expect(api.toggleMaximize).toHaveBeenCalledTimes(1);
+  });
+
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('devicePixelRatio', 2);
     api.request.mockReset(); api.subscribe.mockReset(); api.listen.mockReset();
     api.close.mockReset().mockResolvedValue(undefined);
+    api.startDragging.mockReset().mockResolvedValue(undefined);
     api.isMaximized.mockReset().mockResolvedValue(false);
+    api.toggleMaximize.mockReset().mockResolvedValue(undefined);
     api.onResized.mockReset().mockResolvedValue(vi.fn());
     api.subscribe.mockResolvedValue(vi.fn());
     api.handlers.length = 0; api.stops.length = 0;
