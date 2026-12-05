@@ -44,6 +44,48 @@ test('fresh template supports build, test, validate and deterministic packaging'
   assert.equal((await execute(['init', root])).code, 1);
 });
 
+test('custom plugin icons survive source builds and archive validation in both manifest versions', async t => {
+  const icon = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64');
+  for (const manifestVersion of [1, 2]) {
+    for (const location of ['dist/assets/icon.png', 'assets/icon.png']) {
+      await t.test(`v${manifestVersion} ${location}`, async child => {
+        const root = await temporary(child);
+        await initProject(root, { id: `dev.example.icon-v${manifestVersion}` });
+        const manifestPath = path.join(root, 'manifest.json');
+        const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+        manifest.manifestVersion = manifestVersion;
+        manifest.icon = location;
+        if (manifestVersion === 1) delete manifest.data;
+        await fs.writeFile(manifestPath, JSON.stringify(manifest));
+        const source = path.join(root, location.startsWith('dist/') ? 'src/assets/icon.png' : location);
+        await fs.mkdir(path.dirname(source), { recursive: true });
+        await fs.writeFile(source, icon);
+
+        const first = await pack(root, { output: path.join(root, 'first.qplugin') });
+        const archive = validateArchive(await fs.readFile(first.output));
+        assert.equal(archive.manifest.icon, location);
+        assert.equal(archive.manifest.manifestVersion, manifestVersion);
+        assert.deepEqual(archive.files.find(file => file.path === location)?.data, icon);
+        assert.ok(archive.files.every(file => !file.path.startsWith('src/')));
+        assert.equal((await execute(['validate', first.output])).code, 0);
+        const second = await pack(root, { output: path.join(root, 'second.qplugin') });
+        assert.equal(first.packageHash, second.packageHash);
+      });
+    }
+  }
+});
+
+test('plugin icons must reference an existing safe package resource', async t => {
+  const root = await temporary(t);
+  await initProject(root, { id: 'dev.example.icon-path' });
+  const project = await readProject(root);
+  const files = new Set(project.files.map(file => file.path));
+  assert.throws(() => validateManifest({ ...project.manifest, icon: 'dist/missing.png' }, files), /icon file is missing/);
+  for (const icon of ['https://example.com/icon.png', 'data:image/png;base64,AAAA', '../outside.png', 'C:/icon.png', 'dist\\icon.png']) {
+    assert.throws(() => validateManifest({ ...project.manifest, icon }, files), /Unsafe package path/);
+  }
+});
+
 test('package paths, duplicate names and corrupt ZIP contents are rejected', () => {
   for (const name of ['../outside', '/absolute', 'C:/Windows', 'dist\\x.js', 'dist//x.js', 'dist/NUL.txt', 'dist/a./x']) assert.throws(() => packagePath(name));
   assert.throws(() => createZip([{ path: 'dist/a', data: Buffer.from('a') }, { path: 'DIST/A', data: Buffer.from('b') }]), /Duplicate/);
@@ -102,6 +144,39 @@ test('developer server binds loopback, denies arbitrary files and DNS-rebinding 
     const request = http.get(server.url, { headers: { Host: 'attacker.invalid' } }, response => { response.resume(); resolve(response.statusCode); }); request.once('error', reject);
   });
   assert.equal(denied, 403);
+});
+
+test('developer server serves packaged images with browser MIME types and unchanged binary data', async t => {
+  const root = await temporary(t); await initProject(root);
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#526ee0"/></svg>');
+  const png = await fs.readFile(new URL('../../src/assets/logo/png/32x32.png', import.meta.url));
+  const jpeg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIQAxAAAAF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAwEBPwF//8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAgBAgEBPwF//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oADAMBAAIAAwAAABD/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EB//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EB//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EB//2Q==', 'base64');
+  const resources = [
+    ['icon.svg', 'image/svg+xml', svg],
+    ['icon.png', 'image/png', png],
+    ['photo.jpg', 'image/jpeg', jpeg],
+    ['PHOTO.JPEG', 'image/jpeg', jpeg],
+    ['upper.SVG', 'image/svg+xml', svg],
+    ['opaque.bin', 'application/octet-stream', Buffer.from([0, 0xff, 0x80, 0x0d, 0x0a])],
+  ];
+  for (const [name, , bytes] of resources) await fs.writeFile(path.join(root, 'src', name), bytes);
+  await fs.appendFile(path.join(root, 'src/index.html'), '<img src="./icon.svg"><img src="./icon.png"><img src="./photo.jpg">');
+  const server = await createDevServer(root, { watch: false }); t.after(() => server.close());
+  for (const [name, contentType, bytes] of resources) {
+    const url = server.url + '/plugin/dist/' + name;
+    const response = await fetch(url);
+    assert.equal(response.status, 200, name);
+    assert.equal(response.headers.get('content-type'), contentType, name);
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff', name);
+    assert.match(response.headers.get('content-security-policy'), /img-src data: http:\/\/127\.0\.0\.1:/, name);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes, name);
+    const head = await fetch(url, { method: 'HEAD' });
+    assert.equal(head.status, 200, name);
+    assert.equal(head.headers.get('content-type'), contentType, name);
+    assert.equal((await head.arrayBuffer()).byteLength, 0, name);
+  }
+  assert.equal((await fetch(server.url + '/plugin/dist/missing.svg')).status, 404);
+  assert.equal((await fetch(server.url + '/plugin/dist/..%2F..%2Fmanifest.json')).status, 404);
 });
 
 test('developer server rebuilds edited source and serves the newly packed resources', async t => {

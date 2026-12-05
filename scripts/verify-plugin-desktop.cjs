@@ -7,6 +7,7 @@ const net = require('node:net');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
 
 const workspace = path.resolve(__dirname, '..');
 const executable = process.env.QTOOLS_TEST_EXE || path.join(workspace, 'src-tauri/target/debug/qtools.exe');
@@ -128,6 +129,20 @@ async function type(page, selector, value, frame) {
   assert.equal(await (frame || page).evaluate(`document.querySelector(${quote(selector)}).value`), value, 'Physical text entry missed the input');
 }
 
+// Mounting the launcher recognizes live clipboard text and opens the super
+// panel; leave that mode the way a user does so history views stay observable
+// regardless of the machine's current clipboard content. Recognition lands one
+// invoke roundtrip after mount, so let the launcher settle before checking.
+async function leaveClipboardContext(page) {
+  await delay(1000);
+  if (await page.evaluate('document.querySelector(".search-input")?.placeholder === "搜索处理插件…"')) {
+    await click(page, '.search-input');
+    await page.call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+    await page.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+  }
+  await waitFor(() => page.evaluate('document.querySelector(".app-grid")?.getAttribute("aria-label")==="历史记录"'), 'Launcher did not return to the history view');
+}
+
 async function readyPlugin(page) {
   await waitFor(() => page.evaluate('!!document.querySelector(".plugin-view iframe") && !document.querySelector(".plugin-loading")'), 'Plugin did not become ready');
   return pluginFrame(page);
@@ -171,6 +186,160 @@ public class QtoolsSmokeWindows {
   execFileSync('powershell.exe', ['-NoProfile', '-EncodedCommand', Buffer.from(source, 'utf16le').toString('base64')], { windowsHide: true, stdio: 'pipe' });
 }
 
+async function verifyPluginIcons(mainPage, connections) {
+  const { createZip } = await import(pathToFileURL(path.join(workspace, 'tools/qtools-plugin/lib.mjs')).href);
+  const pluginId = 'dev.qtools.icon-verification';
+  const commandTitle = '图标验收';
+  const keyword = 'qtools-icon-verification';
+  const card = `[data-plugin-card=${quote(pluginId)}]`;
+  const command = `.app-card[aria-label^=${quote(commandTitle + '，')}]`;
+  const checks = [];
+  const pass = message => { checks.push(message); console.log('PASS: ' + message); };
+  // Page assets must use the session HTTP server. Host-side data URL icons do
+  // not exercise the resource path used by a plugin's own <img> elements.
+  const pageImages = [
+    { path: 'dist/page-icon.svg', id: 'page-svg', type: 'image/svg+xml', bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#d86632"/><path d="M8 16h16M16 8v16" stroke="white" stroke-width="3"/></svg>') },
+    { path: 'dist/page-icon.png', id: 'page-png', type: 'image/png', bytes: fs.readFileSync(path.join(workspace, 'src/assets/logo/png/32x32.png')) },
+  ];
+  const pageImageHtml = pageImages.map(image => `<img id="${image.id}" src="./${path.posix.basename(image.path)}" width="32" height="32" alt="${image.id}">`).join('');
+  const assertIcon = async (page, selector, expected, description) => {
+    await waitFor(() => page.evaluate(`(()=>{const element=document.querySelector(${quote(selector)});if(!element)return false;const image=element.querySelector('img');return ${expected === null ? "!image && !!element.querySelector('svg')" : `!!image && image.getAttribute('src')===${quote(expected)} && image.complete && image.naturalWidth>0`};})()`), description);
+  };
+  const assertPageImages = async (page, frame) => {
+    const entryUrl = await page.evaluate('document.querySelector(".plugin-view iframe").src');
+    for (const image of pageImages) {
+      const url = new URL(path.posix.basename(image.path), entryUrl).href;
+      const response = await fetch(url);
+      assert.equal(response.status, 200, `Plugin page image GET failed: ${url}`);
+      assert.equal(response.headers.get('content-type'), image.type, `Incorrect image MIME type: ${url}`);
+      assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), image.bytes, `Image bytes changed in transit: ${url}`);
+      const head = await fetch(url, { method: 'HEAD' });
+      assert.equal(head.status, 200, `Plugin page image HEAD failed: ${url}`);
+      assert.equal(head.headers.get('content-type'), image.type);
+      assert.equal(head.headers.get('content-length'), String(image.bytes.length));
+      assert.equal((await head.arrayBuffer()).byteLength, 0, 'HEAD must not return image bytes');
+      await waitFor(() => frame.evaluate(`(()=>{const image=document.getElementById(${quote(image.id)});return !!image && image.currentSrc===${quote(url)} && image.complete && image.naturalWidth>0 && image.naturalHeight>0;})()`), `Plugin page did not decode its relative image: ${url}`);
+    }
+  };
+  const install = async (version, icon, bytes) => {
+    const manifest = {
+      manifestVersion: 2, id: pluginId, version, name: '图标验收插件', description: 'Local icon display verification fixture.',
+      engines: { qtools: '>=0.2.0, <1.0.0' }, entry: 'dist/index.html', ...(icon ? { icon } : {}),
+      contributes: { commands: [{ id: 'main', title: commandTitle, keywords: [keyword] }] }, permissions: [],
+    };
+    const files = [
+      { path: 'manifest.json', data: Buffer.from(JSON.stringify(manifest)) },
+      { path: 'dist/index.html', data: Buffer.from('<!doctype html><html><head><meta charset="utf-8"><title>Icon fixture</title></head><body><p id="ready">Starting</p>' + pageImageHtml + '<script src="./qtools-sdk.js"></script><script src="./plugin.js"></script></body></html>') },
+      { path: 'dist/plugin.js', data: Buffer.from("const qtools=QtoolsPlugin.createQtools({protocol:'qtools.plugin/2'});qtools.ready().then(()=>{document.querySelector('#ready').textContent='ready';});") },
+      { path: 'dist/qtools-sdk.js', data: fs.readFileSync(path.join(workspace, 'packages/plugin-sdk/runtime.js')) },
+      ...pageImages.map(image => ({ path: image.path, data: image.bytes })),
+      ...(icon ? [{ path: icon, data: bytes }] : []),
+    ];
+    const archive = createZip(files);
+    const fixtureDirectory = path.join(runDirectory, 'icon-fixtures');
+    fs.mkdirSync(fixtureDirectory, { recursive: true });
+    fs.writeFileSync(path.join(fixtureDirectory, version + '.qplugin'), archive);
+    const packageBase64 = archive.toString('base64');
+    const inspected = await mainPage.invoke('inspect_plugin', { packageBase64 });
+    const installed = await mainPage.invoke('install_plugin', { packageBase64, expectedHash: inspected.packageHash, grantedPermissions: [] });
+    const listed = (await mainPage.invoke('list_plugins')).find(plugin => plugin.id === pluginId);
+    assert.ok(listed, 'Installed icon fixture missing from plugin list');
+    assert.equal(installed.icon ?? null, listed.icon ?? null, 'Installation result and installed metadata must use the same image');
+    const indexed = (await mainPage.invoke('search', { query: keyword, requestId: 901 })).items.find(entry => entry.target.pluginId === pluginId);
+    assert.ok(indexed, 'Installed icon fixture missing from search index');
+    assert.equal(indexed.icon ?? null, listed.icon ?? null, 'Search entries must retain the installed plugin icon');
+    return listed.icon ?? null;
+  };
+  const openCommand = async expected => {
+    await mainPage.invoke('show_main');
+    await type(mainPage, '.search-input', keyword);
+    await assertIcon(mainPage, command + ' .app-icon', expected, 'Search result did not display the expected plugin icon');
+    await click(mainPage, command);
+    const frame = await readyPlugin(mainPage);
+    await assertIcon(mainPage, '.plugin-header-icon', expected, 'Embedded title bar did not display the expected plugin icon');
+    await assertPageImages(mainPage, frame);
+    return frame;
+  };
+
+  // Existing packages without an icon remain usable and show the same fallback
+  // across the launcher and manager, without reading a manifest-relative URL.
+  const base64 = (await mainPage.invoke('list_plugins')).find(plugin => plugin.id === 'dev.qtools.base64');
+  assert.equal(base64.icon ?? null, null, 'Legacy package unexpectedly acquired a custom icon');
+  await type(mainPage, '.search-input', 'base64');
+  await assertIcon(mainPage, '.app-card .app-icon', null, 'Legacy plugin fallback icon missing from search');
+
+  const png = fs.readFileSync(path.join(workspace, 'src/assets/logo/png/32x32.png'));
+  const pngIcon = await install('0.1.0', 'dist/icon.png', png);
+  assert.match(pngIcon, /^data:image\/png;base64,/);
+  let frame = await openCommand(pngIcon);
+  await mainPage.screenshot('custom-icon-page-images');
+  pass('Plugin iframe decodes relative SVG and PNG images; GET and HEAD preserve their MIME types and bytes.');
+  await click(mainPage, '.plugin-header .detach-button svg');
+  const detached = await pageMatching(target => target.url.includes('pluginSession=' + frame.sessionId));
+  connections.push(detached);
+  const detachedFrame = await readyPlugin(detached);
+  await assertIcon(detached, '.plugin-header-icon', pngIcon, 'Independent title bar lost the plugin icon');
+  await assertPageImages(detached, detachedFrame);
+  await detached.screenshot('custom-icon-detached');
+  await click(detached, '.plugin-header .detach-button svg');
+  frame = await readyPlugin(mainPage);
+  await assertIcon(mainPage, '.plugin-header-icon', pngIcon, 'Returning to the main window lost the plugin icon');
+  await assertPageImages(mainPage, frame);
+  pass('Relative page images remain decoded after detaching the plugin and returning it to the main window.');
+  await click(mainPage, '.plugin-header [aria-label="返回搜索"] svg');
+  await waitFor(() => mainPage.evaluate('!!document.querySelector(".search-input") && document.querySelector(".app-grid")?.getAttribute("aria-label")==="历史记录"'), 'Launcher did not return to history');
+  await assertIcon(mainPage, command + ' .app-icon', pngIcon, 'Recent command did not display the plugin icon');
+  await mainPage.screenshot('custom-icon-history');
+  pass('PNG icon is preserved through install, search, recent history, embedded launch and window migration.');
+
+  await mainPage.invoke('open_settings');
+  const settings = await pageMatching(target => target.url.includes('?settings'));
+  connections.push(settings);
+  await waitFor(() => settings.evaluate('document.querySelectorAll(".settings-sidebar nav button").length===6'), 'Settings navigation did not mount');
+  await click(settings, '.settings-sidebar nav button:nth-child(5)');
+  await assertIcon(settings, card + ' .plugin-card-icon', pngIcon, 'Plugin manager card did not display the custom icon');
+  await assertIcon(settings, '[data-plugin-card="dev.qtools.base64"] .plugin-card-icon', null, 'Plugin manager legacy fallback is missing');
+  await settings.screenshot('custom-icon-plugin-list');
+  await click(settings, card);
+  await assertIcon(settings, '.plugin-detail-icon', pngIcon, 'Plugin detail did not display the custom icon');
+  pass('Installed plugin list and detail render the packaged image; packages without icons retain a fallback.');
+
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><rect x="2" y="2" width="44" height="44" rx="10" fill="#d86632"/><path d="M13 24h22M24 13v22" stroke="white" stroke-width="5" stroke-linecap="round"/></svg>');
+  const svgIcon = await install('0.1.1', 'images/icon.svg', svg);
+  assert.match(svgIcon, /^data:image\/svg\+xml;base64,/);
+  assert.notEqual(svgIcon, pngIcon);
+  await assertIcon(settings, '.plugin-detail-icon', svgIcon, 'Open plugin detail kept a stale icon after upgrade');
+  await settings.screenshot('custom-icon-updated-detail');
+  await click(settings, '.plugin-detail-back');
+  await assertIcon(settings, card + ' .plugin-card-icon', svgIcon, 'Plugin card kept a stale icon after upgrade');
+  frame = await openCommand(svgIcon);
+  await click(mainPage, '.plugin-header [aria-label="返回搜索"] svg');
+  await assertIcon(mainPage, command + ' .app-icon', svgIcon, 'Recent history kept the previous package icon after upgrade');
+  pass('A plugin upgrade refreshes its SVG image in an already-open manager and the launcher without restarting.');
+
+  await install('0.1.2', 'dist/icon.png', Buffer.from('not a decodable image'));
+  await assertIcon(settings, card + ' .plugin-card-icon', null, 'Malformed plugin icon did not fall back in manager');
+  await openCommand(null);
+  await click(mainPage, '.plugin-header [aria-label="返回搜索"] svg');
+  await assertIcon(mainPage, command + ' .app-icon', null, 'Malformed plugin icon did not fall back in recent history');
+  pass('A malformed icon does not prevent installation or launch and uses the default icon.');
+
+  const restoredIcon = await install('0.1.3', 'dist/icon.png', png);
+  await assertIcon(settings, card + ' .plugin-card-icon', restoredIcon, 'A valid upgrade did not recover from the fallback');
+  await mainPage.call('Page.reload', { ignoreCache: true });
+  await waitFor(() => mainPage.evaluate('!!document.querySelector(".search-input")'), 'Launcher did not remount after reload');
+  await leaveClipboardContext(mainPage);
+  await assertIcon(mainPage, command + ' .app-icon', restoredIcon, 'Installed icon did not survive renderer reload');
+  assert.equal((await mainPage.invoke('list_plugins')).find(plugin => plugin.id === pluginId).icon, restoredIcon);
+  pass('A later valid image recovers from fallback and persists through renderer reload.');
+  return checks;
+}
+
+function saveResult(pid, checks) {
+  fs.writeFileSync(path.join(artifacts, 'result.json'), JSON.stringify({ executable, executableSha256: crypto.createHash('sha256').update(fs.readFileSync(executable)).digest('hex'), runDirectory, testedAt: new Date().toISOString(), pid, ...checks, passed: true }, null, 2));
+}
+
 async function main() {
   assert.ok(fs.existsSync(executable), 'Build the debug desktop application first: ' + executable);
   await requireFreePort();
@@ -204,6 +373,13 @@ async function main() {
     const inspected = await mainPage.invoke('inspect_plugin', { packageBase64 });
     await mainPage.invoke('install_plugin', { packageBase64, expectedHash: inspected.packageHash, grantedPermissions: ['context.text'] });
     assert.equal((await mainPage.invoke('list_plugins')).length, 1);
+
+    if (process.env.QTOOLS_TEST_ICONS_ONLY === '1') {
+      const iconChecks = await verifyPluginIcons(mainPage, connections);
+      saveResult(processHandle.pid, { iconChecks });
+      console.log('Native plugin icon verification passed. Artifacts: ' + artifacts);
+      return;
+    }
 
     let frame = await openBase64(mainPage);
     const v1Capabilities = await mainPage.invoke('plugin_request', { sessionId: frame.sessionId, requestId: '1', method: 'plugin.capabilities', params: {} });
@@ -276,7 +452,8 @@ async function main() {
     await waitFor(async () => !(await targets()).some(target => target.url.includes('pluginSession=' + closeSession)), 'Clicking close SVG did not close the window');
     await waitFor(() => mainPage.evaluate('!!document.querySelector(".search-input")'), 'Launcher missing after independent close');
     console.log('PASS: independent Close SVG center closes the plugin and returns to launcher.');
-    fs.writeFileSync(path.join(artifacts, 'result.json'), JSON.stringify({ executable, executableSha256: crypto.createHash('sha256').update(fs.readFileSync(executable)).digest('hex'), runDirectory, testedAt: new Date().toISOString(), pid: processHandle.pid, points, passed: true }, null, 2));
+    const iconChecks = await verifyPluginIcons(mainPage, connections);
+    saveResult(processHandle.pid, { points, iconChecks });
     console.log('Native plugin verification passed. Artifacts: ' + artifacts);
   } catch (error) {
     for (let index = 0; index < connections.length; index++) await connections[index].screenshot('failure-' + index).catch(() => {});

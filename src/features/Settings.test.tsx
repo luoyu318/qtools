@@ -205,6 +205,21 @@ describe('Settings shortcut drag integration', () => {
     expect(api.close).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the installed plugin icon on its card and details page', async () => {
+    const icon = 'data:image/png;base64,aWNvbg==';
+    const plugin: PluginDescriptor = { id: 'dev.example.icons', manifestVersion: 2, version: '1.0.0', name: 'Icons', description: '', publisher: '', enabled: true, packageHash: 'package', commands: [], grantedPermissions: [], permissions: [], icon };
+    api.request.mockImplementation(async (command: string) => {
+      if (command === 'list_entries') return [];
+      if (command === 'list_plugins') return [plugin];
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await render(); await click(button('插件管理'));
+    const card = container.querySelector(`[data-plugin-card="${plugin.id}"]`)!;
+    expect(card.querySelector('img')?.getAttribute('src')).toBe(icon);
+    await click(card as HTMLElement);
+    expect(container.querySelector('.plugin-detail-icon img')?.getAttribute('src')).toBe(icon);
+  });
+
   it('uses the first Escape to leave plugin details and the next Escape to close Settings', async () => {
     const plugin: PluginDescriptor = { id: 'dev.example.settings-escape', manifestVersion: 2, version: '1.0.0', name: 'Settings Escape', description: '', publisher: '', enabled: true, packageHash: 'package', commands: [], grantedPermissions: [], permissions: [] };
     api.request.mockImplementation(async (command: string) => {

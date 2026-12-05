@@ -92,6 +92,24 @@ my-plugin/
 
 Schema：[v1](../schemas/qtools-plugin-v1.schema.json)、[v2](../schemas/qtools-plugin-v2.schema.json)。Schema 校验结构，CLI 和 Rust 继续做资源、重复 ID、权限关联和兼容性检查。类型以 [SDK 声明](../../packages/plugin-sdk/index.d.ts) 为准；[v1 合约](../plugin-protocol-v1.d.ts) 仅包含旧能力。
 
+## 插件图标
+
+manifest v1、v2 都可通过可选的 `icon` 字段声明插件图标。在 `manifest.json` 的现有对象中增加：
+
+```json
+"icon": "dist/icon.png"
+```
+
+将图片放在 `src/icon.png`，CLI 的 `build`、`validate` 和 `pack` 会把它复制到 `dist/icon.png` 并打包。`init` 默认不生成图标文件或 `icon` 字段，按需添加。也可以把图片放在插件根目录或其子目录，例如 `assets/icon.png`，然后声明 `"icon": "assets/icon.png"`；CLI 会单独把声明的图标纳入包内。
+
+`icon` 必须是包内相对文件路径，不能填写网络 URL、data URL、绝对路径或 emoji。声明的文件必须存在，并遵守上面的包路径与归档限制。图标为插件级配置，该插件的所有命令共用，不支持在命令中另设 `icon`。显示图标无需申请额外权限。
+
+宿主显示 PNG、JPEG、GIF、WebP、ICO 和 SVG 图标，读取上限为 512 KiB。建议使用 128 × 128 或 256 × 256 的正方形图片；尺寸不是清单的强制条件。SVG 应使用自包含图形，不依赖脚本或外链图片、样式、字体。
+
+安装后的图标会显示在插件管理列表、详情页、搜索结果、历史记录和插件窗口标题栏。未声明图标、安装后读取失败、超过显示上限、内容无法识别或图片加载失败时显示默认图标；不可显示的图片不会让插件安装失败。清单引用缺失文件或不安全路径仍会被 CLI 和安装器拒绝。图标随插件包更新，按正常版本升级流程重新打包安装即可。
+
+插件页面也可通过相对路径加载包内图片。例如在 `src/index.html` 中写 `<img src="./icon.svg" alt="">`，并提供 `src/icon.svg`，构建后会对应 `dist/index.html` 与 `dist/icon.svg`。桌面宿主和开发预览均按图片类型返回 SVG、PNG、JPEG、GIF、WebP、ICO、BMP、AVIF，图片内容保持原样；无需为包内图片声明额外权限。页面图片受单文件 4 MiB 的包资源限制，清单图标另受上述 512 KiB 显示上限限制。
+
 ## 初始化、事件与请求
 
 ```html

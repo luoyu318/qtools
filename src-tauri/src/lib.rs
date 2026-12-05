@@ -2,6 +2,7 @@ mod model;
 mod platform;
 mod plugin;
 mod plugin_host;
+mod plugin_icon;
 mod plugin_install;
 mod plugin_platform;
 mod search;
@@ -278,6 +279,14 @@ fn serve_plugin_asset(
         "html" => "text/html; charset=utf-8",
         "js" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
         _ => {
             return write_plugin_asset_response(
                 &mut stream,
@@ -351,7 +360,10 @@ fn host(window: &WebviewWindow) -> Result<(), String> {
         Err("此操作只允许在主窗口或设置中执行".into())
     }
 }
-fn installed_plugins(database: &storage::Database) -> Result<Vec<plugin::InstalledPlugin>, String> {
+fn installed_plugins(
+    database: &storage::Database,
+    plugin_directory: &Path,
+) -> Result<Vec<plugin::InstalledPlugin>, String> {
     database
         .plugins()?
         .into_iter()
@@ -363,8 +375,9 @@ fn installed_plugins(database: &storage::Database) -> Result<Vec<plugin::Install
             }
             let permissions: Vec<String> = serde_json::from_str(&row.permissions)
                 .map_err(|e| format!("插件 {} 的权限记录无法读取：{e}", row.id))?;
-            let descriptor =
+            let mut descriptor =
                 plugin::descriptor(manifest.clone(), row.package_hash, row.enabled, permissions);
+            descriptor.icon = plugin_icon::load(&manifest, plugin_directory);
             Ok(plugin::InstalledPlugin {
                 descriptor,
                 manifest,
@@ -510,7 +523,10 @@ fn publish_index(app: &tauri::AppHandle) -> Result<(), String> {
     let entries = {
         let db = state.database.lock().map_err(error)?;
         let mut entries = db.entries()?;
-        entries.extend(plugin::command_entries(&installed_plugins(&db)?));
+        entries.extend(plugin::command_entries(&installed_plugins(
+            &db,
+            &state.plugin_directory,
+        )?));
         db.apply_states(&mut entries)?;
         entries
     };
@@ -909,12 +925,14 @@ fn install_plugin(
     if let Err(message) = publish_index(&app) {
         let _ = app.emit("plugin-notify", serde_json::json!({"title":"插件已安装","message":format!("搜索索引刷新失败，请重试刷新：{message}")}));
     }
-    let descriptor = plugin::descriptor(
+    let icon = plugin_icon::load(&package.manifest, &state.plugin_directory);
+    let mut descriptor = plugin::descriptor(
         package.manifest,
         package.package_hash,
         true,
         granted_permissions,
     );
+    descriptor.icon = icon;
     let _ = app.emit("plugins-changed", ());
     Ok(descriptor)
 }
@@ -926,7 +944,7 @@ fn list_plugins(
 ) -> Result<Vec<plugin::PluginDescriptor>, String> {
     host(&window)?;
     let database = state.database.lock().map_err(error)?;
-    Ok(installed_plugins(&database)?
+    Ok(installed_plugins(&database, &state.plugin_directory)?
         .into_iter()
         .map(|plugin| plugin.descriptor)
         .collect())
@@ -969,7 +987,7 @@ fn set_plugin_permissions(
     host(&window)?;
     let state = app.state::<AppState>();
     let database = state.database.lock().map_err(error)?;
-    let available = installed_plugins(&database)?;
+    let available = installed_plugins(&database, &state.plugin_directory)?;
     drop(database);
     let installed = available
         .iter()
@@ -1078,7 +1096,10 @@ fn match_plugin_context(
     host(&window)?;
     validate_text_context(&context)?;
     let database = state.database.lock().map_err(error)?;
-    let mut candidates = plugin::accepting_text(&installed_plugins(&database)?, &context.mime_type);
+    let mut candidates = plugin::accepting_text(
+        &installed_plugins(&database, &state.plugin_directory)?,
+        &context.mime_type,
+    );
     database.apply_states(&mut candidates)?;
     candidates.retain(|entry| !entry.hidden);
     Ok(candidates)
@@ -1104,7 +1125,7 @@ fn start_plugin_session(
     }
     let state = app.state::<AppState>();
     let database = state.database.lock().map_err(error)?;
-    let plugins = installed_plugins(&database)?;
+    let plugins = installed_plugins(&database, &state.plugin_directory)?;
     let installed = plugins
         .iter()
         .find(|plugin| plugin.manifest.id == input.plugin_id)
@@ -1943,7 +1964,10 @@ pub fn run() {
                     .map_err(std::io::Error::other)?;
             let preferences = database.preferences();
             let mut entries = database.entries().unwrap_or_default();
-            entries.extend(plugin::command_entries(&installed_plugins(&database)?));
+            entries.extend(plugin::command_entries(&installed_plugins(
+                &database,
+                &plugin_directory,
+            )?));
             database.apply_states(&mut entries)?;
             let count = entries.iter().filter(|entry| entry.kind == "app").count();
             app.manage(AppState {

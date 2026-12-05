@@ -1,5 +1,21 @@
 import http from 'node:http';
+import path from 'node:path';
 import { pack, readProject } from './lib.mjs';
+
+const resourceTypes = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.js', 'text/javascript; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'],
+  ['.svg', 'image/svg+xml'],
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'],
+  ['.webp', 'image/webp'],
+  ['.ico', 'image/x-icon'],
+  ['.bmp', 'image/bmp'],
+  ['.avif', 'image/avif'],
+]);
 
 const previewHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Qtools plugin developer preview</title><style>body{font:14px system-ui;margin:16px;background:#f5f6f9;color:#18202b}header{display:flex;gap:8px;align-items:center;flex-wrap:wrap}input{padding:8px;flex:1}button,select{padding:8px}p{margin:8px 0}iframe{width:100%;height:70vh;border:1px solid #ccd3df;border-radius:8px;background:white}</style></head><body><header><strong id="name">Plugin preview</strong><input id="query" placeholder="Explicit text context"><select id="command"></select><button id="activate">Activate</button><a href="/__dev/package.qplugin" download>Download .qplugin</a></header><p id="status">Developer preview: mock storage only. Files, network, credentials, clipboard and native execution require a real Qtools installation and user grants.</p><iframe id="plugin" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Isolated plugin"></iframe><script src="/__dev/host.js"></script></body></html>`;
 const previewScript = `(() => {
@@ -37,9 +53,10 @@ export async function createDevServer(root, { port = 0, watch = true, packageOut
     if (!pathname.startsWith('/plugin/')) return send(404, 'text/plain', 'Not found');
     const file = project.files.find(file => file.path === pathname.slice('/plugin/'.length));
     if (!file || file.path === 'manifest.json' || /(?:^|\/)README.md$/.test(file.path)) return send(404, 'text/plain', 'Not found');
+    const extension = path.posix.extname(file.path).toLowerCase();
     let data = file.data;
-    if (file.path.endsWith('.html')) data = Buffer.from(data.toString('utf8').replace('</head>', '<script src="/__dev/state.js"></script></head>'));
-    const type = file.path.endsWith('.html') ? 'text/html; charset=utf-8' : file.path.endsWith('.js') ? 'text/javascript; charset=utf-8' : file.path.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/octet-stream';
+    if (extension === '.html') data = Buffer.from(data.toString('utf8').replace('</head>', '<script src="/__dev/state.js"></script></head>'));
+    const type = resourceTypes.get(extension) ?? 'application/octet-stream';
     return send(200, type, data, "default-src 'none'; script-src http://" + host + "; style-src http://" + host + " 'unsafe-inline'; img-src data: http://" + host + "; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'");
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });

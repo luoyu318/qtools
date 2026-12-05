@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, ArrowDownLeft, AlertTriangle, LoaderCircle } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { WindowControls } from '../components/WindowControls';
+import { PluginIcon } from '../components/PluginIcon';
 import { PluginPermissionDialog } from './PluginPermissionDialog';
 import { desktop, errorText, request } from '../services/api';
 import { useEvent } from '../hooks';
@@ -359,7 +360,7 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
       void getCurrentWindow().startDragging().catch(error => callbacks.current.onError(errorText(error)));
     }} onDragStart={event => { event.preventDefault(); }}>
       {!detached && <button className="icon-button" aria-label="返回搜索" title="返回搜索" disabled={busy} onClick={() => close()}><ArrowLeft size={18} /></button>}
-      <strong>{name}</strong><span className="badge">{permissionFor(launch, 'process.execute') ? '含本机扩展' : '隔离插件'}</span>
+      <PluginIcon icon={launch.runtime.icon} className="plugin-header-icon" size={17} /><strong>{name}</strong><span className="badge">{permissionFor(launch, 'process.execute') ? '含本机扩展' : '隔离插件'}</span>
       <div className="plugin-header-actions">
         <button className="button small detach-button" onClick={() => void move()} disabled={connecting || busy || Boolean(failed)}>
           {detached ? <ArrowDownLeft size={15} /> : <ArrowUpRight size={15} />}{busy ? '正在迁移…' : detached ? '返回主窗口' : '独立窗口'}

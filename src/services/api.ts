@@ -1,6 +1,7 @@
 import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { Bootstrap, Entry, IndexStatus, Preferences, SearchResponse } from '../types';
+import { imageDataUrl } from './icon-source';
 
 export const desktop = isTauri();
 const previewEntries: Entry[] = [
@@ -68,6 +69,6 @@ export async function subscribe<T>(event: string, callback: (payload: T) => void
   return () => { callbacks.get(event)?.delete(wrapped); };
 }
 
-export const iconUrl = (path: string) => desktop ? convertFileSrc(path) : path;
+export const iconUrl = (path: string) => imageDataUrl(path) || (desktop ? convertFileSrc(path) : path);
 export const errorText = (error: unknown) => error instanceof Error ? error.message
   : error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message : String(error);

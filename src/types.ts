@@ -79,6 +79,7 @@ export interface PluginManifest {
 }
 export interface PluginDescriptor {
   id: string; version: string; name: string; description: string; publisher: string; commands: PluginCommand[];
+  icon?: string | null;
   permissions: PluginPermission[]; grantedPermissions: string[]; enabled: boolean; packageHash: string;
   manifestVersion?: 1 | 2;
   data?: PluginDataCompatibility;
@@ -101,7 +102,7 @@ export interface PluginDiagnostic {
   [key: string]: unknown;
 }
 export interface PluginRuntimeFile { path: string; content: string }
-export interface PluginRuntimeBundle { manifest: PluginManifest; packageHash?: string; entryHtml: string; files: PluginRuntimeFile[] }
+export interface PluginRuntimeBundle { manifest: PluginManifest; packageHash?: string; icon?: string | null; entryHtml: string; files: PluginRuntimeFile[] }
 export interface PluginActivation {
   sessionId: string; commandId: string; invocation: 'search' | 'superPanel'; query: string; context: PluginContext | null;
   theme: string; accentColor: string;

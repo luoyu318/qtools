@@ -119,6 +119,15 @@ describe('PluginView header interactions and lifecycle', () => {
     const view = <PluginView launch={currentLaunch} detached={detached} onBack={onBack} onError={onError} />;
     await act(async () => { root.render(strict ? <StrictMode>{view}</StrictMode> : view); });
   };
+  it.each([false, true])('shows the plugin icon in its header with detached=%s', async detached => {
+    const icon = 'data:image/png;base64,aWNvbg==';
+    await mount(detached, false, { ...launch, runtime: { ...launch.runtime, icon } });
+    expect(container.querySelector('.plugin-header-icon img')?.getAttribute('src')).toBe(icon);
+    await act(async () => { container.querySelector('.plugin-header-icon img')!.dispatchEvent(new Event('error')); });
+    expect(container.querySelector('.plugin-header-icon img')).toBeNull();
+    expect(container.querySelector('.plugin-header-icon svg')).not.toBeNull();
+  });
+
   const unmount = async () => {
     await act(async () => { root.unmount(); mounted = false; });
     await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); });

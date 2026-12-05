@@ -125,6 +125,7 @@ pub struct PluginDescriptor {
     pub name: String,
     pub description: String,
     pub publisher: String,
+    pub icon: Option<String>,
     pub commands: Vec<PluginCommand>,
     pub permissions: Vec<Permission>,
     pub granted_permissions: Vec<String>,
@@ -178,6 +179,7 @@ pub struct RuntimeFile {
 pub struct RuntimeBundle {
     pub manifest: ManifestV1,
     pub package_hash: String,
+    pub icon: Option<String>,
     pub entry_html: String,
     pub files: Vec<RuntimeFile>,
 }
@@ -432,7 +434,7 @@ pub fn validate_package(bytes: &[u8], host_version: &str) -> Result<ValidatedPac
     })
 }
 
-fn validate_package_path(path: &str) -> Result<(), String> {
+pub(crate) fn validate_package_path(path: &str) -> Result<(), String> {
     if path.is_empty()
         || path.len() > 240
         || path.starts_with('/')
@@ -839,6 +841,7 @@ pub fn descriptor(
         name: manifest.name.clone(),
         description: manifest.description.clone(),
         publisher: manifest.publisher.clone(),
+        icon: None,
         commands: manifest.contributes.commands.clone(),
         permissions: manifest.permissions.clone(),
         granted_permissions,
@@ -871,7 +874,7 @@ pub fn command_entries(plugins: &[InstalledPlugin]) -> Vec<Entry> {
                         plugin_id: plugin.manifest.id.clone(),
                         command_id: command.id.clone(),
                     },
-                    icon: None,
+                    icon: plugin.descriptor.icon.clone(),
                     aliases: command.keywords.clone(),
                     hidden: false,
                 })
@@ -914,7 +917,7 @@ pub fn accepting_text(plugins: &[InstalledPlugin], mime_type: &str) -> Vec<Entry
                         plugin_id: plugin.manifest.id.clone(),
                         command_id: command.id.clone(),
                     },
-                    icon: None,
+                    icon: plugin.descriptor.icon.clone(),
                     aliases: command.keywords.clone(),
                     hidden: false,
                 })
@@ -980,6 +983,7 @@ pub fn load_runtime(plugin: &InstalledPlugin, plugin_root: &Path) -> Result<Runt
     Ok(RuntimeBundle {
         manifest: plugin.manifest.clone(),
         package_hash: plugin.descriptor.package_hash.clone(),
+        icon: plugin.descriptor.icon.clone(),
         entry_html,
         files,
     })

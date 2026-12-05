@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, ArrowLeft, Check, Command, MoreHorizontal, PackageOpen, Puzzle, Search, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import { Activity, ArrowLeft, Check, Command, MoreHorizontal, PackageOpen, Search, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import { PluginIcon } from '../components/PluginIcon';
 import { useEvent } from '../hooks';
 import { desktop, errorText, request } from '../services/api';
 import { permissionNames, PluginPermissionDialog } from './PluginPermissionDialog';
@@ -413,7 +414,7 @@ export function PluginManager({ notify, onBack, onDetailChange }: { notify: (mes
       {visiblePlugins.length ? <div className="plugin-card-grid" aria-label="已安装插件">{visiblePlugins.map(plugin => <article className="plugin-card" key={plugin.id}>
         <div className="plugin-card-top">
           <button className="plugin-card-open" data-plugin-card={plugin.id} ref={element => { if (element) cardRefs.current.set(plugin.id, element); else cardRefs.current.delete(plugin.id); }} onClick={event => openDetail(plugin.id, 'overview', event.currentTarget)} aria-label={`查看${plugin.name}详情`}>
-            <span className="plugin-card-icon"><Puzzle size={22} /></span><span className="plugin-card-copy"><strong>{plugin.name}<small>v{plugin.version}</small></strong><span>{plugin.description || '暂无插件说明'}</span></span>
+            <PluginIcon icon={plugin.icon} className="plugin-card-icon" /><span className="plugin-card-copy"><strong>{plugin.name}<small>v{plugin.version}</small></strong><span>{plugin.description || '暂无插件说明'}</span></span>
           </button>
           <button className="icon-button plugin-card-more" aria-label={`管理${plugin.name}`} title="查看详情" onClick={event => openDetail(plugin.id, 'overview', event.currentTarget)}><MoreHorizontal size={17} /></button>
         </div>
@@ -429,7 +430,7 @@ export function PluginManager({ notify, onBack, onDetailChange }: { notify: (mes
     {selectedPlugin && <section className="plugin-detail-page" aria-labelledby="plugin-detail-title">
       <div className="plugin-detail-topline"><button ref={detailBackRef} className="plugin-detail-back" onClick={returnToList}><ArrowLeft size={14} />返回插件列表</button><span>插件管理 <span aria-hidden="true">/</span> 插件详情</span></div>
       <header className="plugin-detail-hero">
-        <span className="plugin-detail-icon"><Puzzle size={27} /></span>
+        <PluginIcon icon={selectedPlugin.icon} className="plugin-detail-icon" size={27} />
         <div className="plugin-detail-identity"><h2 id="plugin-detail-title">{selectedPlugin.name}</h2><p>v{selectedPlugin.version} · 本地安装 · {selectedPlugin.manifestVersion === 2 ? '隔离插件 · 协议 v2' : '兼容插件 · 清单 v1'}</p></div>
         <div className="plugin-detail-actions"><span className={`plugin-status${selectedPlugin.enabled ? '' : ' off'}`}><i />{selectedPlugin.enabled ? '已启用' : '已停用'}</span><Toggle checked={selectedPlugin.enabled} onChange={() => void updateEnabled(selectedPlugin)} label={`${selectedPlugin.enabled ? '停用' : '启用'}${selectedPlugin.name}`} disabled={busy} /></div>
       </header>
