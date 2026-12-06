@@ -694,6 +694,48 @@ impl PluginHost {
             state.suspended_sessions.remove(session_id);
         }
     }
+    /// Called after old sessions end and the reviewed package is committed.
+    pub fn inherit_install_grants(
+        &self,
+        plugin_id: &str,
+        previous_hash: Option<&str>,
+        package_hash: &str,
+        permissions: &[String],
+    ) -> Result<()> {
+        let mut state = self
+            .core
+            .state
+            .lock()
+            .map_err(|_| PluginError::new("E_INTERNAL", "授权锁不可用。"))?;
+        let previous_grants = state.grants.clone();
+        let previous_revision = state.revision;
+        state.revision = state.revision.saturating_add(1);
+        let revision = state.revision;
+        let timestamp = now();
+        state.grants.retain_mut(|grant| {
+            if grant.plugin_id != plugin_id {
+                return true;
+            }
+            if previous_hash != Some(grant.package_hash.as_str())
+                || grant.lifetime != "persistent"
+                || grant.session_id.is_some()
+                || grant.expires_at.is_some_and(|expiry| expiry <= timestamp)
+                || !permissions.contains(&grant.permission)
+            {
+                return false;
+            }
+            grant.package_hash = package_hash.into();
+            grant.revision = revision;
+            true
+        });
+        if let Err(error) = self.save_grants(&state) {
+            state.grants = previous_grants;
+            state.revision = previous_revision;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn revoke_plugin_grants(&self, plugin_id: &str) {
         let grants = self.grants(plugin_id);
         for grant in grants {

@@ -76,6 +76,123 @@ impl Drop for Fixture {
     }
 }
 #[test]
+fn update_inherits_only_current_persistent_scopes_and_keeps_them_after_restart() {
+    let f = Fixture::new();
+    let scope = json!({"kind":"paths","paths":[f.user],"recursive":true});
+    let kept = f.grant("fs.read", scope.clone(), "persistent");
+    f.grant("fs.write", scope, "persistent");
+    f.grant("storage", json!({}), "session");
+    f.grant("storage", json!({}), "once");
+    let mut stale = f.identity.clone();
+    stale.package_hash = "c".repeat(64);
+    f.host
+        .grant(
+            &stale,
+            GrantSpec {
+                permission: "storage".into(),
+                scope: json!({}),
+                lifetime: "persistent".into(),
+                expires_at: None,
+            },
+        )
+        .unwrap();
+    let other = Identity {
+        plugin_id: "dev.test.other".into(),
+        ..f.identity.clone()
+    };
+    f.host
+        .grant(
+            &other,
+            GrantSpec {
+                permission: "storage".into(),
+                scope: json!({}),
+                lifetime: "persistent".into(),
+                expires_at: None,
+            },
+        )
+        .unwrap();
+    let lease = f
+        .host
+        .acquire(&f.identity, "fs.read", |scope| scope == &kept.scope)
+        .unwrap();
+    let mut next = f.identity.clone();
+    next.package_hash = "b".repeat(64);
+    next.session_id = token().unwrap();
+    f.host.end_session(&f.identity.session_id);
+    f.host
+        .inherit_install_grants(
+            &f.identity.plugin_id,
+            Some(&f.identity.package_hash),
+            &next.package_hash,
+            &["fs.read".into(), "storage".into()],
+        )
+        .unwrap();
+    assert!(lease.check().is_err());
+    let grants = f.host.grants(&next.plugin_id);
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].scope, kept.scope);
+    assert_eq!(grants[0].expires_at, kept.expires_at);
+    assert_eq!(grants[0].created_at, kept.created_at);
+    assert!(f
+        .host
+        .acquire(&f.identity, "fs.read", |scope| scope == &kept.scope)
+        .is_err());
+    assert!(f
+        .host
+        .acquire(&next, "fs.read", |scope| scope == &kept.scope)
+        .is_ok());
+    let restored = PluginHost::new(f.root.join("control"), vec![f.root.join("control")]).unwrap();
+    assert!(restored
+        .acquire(&next, "fs.read", |scope| scope == &kept.scope)
+        .is_ok());
+    assert_eq!(restored.grants(&other.plugin_id).len(), 1);
+    // Unchecking every permission removes even the previously inherited scopes.
+    restored
+        .inherit_install_grants(
+            &next.plugin_id,
+            Some(&next.package_hash),
+            &"d".repeat(64),
+            &[],
+        )
+        .unwrap();
+    assert!(restored.grants(&next.plugin_id).is_empty());
+}
+
+#[test]
+fn update_does_not_inherit_expired_grants_or_grants_without_a_previous_package() {
+    let f = Fixture::new();
+    let grant = f.grant("storage", json!({}), "persistent");
+    {
+        let mut state = f.host.core.state.lock().unwrap();
+        state
+            .grants
+            .iter_mut()
+            .find(|item| item.grant_id == grant.grant_id)
+            .unwrap()
+            .expires_at = Some(1);
+    }
+    f.host
+        .inherit_install_grants(
+            &f.identity.plugin_id,
+            Some(&f.identity.package_hash),
+            &"b".repeat(64),
+            &["storage".into()],
+        )
+        .unwrap();
+    assert!(f.host.grants(&f.identity.plugin_id).is_empty());
+    f.grant("storage", json!({}), "persistent");
+    f.host
+        .inherit_install_grants(
+            &f.identity.plugin_id,
+            None,
+            &"b".repeat(64),
+            &["storage".into()],
+        )
+        .unwrap();
+    assert!(f.host.grants(&f.identity.plugin_id).is_empty());
+}
+
+#[test]
 fn runtime_diagnostics_keep_only_bounded_metadata_and_enforce_host_rate_limit() {
     let f = Fixture::new();
     f.call("runtime.report", json!({"kind":"error","name":"TypeError","source":"plugin.js","line":42,"column":7,"message":"private-body","stack":"private-stack","token":"secret-token"})).unwrap();

@@ -110,4 +110,7 @@ export interface PluginActivation {
   theme: string; accentColor: string;
 }
 export interface PluginLaunch { activation: PluginActivation; runtime: PluginRuntimeBundle; runtimeUrl: string; grantedPermissions: string[]; viewState?: unknown }
-export interface InspectedPlugin { manifest: PluginManifest; packageHash: string; compressedBytes: number; unpackedBytes: number }
+export interface InspectedPlugin {
+  manifest: PluginManifest; packageHash: string; compressedBytes: number; unpackedBytes: number;
+  existing?: { version: string; packageHash: string; grantedPermissions: string[] };
+}

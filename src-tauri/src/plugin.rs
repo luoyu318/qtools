@@ -157,6 +157,7 @@ pub struct InspectedPackage {
 pub struct ExistingPackage {
     pub version: String,
     pub package_hash: String,
+    pub granted_permissions: Vec<String>,
 }
 
 #[derive(Debug)]

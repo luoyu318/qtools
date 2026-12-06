@@ -258,6 +258,27 @@ mod tests {
     }
 
     #[test]
+    fn plugin_update_preserves_configuration_and_disabled_state() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let id = "dev.example.update";
+        db.install_plugin(id, "{}", "old-hash", &["storage".into()])
+            .unwrap();
+        db.plugin_storage_set(id, "settings", r#"{"theme":"dark","token":"saved"}"#)
+            .unwrap();
+        db.set_plugin_enabled(id, false).unwrap();
+        db.install_plugin_data_policy(id, "{}", "new-hash", &["storage".into()], false)
+            .unwrap();
+        let row = db.plugin(id).unwrap().unwrap();
+        assert!(!row.enabled);
+        assert_eq!(row.package_hash, "new-hash");
+        assert_eq!(row.permissions, r#"["storage"]"#);
+        assert_eq!(
+            db.plugin_storage_get(id, "settings").unwrap().as_deref(),
+            Some(r#"{"theme":"dark","token":"saved"}"#)
+        );
+    }
+
+    #[test]
     fn failed_data_reset_rolls_back_package_registration_and_keeps_old_data() {
         let db = Database::open(Path::new(":memory:")).unwrap();
         let id = "dev.example.reset";
@@ -629,7 +650,7 @@ impl Database {
         permissions: &[String],
     ) -> Result<(), String> {
         self.connection.execute(
-            "INSERT INTO plugins(id, manifest, package_hash, enabled, permissions, installed_at) VALUES (?1, ?2, ?3, 1, ?4, ?5) ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest, package_hash=excluded.package_hash, enabled=1, permissions=excluded.permissions, installed_at=excluded.installed_at",
+            "INSERT INTO plugins(id, manifest, package_hash, enabled, permissions, installed_at) VALUES (?1, ?2, ?3, 1, ?4, ?5) ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest, package_hash=excluded.package_hash, permissions=excluded.permissions, installed_at=excluded.installed_at",
             params![id, manifest, package_hash, serde_json::to_string(permissions).map_err(|e| e.to_string())?, crate::model::now_millis()],
         ).map(|_| ()).map_err(|e| e.to_string())
     }

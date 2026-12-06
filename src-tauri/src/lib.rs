@@ -920,6 +920,7 @@ fn inspect_plugin(
         inspected.existing = Some(plugin::ExistingPackage {
             version: old.version,
             package_hash: row.package_hash,
+            granted_permissions: serde_json::from_str(&row.permissions).map_err(error)?,
         });
     }
     Ok(inspected)
@@ -984,12 +985,31 @@ fn install_plugin(
             .backup_plugin_data(&package.manifest.id, &old.version)?;
     }
     let manifest = serde_json::to_string(&package.manifest).map_err(error)?;
+    let inherited_permissions: Vec<String> = previous
+        .as_ref()
+        .map(|row| -> Result<Vec<String>, String> {
+            let old: plugin::ManifestV1 = serde_json::from_str(&row.manifest).map_err(error)?;
+            let old_grants: Vec<String> = serde_json::from_str(&row.permissions).map_err(error)?;
+            Ok(granted_permissions
+                .iter()
+                .filter(|permission| {
+                    old.manifest_version == 2
+                        && package.manifest.manifest_version == 2
+                        && old_grants.contains(permission)
+                        && old.permissions.iter().any(|item| item.id == **permission)
+                })
+                .cloned()
+                .collect())
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let enabled = previous.as_ref().is_none_or(|row| row.enabled);
     // End the old code before any resource/database identity is replaced.
     revoke_plugin_sessions(&app, &package.manifest.id)?;
     let installation = plugin_install::Install::prepare(
         &package,
         &state.plugin_directory,
-        previous.map(|row| row.package_hash),
+        previous.as_ref().map(|row| row.package_hash.clone()),
     )?;
     let save_result = state
         .database
@@ -1008,8 +1028,17 @@ fn install_plugin(
             Err(recovery) => Err(format!("{message}；恢复失败：{recovery}")),
         };
     }
-    // Revoked package grants never transfer implicitly to newly installed code.
-    state.plugin_host.revoke_plugin_grants(&package.manifest.id);
+    // The install review confirms the selected permissions for the new package.
+    // Only active persistent scopes from the immediately previous package follow.
+    if let Err(message) = state.plugin_host.inherit_install_grants(
+        &package.manifest.id,
+        previous.as_ref().map(|row| row.package_hash.as_str()),
+        &package.package_hash,
+        &inherited_permissions,
+    ) {
+        state.plugin_host.revoke_plugin_grants(&package.manifest.id);
+        let _ = app.emit("plugin-notify", serde_json::json!({"title":"插件已安装","message":format!("资源授权未能继承，请在权限中心重新授权：{message}")}));
+    }
     if package.manifest.manifest_version == 2 {
         if let Err(message) = plugin_platform::grant_basic_permissions(
             &state,
@@ -1030,7 +1059,7 @@ fn install_plugin(
     let mut descriptor = plugin::descriptor(
         package.manifest,
         package.package_hash,
-        true,
+        enabled,
         granted_permissions,
     );
     descriptor.icon = icon;
