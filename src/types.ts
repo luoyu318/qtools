@@ -114,3 +114,22 @@ export interface InspectedPlugin {
   manifest: PluginManifest; packageHash: string; compressedBytes: number; unpackedBytes: number;
   existing?: { version: string; packageHash: string; grantedPermissions: string[] };
 }
+export interface PluginRepository {
+  url: string; platform: 'gitee' | 'github'; owner: string; name: string;
+}
+export interface RepositoryCandidate {
+  manifest: PluginManifest; packageHash: string; compressedBytes: number; downloadUrl: string;
+  releaseUrl: string; releaseTag: string; releaseNotes: string; fingerprint: string;
+  checksumVerified: boolean; compatible: boolean;
+}
+export interface RepositorySnapshot {
+  repository: PluginRepository; plugins: RepositoryCandidate[]; checkedAt: number | null;
+  warnings: string[]; lastError: string | null;
+}
+export interface RepositoryInspection {
+  inspected: InspectedPlugin; repositoryUrl: string; previousSource: string | null;
+  requiresSourceConfirmation: boolean; checksumVerified: boolean; releaseUrl: string; releaseNotes: string;
+}
+export interface RepositoryProgress {
+  jobId: string; message: string; received: number; total: number | null;
+}

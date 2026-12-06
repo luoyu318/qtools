@@ -4,7 +4,7 @@
 
 一个以搜索框为入口的 Windows 桌面效率工具，让应用、文件和小工具随叫随到。
 
-Windows x64 · v0.2.0 · 本地优先 · 插件扩展
+Windows x64 · v0.3.0 · 本地优先 · 插件扩展
 
 **[下载 Windows 版](#下载) · [下载插件](https://gitee.com/luoyu318/qtools-plugins/releases) · [快速开始](#快速开始) · [功能一览](#功能一览) · [插件扩展](#插件扩展) · [开发与文档](#开发与文档)**
 
@@ -12,14 +12,14 @@ Windows x64 · v0.2.0 · 本地优先 · 插件扩展
 
 ## 下载
 
-当前版本：[v0.2.0](https://gitee.com/luoyu318/qtools/releases/tag/v0.2.0)，适用于 Windows x64。
+当前版本：[v0.3.0](https://gitee.com/luoyu318/qtools/releases/tag/v0.3.0)，适用于 Windows x64。
 
 | 下载 | 适合谁 | 大小 |
 | --- | --- | --- |
-| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.2.0/Qtools_0.2.0_x64-setup.exe) | 希望通过安装程序完成安装。 | 4.51 MiB |
-| [免安装 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.2.0/Qtools_0.2.0_x64-portable.zip) | 希望解压后直接运行。 | 6.20 MiB |
+| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/Qtools_0.3.0_x64-setup.exe) | 希望通过安装程序完成安装。 | 4.65 MiB |
+| [免安装 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/Qtools_0.3.0_x64-portable.zip) | 希望解压后直接运行。 | 6.35 MiB |
 
-[SHA256 校验文件](https://gitee.com/luoyu318/qtools/releases/download/v0.2.0/SHA256SUMS.txt) · [构建信息](https://gitee.com/luoyu318/qtools/releases/download/v0.2.0/build-info.json) · [发行说明](https://gitee.com/luoyu318/qtools/releases/tag/v0.2.0)
+[SHA256 校验文件](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/SHA256SUMS.txt) · [构建信息](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/build-info.json) · [发行说明](https://gitee.com/luoyu318/qtools/releases/tag/v0.3.0)
 
 ## 界面预览
 
@@ -84,6 +84,12 @@ Windows x64 · v0.2.0 · 本地优先 · 插件扩展
 
 下载后无需解压，在「设置 → 插件管理」选择「安装本地插件」，打开 `.qplugin` 包，查看用途并选择权限。安装后，从搜索框查找插件命令。文件名带 `-source.zip` 的是开发用源码包，不能作为插件安装。
 
+### 从仓库安装与跟踪更新
+
+在插件管理中粘贴公开的 **Gitee / GitHub 仓库地址**，Qtools 会识别 Release 中的 `.qplugin`，展示插件版本和兼容性；选择插件后查看来源、命令与权限，再确认安装。一个仓库可以发布多款插件，第三方作者也可以直接使用自己的仓库，无需先被官方目录收录。
+
+添加的仓库保存在本机，之后可以检查已安装插件的新版，查看更新说明并确认更新。已有本地插件首次关联仓库、或改用另一仓库更新时需要明确确认；停止订阅不卸载插件。网络异常时保留上次成功识别的列表，已安装插件仍可使用。详见[仓库安装与发布说明](docs/plugins/repository-install.md)。
+
 - **按需安装**：每个工具可以分别安装，选择自己需要的插件；开发示例见本仓库的 [插件示例](plugins/README.md)。
 - **范围可控**：能力开关之外，文件、网络和程序执行还需批准具体资源范围。支持一次性、会话和持久授权，可随时撤销。
 - **更新沿用**：同一插件 ID 更新时保留启用状态，默认沿用新版仍声明的已有权限；v2 插件保留未过期的持久资源范围。新增权限默认关闭，新增范围需单独批准。
@@ -113,6 +119,7 @@ npm run desktop:build
 | 文档 | 内容 |
 | --- | --- |
 | [插件开发指南](docs/plugins/developer-guide.md) | 模板、SDK、API、打包与调试。 |
+| [仓库安装与发布说明](docs/plugins/repository-install.md) | 从公开仓库安装插件、跟踪更新，以及第三方作者发布约定。 |
 | [插件示例](plugins/README.md) · [Base64 示例](plugins/base64/README.md) | 从现有的小工具开始。 |
 | [插件协议 v1 / v2](docs/plugin-protocol.md) | 清单、权限、隔离通道与生命周期。 |
 | [Agent 插件开发 skill](skills/qtools-plugin-dev/SKILL.md) | 按真实 SDK/CLI 开发插件，含独立工具包。 |

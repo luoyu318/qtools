@@ -382,6 +382,16 @@ pub struct PluginLaunch {
 }
 
 pub fn validate_package(bytes: &[u8], host_version: &str) -> Result<ValidatedPackage, String> {
+    validate_package_inner(bytes, Some(host_version))
+}
+
+/// Inspect release archives without hiding plugins requiring a newer host.
+/// Installation still goes through `validate_package` with the real host version.
+pub fn validate_repository_package(bytes: &[u8]) -> Result<ValidatedPackage, String> {
+    validate_package_inner(bytes, None)
+}
+
+fn validate_package_inner(bytes: &[u8], host_version: Option<&str>) -> Result<ValidatedPackage, String> {
     if bytes.is_empty() || bytes.len() > MAX_PACKAGE_BYTES {
         return Err("插件包必须小于 25 MB。".into());
     }
@@ -554,7 +564,7 @@ pub fn valid_plugin_id(value: &str) -> bool {
 
 fn validate_manifest(
     manifest: &ManifestV1,
-    host_version: &str,
+    host_version: Option<&str>,
     files: &HashMap<String, Vec<u8>>,
 ) -> Result<(), String> {
     if !matches!(manifest.manifest_version, 1 | 2) {
@@ -565,14 +575,16 @@ fn validate_manifest(
     }
     let _version = Version::parse(&manifest.version)
         .map_err(|_| "插件版本必须是有效的 SemVer。".to_string())?;
-    let host = Version::parse(host_version).map_err(|_| "Qtools 版本配置无效。".to_string())?;
     let requirement = VersionReq::parse(&manifest.engines.qtools)
         .map_err(|_| "Qtools 兼容范围不是有效的 SemVer 范围。".to_string())?;
-    if !requirement.matches(&host) {
-        return Err(format!(
-            "此插件需要 Qtools {}，当前版本为 {}。",
-            manifest.engines.qtools, host
-        ));
+    if let Some(host_version) = host_version {
+        let host = Version::parse(host_version).map_err(|_| "Qtools 版本配置无效。".to_string())?;
+        if !requirement.matches(&host) {
+            return Err(format!(
+                "此插件需要 Qtools {}，当前版本为 {}。",
+                manifest.engines.qtools, host
+            ));
+        }
     }
     if manifest.name.trim().is_empty()
         || manifest.name.chars().count() > 64

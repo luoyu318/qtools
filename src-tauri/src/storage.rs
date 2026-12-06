@@ -298,6 +298,186 @@ mod tests {
         assert_eq!(db.plugin(id).unwrap().unwrap().package_hash, "new-hash");
         assert!(db.plugin_has_data(id).unwrap());
     }
+
+    fn repository_snapshot() -> crate::plugin_repository::RepositorySnapshot {
+        let mut snapshot = crate::plugin_repository::RepositorySnapshot::empty(
+            crate::plugin_repository::Repository::parse("https://gitee.com/example/plugins")
+                .unwrap(),
+        );
+        snapshot.checked_at = Some(1234);
+        snapshot.plugins.push(serde_json::from_value(serde_json::json!({
+            "manifest": {
+                "manifestVersion": 2,
+                "id": "dev.example.repository",
+                "name": "Repository tool",
+                "version": "1.2.3",
+                "engines": { "qtools": ">=0.2.0, <1.0.0" },
+                "entry": "index.html",
+                "contributes": { "commands": [] }
+            },
+            "packageHash": "a".repeat(64),
+            "compressedBytes": 1024,
+            "downloadUrl": "https://gitee.com/example/plugins/releases/download/v1.2.3/tool.qplugin",
+            "releaseUrl": "https://gitee.com/example/plugins/releases/tag/v1.2.3",
+            "releaseTag": "v1.2.3",
+            "releaseNotes": "A release with an independent plugin version.",
+            "fingerprint": "asset-1234",
+            "checksumVerified": true,
+            "compatible": true
+        })).unwrap());
+        snapshot
+    }
+
+    #[test]
+    fn repository_cache_and_install_source_survive_reopening_and_failed_refresh() {
+        let path = std::env::temp_dir().join(format!(
+            "qtools-repository-storage-{}-{}.db",
+            std::process::id(),
+            crate::plugin::make_session_id(crate::model::now_millis())
+        ));
+        let mut snapshot = repository_snapshot();
+        let url = snapshot.repository.url.clone();
+        {
+            let db = Database::open(&path).unwrap();
+            db.install_plugin_with_source(
+                "dev.example.repository", "{}", "installed-hash", &["storage".into()],
+                false, Some(&url),
+            ).unwrap();
+            db.plugin_storage_set("dev.example.repository", "format", "2").unwrap();
+            db.set_plugin_enabled("dev.example.repository", false).unwrap();
+            db.save_plugin_repository(&snapshot).unwrap();
+
+            // A failed refresh updates the error while retaining the last successful catalog.
+            snapshot.last_error = Some("network unavailable".into());
+            db.save_plugin_repository(&snapshot).unwrap();
+        }
+        {
+            let db = Database::open(&path).unwrap();
+            let repositories = db.plugin_repositories().unwrap();
+            assert_eq!(repositories.len(), 1);
+            assert_eq!(repositories[0].checked_at, Some(1234));
+            assert_eq!(repositories[0].last_error.as_deref(), Some("network unavailable"));
+            assert_eq!(repositories[0].plugins[0].manifest.version, "1.2.3");
+            assert!(repositories[0].plugins[0].checksum_verified);
+            assert_eq!(db.plugin_sources().unwrap()["dev.example.repository"], url);
+            assert!(!db.plugin("dev.example.repository").unwrap().unwrap().enabled);
+            assert_eq!(db.plugin_storage_get("dev.example.repository", "format").unwrap().as_deref(), Some("2"));
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn unsubscribing_keeps_installed_plugin_data_and_source_identity() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let snapshot = repository_snapshot();
+        let id = "dev.example.repository";
+        db.save_plugin_repository(&snapshot).unwrap();
+        db.install_plugin_with_source(id, "{}", "hash", &[], false, Some(&snapshot.repository.url)).unwrap();
+        db.plugin_storage_set(id, "setting", "true").unwrap();
+
+        db.remove_plugin_repository(&snapshot.repository.url).unwrap();
+
+        assert!(db.plugin_repositories().unwrap().is_empty());
+        assert_eq!(db.plugin_sources().unwrap()[id], snapshot.repository.url);
+        assert_eq!(db.plugin(id).unwrap().unwrap().package_hash, "hash");
+        assert_eq!(db.plugin_storage_get(id, "setting").unwrap().as_deref(), Some("true"));
+        db.save_plugin_repository(&snapshot).unwrap();
+        assert_eq!(db.plugin_repositories().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn uninstall_removes_source_without_unsubscribing_the_shared_repository() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let snapshot = repository_snapshot();
+        let id = "dev.example.repository";
+        db.save_plugin_repository(&snapshot).unwrap();
+        db.install_plugin_with_source(id, "{}", "hash", &[], false, Some(&snapshot.repository.url)).unwrap();
+        db.install_plugin_with_source("dev.example.other", "{}", "other", &[], false, Some(&snapshot.repository.url)).unwrap();
+        db.plugin_storage_set(id, "setting", "true").unwrap();
+        db.backup_plugin_data(id, "1.0.0").unwrap();
+
+        db.remove_plugin(id).unwrap();
+
+        assert!(db.plugin(id).unwrap().is_none());
+        assert!(!db.plugin_sources().unwrap().contains_key(id));
+        assert_eq!(db.plugin_sources().unwrap()["dev.example.other"], snapshot.repository.url);
+        assert!(db.plugin_storage_get(id, "setting").unwrap().is_none());
+        assert!(db.plugin_data_backups(id).unwrap().is_empty());
+        assert_eq!(db.plugin_repositories().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn failed_source_write_rolls_back_plugin_upgrade_and_data_reset() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let id = "dev.example.repository";
+        let old_source = "https://gitee.com/example/plugins";
+        db.install_plugin_with_source(id, "old manifest", "old hash", &["storage".into()], false, Some(old_source)).unwrap();
+        db.set_plugin_enabled(id, false).unwrap();
+        db.plugin_storage_set(id, "setting", "true").unwrap();
+        db.connection.execute_batch(
+            "CREATE TRIGGER reject_source_change BEFORE INSERT ON plugin_sources
+             WHEN NEW.repository_url != 'https://gitee.com/example/plugins'
+             BEGIN SELECT RAISE(ABORT, 'source write failed'); END;"
+        ).unwrap();
+
+        assert!(db.install_plugin_with_source(
+            id, "new manifest", "new hash", &["network.request".into()], true,
+            Some("https://github.com/another/plugins"),
+        ).is_err());
+
+        let installed = db.plugin(id).unwrap().unwrap();
+        assert_eq!(installed.manifest, "old manifest");
+        assert_eq!(installed.package_hash, "old hash");
+        assert_eq!(installed.permissions, r#"["storage"]"#);
+        assert!(!installed.enabled);
+        assert_eq!(db.plugin_sources().unwrap()[id], old_source);
+        assert_eq!(db.plugin_storage_get(id, "setting").unwrap().as_deref(), Some("true"));
+    }
+
+    #[test]
+    fn local_reinstall_preserves_tracking_and_never_assigns_another_plugins_source() {
+        let db = Database::open(Path::new(":memory:")).unwrap();
+        let id = "dev.example.repository";
+        let source = "https://gitee.com/example/plugins";
+        db.install_plugin_with_source(id, "{}", "old hash", &[], false, Some(source)).unwrap();
+
+        db.install_plugin_data_policy(id, "{}", "local hash", &[], false).unwrap();
+        db.install_plugin_data_policy("dev.example.local", "{}", "untracked hash", &[], false).unwrap();
+
+        assert_eq!(db.plugin_sources().unwrap()[id], source);
+        assert!(!db.plugin_sources().unwrap().contains_key("dev.example.local"));
+        assert_eq!(db.plugin(id).unwrap().unwrap().package_hash, "local hash");
+    }
+
+    #[test]
+    fn repository_schema_migration_preserves_v3_preferences_and_plugin_data() {
+        let path = std::env::temp_dir().join(format!(
+            "qtools-repository-migration-{}-{}.db",
+            std::process::id(),
+            crate::plugin::make_session_id(crate::model::now_millis())
+        ));
+        {
+            let mut connection = Connection::open(&path).unwrap();
+            migrate_schema(&mut connection, &DATABASE_MIGRATIONS[..3]).unwrap();
+            connection.execute("INSERT INTO preferences(key,value) VALUES ('general',?1)", [serde_json::to_string(&Preferences { theme: "dark".into(), ..Default::default() }).unwrap()]).unwrap();
+            connection.execute("INSERT INTO plugins(id,manifest,package_hash,enabled,permissions,installed_at) VALUES ('dev.example.legacy','{}','old hash',0,'[\"storage\"]',1)", []).unwrap();
+            connection.execute("INSERT INTO plugin_storage(plugin_id,key,value) VALUES ('dev.example.legacy','setting','true')", []).unwrap();
+        }
+        {
+            let db = Database::open(&path).unwrap();
+            assert_eq!(db.preferences().theme, "dark");
+            assert!(db.plugin_sources().unwrap().is_empty());
+            assert!(db.plugin_repositories().unwrap().is_empty());
+            let legacy = db.plugin("dev.example.legacy").unwrap().unwrap();
+            assert_eq!(legacy.package_hash, "old hash");
+            assert_eq!(legacy.permissions, r#"["storage"]"#);
+            assert!(!legacy.enabled);
+            assert_eq!(db.plugin_storage_get("dev.example.legacy", "setting").unwrap().as_deref(), Some("true"));
+            let version: usize = db.connection.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+            assert_eq!(version, DATABASE_MIGRATIONS.len());
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 const DATABASE_MIGRATIONS: &[&str] = &["CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -307,7 +487,9 @@ const DATABASE_MIGRATIONS: &[&str] = &["CREATE TABLE IF NOT EXISTS preferences (
     "CREATE TABLE IF NOT EXISTS plugins (id TEXT PRIMARY KEY, manifest TEXT NOT NULL, package_hash TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, permissions TEXT NOT NULL DEFAULT '[]', installed_at INTEGER NOT NULL);
      CREATE TABLE IF NOT EXISTS plugin_storage (plugin_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(plugin_id, key));",
     "CREATE TABLE plugin_data_backups (id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL, version TEXT NOT NULL, created_at INTEGER NOT NULL, data TEXT NOT NULL);
-     CREATE INDEX plugin_data_backups_plugin ON plugin_data_backups(plugin_id, created_at);"];
+     CREATE INDEX plugin_data_backups_plugin ON plugin_data_backups(plugin_id, created_at);",
+    "CREATE TABLE plugin_repositories (url TEXT PRIMARY KEY, snapshot TEXT NOT NULL);
+     CREATE TABLE plugin_sources (plugin_id TEXT PRIMARY KEY, repository_url TEXT NOT NULL);"];
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -695,6 +877,18 @@ impl Database {
         permissions: &[String],
         reset_data: bool,
     ) -> Result<(), String> {
+        self.install_plugin_with_source(id, manifest, hash, permissions, reset_data, None)
+    }
+
+    pub fn install_plugin_with_source(
+        &self,
+        id: &str,
+        manifest: &str,
+        hash: &str,
+        permissions: &[String],
+        reset_data: bool,
+        repository_url: Option<&str>,
+    ) -> Result<(), String> {
         let transaction = self
             .connection
             .unchecked_transaction()
@@ -705,7 +899,43 @@ impl Database {
                 .execute("DELETE FROM plugin_storage WHERE plugin_id=?1", [id])
                 .map_err(|error| error.to_string())?;
         }
+        if let Some(url) = repository_url {
+            transaction.execute(
+                "INSERT INTO plugin_sources(plugin_id,repository_url) VALUES (?1,?2) ON CONFLICT(plugin_id) DO UPDATE SET repository_url=excluded.repository_url",
+                params![id, url],
+            ).map_err(|error| error.to_string())?;
+        }
         transaction.commit().map_err(|error| error.to_string())
+    }
+
+    pub fn plugin_sources(&self) -> Result<HashMap<String, String>, String> {
+        let mut statement = self.connection.prepare("SELECT plugin_id,repository_url FROM plugin_sources")
+            .map_err(|error| error.to_string())?;
+        let result = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|error| error.to_string())?
+            .collect::<Result<HashMap<String, String>, _>>().map_err(|error| error.to_string());
+        result
+    }
+
+    pub fn plugin_repositories(&self) -> Result<Vec<crate::plugin_repository::RepositorySnapshot>, String> {
+        let mut statement = self.connection.prepare("SELECT snapshot FROM plugin_repositories ORDER BY rowid")
+            .map_err(|error| error.to_string())?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?;
+        rows.map(|row| serde_json::from_str(&row.map_err(|error| error.to_string())?)
+            .map_err(|error| format!("插件仓库缓存格式无效：{error}"))).collect()
+    }
+
+    pub fn save_plugin_repository(&self, snapshot: &crate::plugin_repository::RepositorySnapshot) -> Result<(), String> {
+        self.connection.execute(
+            "INSERT INTO plugin_repositories(url,snapshot) VALUES (?1,?2) ON CONFLICT(url) DO UPDATE SET snapshot=excluded.snapshot",
+            params![snapshot.repository.url, serde_json::to_string(snapshot).map_err(|error| error.to_string())?],
+        ).map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    pub fn remove_plugin_repository(&self, url: &str) -> Result<(), String> {
+        self.connection.execute("DELETE FROM plugin_repositories WHERE url=?1", [url])
+            .map(|_| ()).map_err(|error| error.to_string())
     }
 
     pub fn plugin_data_backups(&self, id: &str) -> Result<Vec<PluginDataBackup>, String> {
@@ -802,6 +1032,8 @@ impl Database {
         transaction
             .execute("DELETE FROM plugin_data_backups WHERE plugin_id=?1", [id])
             .map_err(|e| e.to_string())?;
+        transaction.execute("DELETE FROM plugin_sources WHERE plugin_id=?1", [id])
+            .map_err(|error| error.to_string())?;
         let changed = transaction
             .execute("DELETE FROM plugins WHERE id=?1", [id])
             .map_err(|e| e.to_string())?;

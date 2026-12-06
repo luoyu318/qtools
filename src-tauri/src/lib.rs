@@ -6,6 +6,8 @@ mod plugin_host;
 mod plugin_icon;
 mod plugin_install;
 mod plugin_platform;
+mod plugin_repository;
+mod repository_commands;
 mod search;
 mod shortcut_drop;
 mod storage;
@@ -50,6 +52,9 @@ struct AppState {
     plugin_host: plugin_host::PluginHost,
     plugin_context: Mutex<std::collections::HashMap<String, plugin_platform::SelectedFile>>,
     plugin_install_lock: Mutex<()>,
+    plugin_repository_directory: PathBuf,
+    plugin_repository_jobs: plugin_repository::Jobs,
+    plugin_repository_refreshes: Mutex<HashSet<String>>,
 }
 
 const APP_SEARCH_RESULT_LIMIT: usize = 7;
@@ -938,10 +943,25 @@ fn install_plugin(
     reset_data: Option<bool>,
 ) -> Result<plugin::PluginDescriptor, String> {
     host(&window)?;
+    let bytes = decode_plugin_package(&package_base64)?;
+    install_plugin_bytes(app, &bytes, expected_hash, granted_permissions, allow_downgrade,
+        dev_reinstall, reset_data, None, false)
+}
+
+fn install_plugin_bytes(
+    app: tauri::AppHandle,
+    bytes: &[u8],
+    expected_hash: String,
+    granted_permissions: Vec<String>,
+    allow_downgrade: Option<bool>,
+    dev_reinstall: Option<bool>,
+    reset_data: Option<bool>,
+    repository_url: Option<&str>,
+    confirm_source_change: bool,
+) -> Result<plugin::PluginDescriptor, String> {
     let state = app.state::<AppState>();
     let _installation = state.plugin_install_lock.lock().map_err(error)?;
-    let bytes = decode_plugin_package(&package_base64)?;
-    let package = plugin::validate_package(&bytes, env!("CARGO_PKG_VERSION"))?;
+    let package = plugin::validate_package(bytes, env!("CARGO_PKG_VERSION"))?;
     if package.package_hash != expected_hash {
         return Err("插件包在检查后发生变化，请重新检查。".into());
     }
@@ -955,17 +975,32 @@ fn install_plugin(
     if granted.len() != granted_permissions.len() || !granted.is_subset(&requested) {
         return Err("插件授权列表无效。".into());
     }
-    let previous = state
-        .database
-        .lock()
-        .map_err(error)?
-        .plugin(&package.manifest.id)?;
-    plugin_install::compare_version(
-        previous.as_ref(),
-        &package,
-        allow_downgrade.unwrap_or(false),
-        dev_reinstall.unwrap_or(false),
-    )?;
+    let (previous, previous_source) = {
+        let database = state.database.lock().map_err(error)?;
+        let previous = database.plugin(&package.manifest.id)?;
+        let previous_source = database.plugin_sources()?.remove(&package.manifest.id);
+        if let Some(url) = repository_url {
+            let candidate = repository_commands::cached_candidate(&database, url, &package.manifest.id, &expected_hash)?;
+            if candidate.manifest.version != package.manifest.version {
+                return Err("仓库插件版本与检查结果不一致，请重新检查。".into());
+            }
+            if repository_commands::requires_source_confirmation(previous.is_some(), previous_source.as_deref(), url)
+                && !confirm_source_change {
+                return Err("请先确认将此插件的更新来源关联到所选仓库。".into());
+            }
+        }
+        (previous, previous_source)
+    };
+    let associating_same_package = repository_url.is_some_and(|url|
+        previous_source.as_deref() != Some(url)
+        && confirm_source_change
+        && previous.as_ref().is_some_and(|row| row.package_hash == package.package_hash));
+    if !associating_same_package {
+        plugin_install::compare_version(
+            previous.as_ref(), &package,
+            allow_downgrade.unwrap_or(false), dev_reinstall.unwrap_or(false),
+        )?;
+    }
     plugin_install::check_data_compatibility(
         previous.as_ref(),
         &package,
@@ -1015,12 +1050,13 @@ fn install_plugin(
         .database
         .lock()
         .map_err(error)?
-        .install_plugin_data_policy(
+        .install_plugin_with_source(
             &package.manifest.id,
             &manifest,
             &package.package_hash,
             &granted_permissions,
             reset_data.unwrap_or(false),
+            repository_url,
         );
     if let Err(message) = save_result {
         return match installation.rollback() {
@@ -2143,6 +2179,7 @@ pub fn run() {
             }
             let icon_directory = cache_directory.join("icons");
             let plugin_directory = directory.join("plugins");
+            let plugin_repository_directory = cache_directory.join("plugin-repositories");
             std::fs::create_dir_all(&directory)?;
             std::fs::create_dir_all(&icon_directory)?;
             std::fs::create_dir_all(&plugin_directory)?;
@@ -2187,6 +2224,9 @@ pub fn run() {
                 plugin_host,
                 plugin_context: Mutex::new(std::collections::HashMap::new()),
                 plugin_install_lock: Mutex::new(()),
+                plugin_repository_directory,
+                plugin_repository_jobs: plugin_repository::Jobs::default(),
+                plugin_repository_refreshes: Mutex::new(HashSet::new()),
             });
             start_plugin_asset_server(
                 plugin_listener,
@@ -2418,6 +2458,13 @@ pub fn run() {
             execute_entry,
             inspect_plugin,
             install_plugin,
+            repository_commands::list_plugin_repositories,
+            repository_commands::list_plugin_sources,
+            repository_commands::refresh_plugin_repository,
+            repository_commands::remove_plugin_repository,
+            repository_commands::inspect_repository_plugin,
+            repository_commands::install_repository_plugin,
+            repository_commands::cancel_plugin_repository_task,
             list_plugins,
             set_plugin_enabled,
             set_plugin_permissions,

@@ -31,10 +31,13 @@ export async function request<T>(command: string, args: Record<string, unknown> 
   let result: unknown;
   switch (command) {
     case 'bootstrap': result = { preferences: previewPrefs, status: previewStatus, version: '0.2.0-preview' } satisfies Bootstrap; break;
-    case 'list_plugins': result = []; break;
+    case 'list_plugins': case 'list_plugin_repositories': result = []; break;
+    case 'list_plugin_sources': result = {}; break;
     case 'match_plugin_context': result = []; break;
     case 'inspect_plugin': case 'install_plugin': case 'set_plugin_enabled': case 'set_plugin_permissions':
     case 'uninstall_plugin': case 'start_plugin_session': case 'plugin_session_ready': case 'plugin_request':
+    case 'refresh_plugin_repository': case 'remove_plugin_repository': case 'inspect_repository_plugin':
+    case 'install_repository_plugin': case 'cancel_plugin_repository_task':
     case 'end_plugin_session': throw new Error('插件安装与运行需要在 Qtools 桌面版中使用。');
     case 'search': {
       const query = String(args.query || '').trim().toLowerCase();
