@@ -40,6 +40,10 @@
   },
   "bundle": {
     "active": true,
+    "resources": {
+      "vendor/everything-sdk/Everything64.dll": "Everything64.dll",
+      "vendor/everything-sdk/LICENSE.txt": "EverythingSDK-LICENSE.txt"
+    },
     "targets": [
       "nsis"
     ],

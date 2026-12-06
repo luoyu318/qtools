@@ -32,7 +32,7 @@ vi.mock('@tauri-apps/api/window', () => ({
 const bootstrap: Bootstrap = {
   preferences: {
     hotkey: 'Alt+Space', theme: 'system', skin: 'classic', accentColor: '#695CDB',
-    hideOnBlur: true, autostart: false, pinyin: true, screen: 'mouse',
+    hideOnBlur: true, autostart: false, pinyin: true, fileSearchEnabled: false, screen: 'mouse',
   },
   status: { scanning: false, count: 0, updatedAt: null, error: null, shortcutError: null },
   version: 'test',
@@ -82,6 +82,45 @@ describe('Settings shortcut drag integration', () => {
     const labels = [...navigation.querySelectorAll('button')].map(item => item.textContent?.trim());
     expect(labels).not.toContain('工具管理');
     expect(labels).toContain('插件管理');
+  });
+
+  it('keeps file name search off by default and saves the setting when enabled', async () => {
+    await render();
+    await click(button('搜索'));
+    const toggle = container.querySelector<HTMLButtonElement>('[aria-label="搜索文件名"]')!;
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    api.request.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === 'save_preferences') return args?.preferences;
+      if (command === 'check_everything') return { state: 'ipc-unavailable', message: '请先启动 Everything。' };
+      if (command === 'list_entries') return [];
+      if (command === 'refresh_index') return undefined;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await click(toggle);
+    expect(api.request).toHaveBeenCalledWith('save_preferences', {
+      preferences: { ...bootstrap.preferences, fileSearchEnabled: true },
+    });
+    expect(api.request).toHaveBeenCalledWith('check_everything');
+    expect(container.querySelector('[aria-label="搜索文件名"]')?.getAttribute('aria-checked')).toBe('true');
+    expect(container.querySelector('.notice[role="status"]')?.textContent).toContain('请先启动 Everything。');
+    expect(button('下载 Everything')).not.toBeNull();
+  });
+
+  it('checks Everything when opening search settings with file search already enabled', async () => {
+    const enabledBootstrap = {
+      ...bootstrap,
+      preferences: { ...bootstrap.preferences, fileSearchEnabled: true },
+    };
+    api.request.mockImplementation(async (command: string) => {
+      if (command === 'list_entries') return [];
+      if (command === 'check_everything') return { state: 'ready', message: null };
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await act(async () => { root.render(<SettingsView bootstrap={enabledBootstrap} notify={notify} onBack={onBack} />); });
+    await click(button('搜索'));
+    await act(async () => { await Promise.resolve(); });
+    expect(api.request).toHaveBeenCalledWith('check_everything');
+    expect(container.querySelector('.notice[role="status"]')?.textContent).toContain('Everything 已连接');
   });
 
   it('uses a two-pane settings layout without a separate title bar', async () => {

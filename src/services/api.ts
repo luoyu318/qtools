@@ -13,7 +13,7 @@ const previewEntries: Entry[] = [
     kind: 'app', source: 'preview', target: { type: 'shell', path: '' }, aliases: aliases as string[], hidden: false, icon: null,
   })),
 ];
-const defaultPrefs: Preferences = { hotkey: 'Alt+Space', theme: 'system', skin: 'classic', accentColor: '#695CDB', hideOnBlur: true, autostart: false, pinyin: true, screen: 'mouse' };
+const defaultPrefs: Preferences = { hotkey: 'Alt+Space', theme: 'system', skin: 'classic', accentColor: '#695CDB', hideOnBlur: true, autostart: false, pinyin: true, fileSearchEnabled: false, screen: 'mouse' };
 let previewPrefs = defaultPrefs;
 let previewRecent: string[] = [];
 try {
@@ -40,9 +40,17 @@ export async function request<T>(command: string, args: Record<string, unknown> 
       const query = String(args.query || '').trim().toLowerCase();
       const items = query ? previewEntries.filter(entry => !entry.hidden && [entry.title, ...entry.aliases].some(name => name.toLowerCase().includes(query)))
         : previewRecent.map(id => previewEntries.find(entry => entry.id === id)).filter((entry): entry is Entry => Boolean(entry && !entry.hidden)).slice(0, 5);
-      result = { requestId: args.requestId, items, status: previewStatus } as SearchResponse;
+      result = { requestId: args.requestId, items, files: [], fileSearchStatus: previewPrefs.fileSearchEnabled
+        ? { state: 'unsupported', message: '文件搜索目前仅支持 Windows 桌面版。' }
+        : { state: 'disabled', message: null }, status: previewStatus } as SearchResponse;
       break;
     }
+    case 'check_everything':
+      result = { state: 'unsupported', message: 'Everything 检测需要 Windows 桌面版。' };
+      break;
+    case 'open_everything_download':
+      window.open('https://www.voidtools.com/downloads/', '_blank', 'noopener,noreferrer');
+      result = null; break;
     case 'execute_entry': throw new Error('浏览器预览无法打开本机应用，请使用 Qtools 桌面版。');
     case 'list_entries': result = previewEntries; break;
     case 'save_preferences':

@@ -8,7 +8,7 @@ import { desktop, errorText, request } from '../services/api';
 import { useEvent } from '../hooks';
 import { PluginManager } from './PluginManager';
 import { ShortcutDropPanel } from './ShortcutDropPanel';
-import { accentColors, themeSkins, type Bootstrap, type Entry, type Preferences, type ShortcutInput } from '../types';
+import { accentColors, themeSkins, type Bootstrap, type Entry, type FileSearchStatus, type Preferences, type ShortcutInput } from '../types';
 
 type Page = 'general' | 'appearance' | 'search' | 'shortcuts' | 'plugins' | 'about';
 const pages = [
@@ -33,6 +33,7 @@ export function SettingsView({ bootstrap, notify, onBack }: {
   const [page, setPage] = useState<Page>('general');
   const [pluginDetailOpen, setPluginDetailOpen] = useState(false);
   const [preferences, setPreferences] = useState(bootstrap.preferences);
+  const [fileSearchStatus, setFileSearchStatus] = useState<FileSearchStatus | null>(null);
   const [accentDraft, setAccentDraft] = useState(bootstrap.preferences.accentColor);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [status, setStatus] = useState(bootstrap.status);
@@ -50,12 +51,30 @@ export function SettingsView({ bootstrap, notify, onBack }: {
   useEffect(() => { void loadEntries(); }, []);
   useEvent('entries-changed', () => { void loadEntries(); });
   useEvent<Bootstrap['status']>('index-state', setStatus);
-  useEvent<Preferences>('preferences-changed', prefs => { setPreferences(prefs); setAccentDraft(prefs.accentColor); setHotkey(prefs.hotkey); });
+  useEvent<Preferences>('preferences-changed', prefs => {
+    setPreferences(prefs); setAccentDraft(prefs.accentColor); setHotkey(prefs.hotkey);
+    if (!prefs.fileSearchEnabled) setFileSearchStatus({ state: 'disabled', message: null });
+    else setFileSearchStatus(current => current?.state === 'disabled' ? null : current);
+  });
+  useEffect(() => {
+    if (!desktop || page !== 'search' || !preferences.fileSearchEnabled) return;
+    if (fileSearchStatus && fileSearchStatus.state !== 'disabled') return;
+    let current = true;
+    request<FileSearchStatus>('check_everything').then(result => {
+      if (current) setFileSearchStatus(result);
+    }).catch(error => {
+      if (current) setFileSearchStatus({ state: 'error', message: errorText(error) });
+    });
+    return () => { current = false; };
+  }, [page, preferences.fileSearchEnabled, fileSearchStatus?.state]);
   const save = async (changes: Partial<Preferences>) => {
     setBusy(true);
     try {
       const updated = await request<Preferences>('save_preferences', { preferences: { ...preferences, ...changes } });
       setPreferences(updated); setAccentDraft(updated.accentColor); setHotkey(updated.hotkey); setStatus(current => ({ ...current, shortcutError: null }));
+      if (changes.fileSearchEnabled === false) {
+        setFileSearchStatus({ state: 'disabled', message: null });
+      }
       notify('设置已保存');
     } catch (error) { setHotkey(preferences.hotkey); notify(errorText(error)); }
     finally { setBusy(false); }
@@ -172,6 +191,12 @@ export function SettingsView({ bootstrap, notify, onBack }: {
       {page === 'search' && <>
         <div className="index-summary"><div className="summary-icon"><Search size={21} /></div><div><strong>{status.scanning ? '正在更新应用列表' : `已收录 ${status.count} 个应用`}</strong><p>{status.updatedAt ? `最近更新 ${new Date(status.updatedAt).toLocaleTimeString('zh-CN')}` : '从开始菜单和 Windows 应用列表发现应用'}</p></div><button className="button small" disabled={status.scanning} onClick={() => void request('refresh_index').catch(error => notify(errorText(error)))}>{status.scanning ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}刷新</button></div>
         {status.error && <div className="notice error">{status.error}</div>}
+        <Row title="搜索文件名" description="开启后使用后台运行的标准版或 Portable 版 Everything 搜索文件名和路径；不会读取文件内容。"><Toggle label="搜索文件名" checked={preferences.fileSearchEnabled} onChange={() => void save({ fileSearchEnabled: !preferences.fileSearchEnabled })} disabled={busy} /></Row>
+        {preferences.fileSearchEnabled && fileSearchStatus && <div className="notice" role="status">
+          <span>{fileSearchStatus.message || (fileSearchStatus.state === 'ready' ? 'Everything 已连接，可以搜索文件名。' : '正在检查 Everything 状态…')}</span>
+          {fileSearchStatus.state !== 'ready' && <button className="button small" onClick={() => void request<FileSearchStatus>('check_everything').then(setFileSearchStatus).catch(error => notify(errorText(error)))}>重新检测</button>}
+          {fileSearchStatus.state === 'ipc-unavailable' && <button className="button small" onClick={() => void request('open_everything_download').catch(error => notify(errorText(error)))}>下载 Everything</button>}
+        </div>}
         <Row title="拼音与首字母匹配" description="例如输入 wx 搜索微信，vscode 搜索 Visual Studio Code。"><Toggle label="拼音与首字母匹配" checked={preferences.pinyin} onChange={() => void save({ pinyin: !preferences.pinyin })} disabled={busy} /></Row>
         <label className="filter-input"><Search size={15} /><input placeholder="筛选应用或别名…" value={filter} onChange={event => setFilter(event.target.value)} aria-label="筛选应用或别名" /></label>
         <div className="entry-list">{filtered.slice(0, 150).map(entry => <div className="entry-row" key={entry.id}><AppIcon entry={entry} /><div className="entry-copy"><strong>{entry.title}</strong><span title={entry.subtitle}>{entry.aliases.length ? entry.aliases.join('、') : entry.subtitle}</span></div><button className="text-button" onClick={() => { setEditing(entry); setAliasText(entry.aliases.join(', ')); }}>别名</button><Toggle label={`显示${entry.title}`} checked={!entry.hidden} onChange={() => void changeVisibility(entry)} /></div>)}</div>

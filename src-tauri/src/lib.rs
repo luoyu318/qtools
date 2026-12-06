@@ -1,3 +1,4 @@
+mod everything;
 mod model;
 mod platform;
 mod plugin;
@@ -14,7 +15,7 @@ use model::*;
 use search::IndexedEntry;
 use shortcut_drop::ShortcutInput;
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     fs,
     io::{BufRead, BufReader, Cursor, Write},
     net::{TcpListener, TcpStream},
@@ -33,6 +34,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 struct AppState {
     database: Mutex<storage::Database>,
     entries: RwLock<Vec<IndexedEntry>>,
+    file_search: Mutex<everything::EverythingSearch>,
+    file_entries: Mutex<RecentFileEntries>,
     preferences: RwLock<Preferences>,
     status: Mutex<IndexStatus>,
     executing: AtomicBool,
@@ -47,6 +50,55 @@ struct AppState {
     plugin_host: plugin_host::PluginHost,
     plugin_context: Mutex<std::collections::HashMap<String, plugin_platform::SelectedFile>>,
     plugin_install_lock: Mutex<()>,
+}
+
+const APP_SEARCH_RESULT_LIMIT: usize = 7;
+const RECENT_FILE_QUERY_BATCHES: usize = 12;
+
+#[derive(Default)]
+struct RecentFileEntries {
+    batches: VecDeque<Vec<Entry>>,
+}
+
+impl RecentFileEntries {
+    fn remember(&mut self, entries: &[Entry]) {
+        if entries.is_empty() {
+            return;
+        }
+
+        // Responses may finish out of order while an earlier batch is still visible.
+        self.batches.push_front(
+            entries
+                .iter()
+                .take(everything::MAX_RESULTS)
+                .cloned()
+                .collect(),
+        );
+        self.batches.truncate(RECENT_FILE_QUERY_BATCHES);
+    }
+
+    fn get(&self, id: &str) -> Option<&Entry> {
+        self.batches.iter().flatten().find(|entry| entry.id == id)
+    }
+}
+
+fn search_files(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    query: &str,
+) -> Result<(Vec<Entry>, FileSearchStatus), String> {
+    if !state.preferences.read().map_err(error)?.file_search_enabled {
+        return Ok((Vec::new(), FileSearchStatus::new("disabled", None)));
+    }
+
+    let resource_dir = app.path().resource_dir().ok();
+    let (files, status) = state
+        .file_search
+        .lock()
+        .map_err(error)?
+        .search(query, resource_dir.as_deref());
+    state.file_entries.lock().map_err(error)?.remember(&files);
+    Ok((files, status))
 }
 
 fn error(value: impl std::fmt::Display) -> String {
@@ -698,9 +750,9 @@ fn read_clipboard(window: WebviewWindow) -> Result<Option<String>, String> {
     platform::clipboard_text()
 }
 #[tauri::command]
-fn search(
+async fn search(
+    app: tauri::AppHandle,
     window: WebviewWindow,
-    state: State<AppState>,
     query: String,
     request_id: u64,
 ) -> Result<SearchResponse, String> {
@@ -708,32 +760,81 @@ fn search(
     if query.len() > 1024 {
         return Err("搜索词过长".into());
     }
-    let usage = state.database.lock().map_err(error)?.usage()?;
-    let pinyin = state.preferences.read().map_err(error)?.pinyin;
-    let items = search::search(
-        &state.entries.read().map_err(error)?,
-        &usage,
-        &query,
-        120,
-        pinyin,
-    );
-    Ok(SearchResponse {
-        request_id,
-        items,
-        status: state.status.lock().map_err(error)?.clone(),
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let usage = state.database.lock().map_err(error)?.usage()?;
+        let pinyin = state.preferences.read().map_err(error)?.pinyin;
+        let items = search::search(
+            &state.entries.read().map_err(error)?,
+            &usage,
+            &query,
+            APP_SEARCH_RESULT_LIMIT,
+            pinyin,
+        );
+        let (files, file_search_status) = search_files(&app, &state, &query)?;
+        let status = state.status.lock().map_err(error)?.clone();
+        Ok(SearchResponse {
+            request_id,
+            items,
+            files,
+            file_search_status,
+            status,
+        })
     })
+    .await
+    .map_err(error)?
+}
+
+#[tauri::command]
+fn check_everything(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<AppState>,
+) -> Result<FileSearchStatus, String> {
+    host(&window)?;
+    if !state.preferences.read().map_err(error)?.file_search_enabled {
+        return Ok(FileSearchStatus::new("disabled", None));
+    }
+    let resource_dir = app.path().resource_dir().ok();
+    Ok(state
+        .file_search
+        .lock()
+        .map_err(error)?
+        .check(resource_dir.as_deref()))
+}
+
+#[tauri::command]
+fn open_everything_download(window: WebviewWindow) -> Result<(), String> {
+    host(&window)?;
+    #[cfg(windows)]
+    {
+        return platform::launch("https://www.voidtools.com/downloads/");
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Everything 下载页面仅支持 Windows 桌面版。".into())
+    }
 }
 #[tauri::command]
 fn execute_entry(app: tauri::AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
     host(&window)?;
-    let entry = app
-        .state::<AppState>()
+    let state = app.state::<AppState>();
+    let entry = state
         .entries
         .read()
         .map_err(error)?
         .iter()
         .find(|entry| entry.entry.id == id && !entry.entry.hidden)
         .map(|entry| entry.entry.clone())
+        .or_else(|| {
+            state
+                .file_entries
+                .lock()
+                .ok()?
+                .get(&id)
+                .filter(|entry| entry.source == "everything")
+                .cloned()
+        })
         .ok_or("入口已失效，请重新搜索")?;
     if app
         .state::<AppState>()
@@ -1814,10 +1915,14 @@ fn resize_main(app: tauri::AppHandle, window: WebviewWindow, height: f64) -> Res
         .unwrap_or(700.0);
     let size = window.inner_size().map_err(error)?;
     let scale = window.scale_factor().map_err(error)?;
+    let requested_height = height.clamp(200.0, max.max(200.0));
+    if ((size.height as f64 / scale) - requested_height).abs() < 1.5 {
+        return Ok(());
+    }
     window
         .set_size(tauri::LogicalSize::new(
             size.width as f64 / scale,
-            height.clamp(200.0, max.max(200.0)),
+            requested_height,
         ))
         .map_err(error)
 }
@@ -2034,6 +2139,8 @@ pub fn run() {
             app.manage(AppState {
                 database: Mutex::new(database),
                 entries: RwLock::new(entries.into_iter().map(IndexedEntry::new).collect()),
+                file_search: Mutex::new(everything::EverythingSearch::new()),
+                file_entries: Mutex::new(RecentFileEntries::default()),
                 preferences: RwLock::new(preferences.clone()),
                 status: Mutex::new(IndexStatus {
                     count,
@@ -2277,6 +2384,8 @@ pub fn run() {
             bootstrap,
             read_clipboard,
             search,
+            check_everything,
+            open_everything_download,
             execute_entry,
             inspect_plugin,
             install_plugin,
@@ -2329,6 +2438,81 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Qtools 无法启动");
     app.run(|_, _| {});
+}
+
+#[cfg(test)]
+mod recent_file_entries_tests {
+    use super::{everything, Entry, LaunchTarget, RecentFileEntries, RECENT_FILE_QUERY_BATCHES};
+
+    fn file_entry(id: &str) -> Entry {
+        Entry {
+            id: id.into(),
+            title: format!("{id}.txt"),
+            subtitle: r"C:\Files".into(),
+            kind: "file".into(),
+            source: "everything".into(),
+            target: LaunchTarget::Shell {
+                path: format!(r"C:\Files\{id}.txt"),
+            },
+            icon: None,
+            aliases: Vec::new(),
+            hidden: false,
+        }
+    }
+
+    #[test]
+    fn visible_results_survive_outdated_and_empty_responses() {
+        let mut cache = RecentFileEntries::default();
+        cache.remember(&[file_entry("visible-result")]);
+        cache.remember(&[file_entry("outdated-result")]);
+        cache.remember(&[]);
+
+        assert!(cache.get("visible-result").is_some());
+        assert!(cache.get("outdated-result").is_some());
+        assert_eq!(cache.batches.len(), 2);
+    }
+
+    #[test]
+    fn most_recent_copy_of_a_result_is_used() {
+        let mut cache = RecentFileEntries::default();
+        let original = file_entry("shared-result");
+        cache.remember(&[original.clone()]);
+        let mut updated = original;
+        updated.title = "renamed.txt".into();
+        cache.remember(&[updated]);
+
+        assert_eq!(cache.get("shared-result").unwrap().title, "renamed.txt");
+    }
+
+    #[test]
+    fn oldest_batch_is_evicted_when_the_cache_is_full() {
+        let mut cache = RecentFileEntries::default();
+        for batch in 0..=RECENT_FILE_QUERY_BATCHES {
+            cache.remember(&[file_entry(&format!("result-{batch}"))]);
+        }
+
+        assert_eq!(cache.batches.len(), RECENT_FILE_QUERY_BATCHES);
+        assert!(cache.get("result-0").is_none());
+        assert!(cache.get("result-1").is_some());
+        assert!(cache
+            .get(&format!("result-{RECENT_FILE_QUERY_BATCHES}"))
+            .is_some());
+    }
+
+    #[test]
+    fn each_cached_batch_obeys_the_display_result_limit() {
+        let mut cache = RecentFileEntries::default();
+        let entries: Vec<_> = (0..everything::MAX_RESULTS + 5)
+            .map(|index| file_entry(&format!("result-{index}")))
+            .collect();
+        cache.remember(&entries);
+
+        assert_eq!(cache.batches[0].len(), everything::MAX_RESULTS);
+        assert!(cache.get("result-0").is_some());
+        assert!(cache
+            .get(&format!("result-{}", everything::MAX_RESULTS))
+            .is_none());
+    }
 }
 
 #[cfg(test)]

@@ -46,6 +46,7 @@ pub struct Preferences {
     pub hide_on_blur: bool,
     pub autostart: bool,
     pub pinyin: bool,
+    pub file_search_enabled: bool,
     pub screen: String,
 }
 
@@ -66,6 +67,7 @@ impl Default for Preferences {
             hide_on_blur: true,
             autostart: false,
             pinyin: true,
+            file_search_enabled: false,
             screen: "mouse".into(),
         }
     }
@@ -97,6 +99,7 @@ mod tests {
         assert_eq!(preferences.theme, "dark");
         assert_eq!(preferences.skin, "classic");
         assert_eq!(preferences.accent_color, "#695CDB");
+        assert!(!preferences.file_search_enabled);
     }
 }
 
@@ -110,11 +113,29 @@ pub struct IndexStatus {
     pub shortcut_error: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSearchStatus {
+    pub state: String,
+    pub message: Option<String>,
+}
+
+impl FileSearchStatus {
+    pub fn new(state: &str, message: Option<&str>) -> Self {
+        Self {
+            state: state.into(),
+            message: message.map(str::to_owned),
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResponse {
     pub request_id: u64,
     pub items: Vec<Entry>,
+    pub files: Vec<Entry>,
+    pub file_search_status: FileSearchStatus,
     pub status: IndexStatus,
 }
 

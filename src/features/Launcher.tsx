@@ -1,12 +1,23 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Search, X, LoaderCircle, AlertCircle, History, ArrowUpRight, Pencil } from 'lucide-react';
+import { Search, X, LoaderCircle, AlertCircle, ArrowUpRight, Pencil, RefreshCw, Download } from 'lucide-react';
 import { AppIcon } from '../components/AppIcon';
 import { BrandLogo } from '../components/BrandLogo';
+import { SearchHighlight } from '../components/SearchHighlight';
 import { PluginView } from './PluginView';
 import { desktop, errorText, request } from '../services/api';
 import { useEvent } from '../hooks';
-import type { Bootstrap, Entry, IndexStatus, PluginLaunch, PluginTextContext, SearchResponse } from '../types';
+import type { Bootstrap, Entry, FileSearchStatus, IndexStatus, PluginLaunch, PluginTextContext, Preferences, SearchResponse } from '../types';
+
+const SEARCH_DEBOUNCE_MS = 110;
+const FILE_ROW_HEIGHT = 52;
+const FILE_RESULT_LIMIT = 40;
+const FILE_LIST_MAX_HEIGHT = 416;
+
+function availableScreenHeight() {
+  const height = window.screen.availHeight;
+  return Number.isFinite(height) && height > 0 ? height : 1000;
+}
 
 type ContextMatch =
   | { kind: 'text'; value: string; items: Entry[]; source: PluginTextContext['source']; mimeType: string }
@@ -23,19 +34,27 @@ function readImage(file: File): Promise<string> {
 
 export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: Bootstrap; notify: (message: string) => void; onPreviewSettings: () => void }) {
   const [query, setQuery] = useState('');
+  const [resultQuery, setResultQuery] = useState('');
   const [items, setItems] = useState<Entry[]>([]);
   const [matchedContext, setMatchedContext] = useState<ContextMatch | null>(null);
   const [selected, setSelected] = useState(0);
   const [status, setStatus] = useState<IndexStatus>(bootstrap.status);
+  const [fileSearchStatus, setFileSearchStatus] = useState<FileSearchStatus>({ state: 'idle', message: null });
+  const [fileSearchEnabled, setFileSearchEnabled] = useState(bootstrap.preferences.fileSearchEnabled ?? false);
   const [pluginLaunch, setPluginLaunch] = useState<PluginLaunch | null>(null);
   const [executing, setExecuting] = useState(false);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [screenHeight, setScreenHeight] = useState(availableScreenHeight);
   const autoResizeEnabled = useRef(!desktop || !bootstrap.mainWindowSizeSaved);
+  const lastResizeHeight = useRef<number | null>(null);
+  const resizeFrame = useRef<number | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLUListElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const fileList = useRef<HTMLUListElement>(null);
   const requestId = useRef(0);
+  const fileCheckStarted = useRef(false);
   const composing = useRef(false);
   const compositionEnded = useRef(-Infinity);
   const executeLock = useRef(false);
@@ -45,7 +64,23 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   const contextRequest = useRef(0);
   const dragStart = useRef<{ x: number; y: number } | null>(null);
   const dragStarted = useRef(false);
-  const shownItems = matchedContext?.kind === 'text' ? matchedContext.items : matchedContext ? [] : items;
+  const { appItems, fileItems } = useMemo(() => {
+    const shownItems = matchedContext?.kind === 'text' ? matchedContext.items : matchedContext ? [] : items;
+    return {
+      appItems: shownItems.filter(entry => entry.source !== 'everything'),
+      fileItems: shownItems.filter(entry => entry.source === 'everything' && (entry.kind === 'file' || entry.kind === 'directory')).slice(0, FILE_RESULT_LIMIT),
+    };
+  }, [items, matchedContext]);
+  const showFileSection = !matchedContext && fileSearchEnabled && Boolean(query.trim()) && fileItems.length > 0;
+  const showFileStatus = !matchedContext && fileSearchEnabled && Boolean(query.trim()) && Boolean(fileSearchStatus.message);
+  const visibleFiles = useMemo(() => showFileSection ? fileItems : [], [showFileSection, fileItems]);
+  const navigableItems = useMemo(() => [...appItems, ...visibleFiles], [appItems, visibleFiles]);
+  const searchPending = !matchedContext && (loading || resultQuery !== query);
+  // Match the backend's 70% work-area cap without depending on the current
+  // window height; doing so would prevent the launcher growing with its results.
+  const fileListMaxHeight = Math.max(FILE_ROW_HEIGHT, Math.min(FILE_LIST_MAX_HEIGHT,
+    Math.floor(screenHeight * 0.7) - 77 - (appItems.length ? 108 : 0) - 18 - 12 - 2
+      - (showFileStatus ? 39 : 0) - (status.error || status.shortcutError ? 38 : 0)));
   const focus = useCallback(() => { setTimeout(() => { if (!pluginLaunch) searchInput.current?.focus(); }, 0); }, [pluginLaunch]);
   const invalidateClipboardRead = () => {
     clipboardRequest.current++;
@@ -55,27 +90,67 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   useEffect(() => {
     const id = ++requestId.current;
     setLoading(true);
-    request<SearchResponse>('search', { query, requestId: id }).then(response => {
-      if (id !== requestId.current) return;
-      setItems(response.items); setSelected(previous => Math.max(0, Math.min(previous, response.items.length - 1)));
-      setStatus(response.status); setLoading(false);
-    }).catch(error => { if (id === requestId.current) { notify(errorText(error)); setLoading(false); } });
-    return () => { if (requestId.current === id) requestId.current++; };
-  }, [query, revision, bootstrap.preferences.pinyin, notify]);
+    if (fileList.current) fileList.current.scrollTop = 0;
+    const timer = window.setTimeout(() => {
+      request<SearchResponse>('search', { query, requestId: id }).then(response => {
+        if (id !== requestId.current) return;
+        const results = [...response.items, ...(fileSearchEnabled ? (response.files ?? []).slice(0, FILE_RESULT_LIMIT) : [])];
+        setItems(results); setResultQuery(query); setSelected(previous => Math.max(0, Math.min(previous, results.length - 1)));
+        // An empty-query response reports `idle`; keep the independent startup
+        // check result instead of letting that response overwrite `ready` or an
+        // actionable connection error.
+        if (response.fileSearchStatus && query.trim()) setFileSearchStatus(response.fileSearchStatus);
+        setStatus(response.status); setLoading(false);
+      }).catch(error => { if (id === requestId.current) { notify(errorText(error)); setItems([]); setResultQuery(query); setLoading(false); } });
+    }, query.trim() ? SEARCH_DEBOUNCE_MS : 0);
+    return () => {
+      window.clearTimeout(timer);
+      if (requestId.current === id) requestId.current++;
+    };
+  }, [query, revision, bootstrap.preferences.pinyin, fileSearchEnabled, notify]);
+  useEffect(() => {
+    const update = () => setScreenHeight(availableScreenHeight());
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [query]);
+  useEffect(() => {
+    if (!fileSearchEnabled || query.trim() || fileSearchStatus.state !== 'idle' || fileCheckStarted.current) return;
+    fileCheckStarted.current = true;
+    let current = true;
+    request<FileSearchStatus>('check_everything').then(result => {
+      if (current) setFileSearchStatus(result);
+    }).catch(error => {
+      if (current) setFileSearchStatus({ state: 'error', message: errorText(error) });
+    });
+    return () => { current = false; };
+  }, [fileSearchEnabled, fileSearchStatus.state, query]);
   useEffect(() => { focus(); }, [focus]);
   useEffect(() => {
     if (!desktop || !panel.current) return;
     const observer = new ResizeObserver(() => {
       if (!autoResizeEnabled.current) return;
-      const pluginContent = panel.current?.querySelector('.plugin-view.is-embedded');
-      const height = pluginContent ? 622 : panel.current?.scrollHeight;
-      if (height) void request('resize_main', { height: height + 18 }).catch(console.error);
+      if (resizeFrame.current !== null) window.cancelAnimationFrame(resizeFrame.current);
+      resizeFrame.current = window.requestAnimationFrame(() => {
+        resizeFrame.current = null;
+        const pluginContent = panel.current?.querySelector('.plugin-view.is-embedded');
+        const height = pluginContent ? 622 : panel.current?.scrollHeight;
+        if (!height) return;
+        const requestedHeight = height + 18;
+        if (lastResizeHeight.current !== null && Math.abs(lastResizeHeight.current - requestedHeight) < 2) return;
+        lastResizeHeight.current = requestedHeight;
+        void request('resize_main', { height: requestedHeight }).catch(console.error);
+      });
     });
     observer.observe(panel.current);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (resizeFrame.current !== null) window.cancelAnimationFrame(resizeFrame.current);
+      resizeFrame.current = null;
+    };
   }, [Boolean(pluginLaunch)]);
   const open = useCallback(async (entry: Entry) => {
-    if (executeLock.current) return;
+    if (executeLock.current || searchPending) return;
     autoResizeEnabled.current = true;
     executeLock.current = true; setExecuting(true);
     try {
@@ -105,7 +180,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       }
     } catch (error) { notify(errorText(error)); }
     finally { executeLock.current = false; setExecuting(false); }
-  }, [matchedContext, notify, query]);
+  }, [matchedContext, notify, query, searchPending]);
   const matchPastedText = useCallback(async (text: string, preventDefault: () => void, isCurrent: () => boolean = () => true, source: PluginTextContext['source'] = 'paste', mimeType = 'text/plain') => {
     if (!text.trim()) return false;
     autoResizeEnabled.current = true;
@@ -146,8 +221,15 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       .finally(() => { if (id === clipboardRequest.current) clipboardReadPending.current = false; });
   }, [desktop, matchPastedText, notify, pluginLaunch]);
   useEvent<IndexStatus>('index-state', setStatus);
+  useEvent<Preferences>('preferences-changed', preferences => {
+    const enabled = preferences.fileSearchEnabled ?? false;
+    if (enabled === fileSearchEnabled) return;
+    setFileSearchEnabled(enabled);
+    setFileSearchStatus({ state: enabled ? 'idle' : 'disabled', message: null });
+    fileCheckStarted.current = false;
+  });
   useEvent('entries-changed', () => setRevision(value => value + 1));
-  useEvent('launcher-shown', () => { focus(); applyClipboard(); });
+  useEvent('launcher-shown', () => { focus(); applyClipboard(); setScreenHeight(availableScreenHeight()); });
   useEvent<string>('plugin-detached', sessionId => {
     setPluginLaunch(current => current?.activation.sessionId === sessionId ? null : current);
   });
@@ -226,16 +308,42 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
         return;
       }
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
-        event.preventDefault(); if (!shownItems.length) return;
+        event.preventDefault(); if (!navigableItems.length) return;
+        const appCount = appItems.length;
+        const fileStart = appCount;
+        const total = navigableItems.length;
         const columns = grid.current ? getComputedStyle(grid.current).gridTemplateColumns.split(/\s+/).length : 6;
-        const delta = ({ ArrowUp: -columns, ArrowDown: columns, ArrowLeft: -1, ArrowRight: 1 })[event.key]!;
-        setSelected(current => Math.max(0, Math.min(shownItems.length - 1, current + delta)));
+        setSelected(current => {
+          if (current >= fileStart && visibleFiles.length) {
+            if (event.key === 'ArrowUp') return current === fileStart ? Math.max(0, appCount - 1) : current - 1;
+            if (event.key === 'ArrowDown') return Math.min(total - 1, current + 1);
+            if (event.key === 'ArrowLeft') return Math.max(fileStart, current - 1);
+            return Math.min(total - 1, current + 1);
+          }
+          if (event.key === 'ArrowLeft') return Math.max(0, current - 1);
+          if (event.key === 'ArrowRight') return Math.min(Math.max(0, appCount - 1), current + 1);
+          if (event.key === 'ArrowUp') return Math.max(0, current - columns);
+          const nextRow = current + columns;
+          if (nextRow < appCount) return nextRow;
+          return visibleFiles.length ? fileStart : Math.max(0, appCount - 1);
+        });
       }
-      if ((event.key === 'Enter' || event.key === ' ') && shownItems[selected]) { event.preventDefault(); void open(shownItems[selected]); }
+      if ((event.key === 'Enter' || event.key === ' ') && navigableItems[selected]) { event.preventDefault(); void open(navigableItems[selected]); }
     };
     document.addEventListener('keydown', onKey); return () => document.removeEventListener('keydown', onKey);
-  }, [shownItems, selected, pluginLaunch, query, matchedContext, open, notify]);
-  useEffect(() => { grid.current?.querySelector(`[data-index="${selected}"]`)?.scrollIntoView({ block: 'nearest' }); }, [selected]);
+  }, [navigableItems, appItems.length, visibleFiles.length, selected, pluginLaunch, query, matchedContext, open, notify]);
+  useEffect(() => {
+    if (selected >= appItems.length && visibleFiles.length) {
+      const fileIndex = selected - appItems.length;
+      const list = fileList.current;
+      const top = fileIndex * FILE_ROW_HEIGHT;
+      if (list && (top < list.scrollTop || top + FILE_ROW_HEIGHT > list.scrollTop + list.clientHeight)) {
+        list.scrollTop = top;
+      }
+      return;
+    }
+    panel.current?.querySelector<HTMLElement>(`[data-index="${selected}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [selected, appItems.length, visibleFiles.length]);
 
   const settings = async () => { try { if (desktop) await request('open_settings'); else onPreviewSettings(); } catch (error) { notify(errorText(error)); } };
   return <section className="launcher" ref={panel} aria-label="Qtools 搜索">
@@ -262,7 +370,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
           if (matchedContext.kind === 'text') setQuery(matchedContext.value.slice(0, 240));
           setMatchedContext(null); setSelected(0); focus();
         }}><code>{matchedContext.kind === 'text' ? matchedContext.value.replace(/\s+/g, ' ') : `图片 · ${matchedContext.name}`}</code>{matchedContext.kind === 'text' && <Pencil size={13} />}</button>}
-        <input ref={searchInput} className="search-input" placeholder={matchedContext ? '搜索处理插件…' : '搜索应用、快捷入口和插件…'} title="拖动搜索框区域可移动窗口" value={query} aria-label="搜索应用、快捷入口和插件" aria-controls="search-results" autoComplete="off" spellCheck={false} maxLength={240}
+        <input ref={searchInput} className="search-input" placeholder={matchedContext ? '搜索处理插件…' : '搜索应用、文件和插件…'} title="拖动搜索框区域可移动窗口" value={query} aria-label="搜索应用、文件、快捷入口和插件" aria-controls="search-results" autoComplete="off" spellCheck={false} maxLength={240}
           onPaste={event => {
             const text = event.clipboardData.getData('text/plain');
             const id = ++contextRequest.current;
@@ -278,19 +386,41 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
         {query && <button className="icon-button" aria-label="清空搜索" onClick={() => { invalidateClipboardRead(); setQuery(''); setSelected(0); focus(); }}><X size={16} /></button>}
         <button className="icon-button header-settings" aria-label="打开设置" title="设置" onClick={() => void settings()}><BrandLogo /></button>
       </header>
-      <div className="section-label"><span>{matchedContext ? '超级面板' : query.trim() ? '搜索结果' : '历史记录'}</span><span>{loading && !matchedContext ? '搜索中…' : `${shownItems.length} 项`}</span></div>
       {matchedContext?.kind === 'image' && <div className="image-context"><img src={matchedContext.value} alt="待处理图片" /><div><strong>{matchedContext.name}</strong><span>{(matchedContext.size / 1024).toFixed(0)} KB · 图片已载入超级面板</span><a className="button small" href={matchedContext.value} download={matchedContext.name || 'qtools-image.png'}>保存图片副本</a></div></div>}
-      {shownItems.length ? <ul className="app-grid" id="search-results" ref={grid} aria-label={matchedContext ? '匹配到的插件' : query.trim() ? '搜索结果' : '历史记录'}>
-        {shownItems.map((entry, index) => <li key={entry.id} data-index={index} aria-current={selected === index}>
-          <button className={`app-card ${selected === index ? 'selected' : ''}`} title={`${entry.title} · ${entry.subtitle}`} onPointerMove={() => setSelected(index)} onClick={() => void open(entry)} disabled={executing} aria-label={`${entry.title}，${entry.subtitle}`}>
-            <AppIcon entry={entry} /><span className="app-name">{entry.title}</span>
-          </button>
-        </li>)}
-      </ul> : matchedContext?.kind === 'image' ? null : <div className="empty-state" id="search-results" role="status">
-        {status.scanning && !status.count ? <LoaderCircle className="spin" size={25} /> : query.trim() ? <Search size={25} /> : <History size={25} />}
-        <strong>{status.scanning && !status.count ? '正在建立应用列表' : query.trim() ? '没有找到匹配项' : '还没有使用记录'}</strong>
-        <span>{query.trim() ? '试试名称、拼音或首字母，也可以添加快捷入口。' : '搜索并打开应用或插件后，会显示在这里。'}</span>
-      </div>}
+      <div id="search-results" className="search-results" aria-busy={searchPending}>
+      {appItems.length > 0 && <section className="result-group" aria-label="应用结果">
+        <ul className="app-grid" ref={grid} aria-label={matchedContext ? '匹配到的插件' : query.trim() ? '应用搜索结果' : '历史记录'}>
+          {appItems.map((entry, index) => <li key={entry.id} data-index={index} aria-current={selected === index}>
+            <button className={`app-card ${selected === index ? 'selected' : ''}`} title={`${entry.title} · ${entry.subtitle}`} onPointerMove={() => setSelected(index)} onClick={() => void open(entry)} disabled={executing || searchPending} aria-label={`${entry.title}，${entry.subtitle}`}>
+              <AppIcon entry={entry} /><span className="app-name">{entry.title}</span>
+            </button>
+          </li>)}
+        </ul>
+      </section>}
+      {showFileStatus && <div className={`file-search-status ${fileSearchStatus.state}`} role="status" title={fileSearchStatus.message ?? undefined}>
+          {fileSearchStatus.state === 'indexing' ? <LoaderCircle className="spin" size={14} /> : <AlertCircle size={14} />}
+          <span>{fileSearchStatus.message}</span>
+          {(fileSearchStatus.state === 'ipc-unavailable' || fileSearchStatus.state === 'error') && <>
+            <button type="button" className="file-search-action" onClick={() => setRevision(value => value + 1)} aria-label="重新检测 Everything"><RefreshCw size={12} />重新检测</button>
+            <button type="button" className="file-search-action" onClick={() => void request('open_everything_download').catch(error => notify(errorText(error)))}><Download size={12} />下载 Everything</button>
+          </>}
+        </div>}
+      {showFileSection && <section className="file-search-section" aria-label="文件搜索结果">
+        <ul className="file-result-list" ref={fileList} style={{ maxHeight: fileListMaxHeight }} aria-label="文件和目录">
+          {fileItems.map((entry, index) => {
+            const itemIndex = appItems.length + index;
+            const extension = entry.kind === 'directory' ? '目录' : entry.title.lastIndexOf('.') > 0 ? entry.title.slice(entry.title.lastIndexOf('.') + 1).toUpperCase() : '文件';
+            return <li key={entry.id} data-index={itemIndex} aria-current={selected === itemIndex}>
+              <button type="button" className={`file-result-row ${selected === itemIndex ? 'selected' : ''}`} title={`${entry.title} · ${entry.subtitle}`} onPointerMove={() => setSelected(itemIndex)} onClick={() => void open(entry)} disabled={executing || searchPending} aria-label={`${entry.kind === 'directory' ? '目录' : '文件'}：${entry.title}，${entry.subtitle}`}>
+                <AppIcon entry={entry} />
+                <span className="file-result-copy"><span className="file-result-name"><SearchHighlight text={entry.title} query={resultQuery} /></span><span className="file-result-path"><SearchHighlight text={entry.subtitle} query={resultQuery} /></span></span>
+                <span className="file-result-type">{extension}</span>
+              </button>
+            </li>;
+          })}
+        </ul>
+      </section>}
+      </div>
       {(status.error || status.shortcutError) && <button className="index-warning" onClick={() => void settings()}><AlertCircle size={14} /><span>{status.error || status.shortcutError}</span><ArrowUpRight size={13} /></button>}
     </>}
   </section>;

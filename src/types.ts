@@ -34,6 +34,7 @@ export interface Preferences {
   hideOnBlur: boolean;
   autostart: boolean;
   pinyin: boolean;
+  fileSearchEnabled: boolean;
   screen: 'mouse' | 'last';
 }
 export interface IndexStatus {
@@ -49,7 +50,8 @@ export interface Bootstrap {
   version: string;
   mainWindowSizeSaved?: boolean;
 }
-export interface SearchResponse { requestId: number; items: Entry[]; status: IndexStatus }
+export interface FileSearchStatus { state: 'idle' | 'ready' | 'indexing' | 'ipc-unavailable' | 'unavailable' | 'unsupported' | 'error' | 'disabled'; message: string | null }
+export interface SearchResponse { requestId: number; items: Entry[]; files: Entry[]; fileSearchStatus: FileSearchStatus; status: IndexStatus }
 export interface ShortcutInput { id?: string; title: string; kind: 'file' | 'directory' | 'url'; target: string; aliases: string[] }
 export interface ShortcutDropItem {
   key: string;
