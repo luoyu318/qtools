@@ -1,31 +1,121 @@
+![Qtools 品牌横幅：想到，即可到达。](docs/assets/readme/qtools-banner.png)
+
 # Qtools
 
-以全局搜索框为入口的 Windows 桌面效率工具，提供应用启动、快捷入口和插件扩展。
+一个以搜索框为入口的 Windows 桌面效率工具，让应用、文件和小工具随叫随到。
 
-桌面程序已具备应用搜索与启动、可拖入文件的快捷入口、设置、历史记录和插件管理。所有文本处理、联网、文件/图片处理及可信本机扩展均通过插件提供。插件平台 0.2.0 在保留 v1 文本插件兼容的基础上，增加 v2 资源授权、联网、文件/图片、可信本机工具、SDK 与开发 CLI；实施和验收状态见任务清单。
+Windows x64 · v0.2.0 · 本地优先 · 插件扩展
 
-## 项目文档与原型
+**[下载 Windows 版](#下载) · [快速开始](#快速开始) · [功能一览](#功能一览) · [插件扩展](#插件扩展) · [开发与文档](#开发与文档)**
 
-- [产品与技术设计方案](docs/product-design.md)：范围、交互、架构、数据、接口、迭代顺序与验收标准。
-- [Qtools 插件协议 v1 / v2](docs/plugin-protocol.md)：清单、隔离通道、权限、安全边界与生命周期。
-- [插件平台开发方案](docs/plugin-development-plan.md)：联网、任意用户文件访问、原生执行等能力的设计与授权开放。
-- [插件开发任务清单与验收记录](docs/plugin-development-tasks.md)：逐项实施状态、证据与 Windows 交付。
-- [插件开发指南](docs/plugins/developer-guide.md)：从零生成模板、SDK、API、资源授权、打包和调试。
-- [Agent 插件开发 skill](skills/qtools-plugin-dev/SKILL.md)：供 agent 按真实 SDK/CLI 开发并交付插件，附独立开发工具包、类型与 Schema。
-- [插件平台 0.2.0 验收报告](docs/plugins/acceptance-2026-12-04.md)：54 项任务的验证映射、Windows 交付及实际验证边界。
-- [插件隔离验证实验页](docs/plugin-lab/index.html)：运行两个 sandbox 插件会话，验证隔离、权限和上下文边界。
-- [Base64 插件 MVP 示例](plugins/base64/README.md)：可安装的 `.qplugin`，覆盖 UTF-8 编解码、搜索激活和超级面板文本上下文。
-- [v2 插件示例](plugins/README.md)：偏好、联网、文件批处理、文件上传和可信本机程序。
-- [可点击交互原型](docs/prototype/index.html)：直接用浏览器打开，不需要安装依赖或启动开发服务。
+按下 `Alt + Space`，输入应用名、拼音或首字母，再按回车。从打开微信，到找到工作文件，再到唤起插件，都从同一个搜索框开始。
 
-原型首页只展示历史记录，输入关键词后切换为搜索结果，统一采用方块布局，支持四向选择。另可体验主题切换、设置导航和插件管理页面。系统快捷键、应用索引、应用启动和系统配置均为演示，不会改变本机设置。
+## 下载
 
-## 实施进度
+当前版本：[v0.2.0](https://gitee.com/luoyu318/qtools/releases/tag/v0.2.0)，适用于 Windows x64。
 
-1. V0.1 核心链路已实现：快捷键、搜索面板、应用索引与启动、自定义入口、历史记录、托盘和设置。
-2. V0.2 核心链路已实现：插件管理、安装审查、权限授权、嵌入式运行和独立插件窗口。
-3. 插件平台 0.2.0：v1 兼容与 v2 能力扩展共同维护，完整开发与验收进展记录在 [任务清单](docs/plugin-development-tasks.md)。
+| 下载 | 适合谁 | 大小 |
+| --- | --- | --- |
+| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.2.0/Qtools_0.2.0_x64-setup.exe) | 希望通过安装程序完成安装。 | 4.51 MiB |
+| [免安装 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.2.0/Qtools_0.2.0_x64-portable.zip) | 希望解压后直接运行。 | 6.20 MiB |
 
-项目使用 Tauri 2、Rust、React、TypeScript 和 SQLite。
+[SHA256 校验文件](https://gitee.com/luoyu318/qtools/releases/download/v0.2.0/SHA256SUMS.txt) · [构建信息](https://gitee.com/luoyu318/qtools/releases/download/v0.2.0/build-info.json) · [发行说明](https://gitee.com/luoyu318/qtools/releases/tag/v0.2.0)
 
-插件开发：`npm ci` 后运行 `npm run plugin -- init ../my-plugin --id dev.example.my-plugin`；`npm run plugin:test` 验证 SDK/CLI；`npm run plugin:examples` 从源码同步并打包 v2 示例。浏览器开发预览只模拟低权限功能，真实权限与 Windows 操作在桌面宿主中验收。
+## 界面预览
+
+> 以下为界面示意，使用示例数据。
+
+### 应用与快捷入口
+
+名称、拼音、首字母和别名都能搜。方向键选择，回车打开，常用入口留在历史里。
+
+![应用与快捷入口界面示意](docs/assets/readme/launcher.png)
+
+### 文件搜索
+
+接入 Everything，在同一面板搜索文件名和路径；应用与文件分组展示。
+
+![Everything 文件搜索界面示意](docs/assets/readme/file-search.png)
+
+### 插件工具
+
+安装需要的 `.qplugin`，把文本转换、文件处理和联网等能力带进来。
+
+![Base64 文本转换插件界面示意](docs/assets/readme/plugin.png)
+
+## 功能一览
+
+| 功能 | 可以做什么 |
+| --- | --- |
+| 应用启动 | 用名称、拼音、首字母或别名搜索应用，键盘选择并启动。 |
+| 文件搜索 | 通过 Everything 搜索文件名和路径，直接打开目标。 |
+| 快捷入口 | 为文件、文件夹、便携程序和网址添加入口；支持拖入文件和目录，设置名称与别名。 |
+| 插件扩展 | 安装本地插件，在搜索面板内使用，或切换到独立窗口。 |
+| 权限管理 | 逐项批准插件能力与资源范围，随时查看或撤销授权。 |
+| 个性化 | 设置深浅色、预设皮肤、主题色和呼出快捷键，保留本机使用记录。 |
+
+## 快速开始
+
+### 1. 下载并启动
+
+在 [下载](#下载) 中选择安装版或免安装版。安装版双击 EXE 完成安装；免安装版完整解压后，运行文件夹中的 `Qtools.exe`。
+
+运行需要 WebView2。免安装版请保留与 EXE 同目录的 `Everything64.dll` 和许可证文件，供文件搜索使用。
+
+### 2. 呼出、搜索、打开
+
+按 `Alt + Space` 呼出面板，输入应用名或拼音首字母，例如用 `wx` 搜索微信。使用方向键选择，按回车打开；`Esc` 逐层返回或清空输入，输入为空时隐藏面板。
+
+在「设置 → 通用」可以修改快捷键、开机启动和显示位置；在「设置 → 主题与外观」调整界面。
+
+### 3. 添加常用入口和工具
+
+在「设置 → 快捷入口」添加常用文件、目录、便携程序或网址，也可以把文件和文件夹拖入添加区域。在「设置 → 插件管理」安装所需插件。
+
+想搜索本机文件？运行标准版或 Portable 版 Everything，保持后台运行并启用 IPC，再到「设置 → 搜索」开启「搜索文件名」。Lite 版不支持 SDK 搜索。
+
+> Everything 是可选依赖，文件搜索默认关闭。它搜索文件名和路径，不检索文件内容；应用、快捷入口和插件搜索可独立使用。
+
+## 插件扩展
+
+在「设置 → 插件管理」选择「安装本地插件」，打开 `.qplugin` 包，查看用途并选择权限。安装后，从搜索框查找插件命令。
+
+- **按需安装**：Base64 编解码、文件批处理和联网等能力由插件提供，示例见 [插件目录](plugins/README.md)。
+- **范围可控**：能力开关之外，文件、网络和程序执行还需批准具体资源范围。支持一次性、会话和持久授权，可随时撤销。
+- **更新沿用**：同一插件 ID 更新时保留启用状态，默认沿用新版仍声明的已有权限；v2 插件保留未过期的持久资源范围。新增权限默认关闭，新增范围需单独批准。
+- **配置保留**：更新继续使用原有插件存储；数据格式不兼容时，需要确认备份后重置。一次性、会话和已过期授权不会继承。
+
+设置、快捷入口、使用记录和插件数据保存在本机。使用记录保存已执行入口的次数与时间，不保存原始搜索词。
+
+## 开发与文档
+
+Qtools 使用 Tauri 2、Rust、React、TypeScript 和 SQLite。准备 Node.js、Rust、Windows C++ 构建工具和 WebView2 后，获取本仓库源码，在项目根目录执行：
+
+```sh
+npm ci
+npm run desktop
+```
+
+构建 Windows 安装程序：
+
+```sh
+npm run desktop:build
+```
+
+安装程序生成在 `src-tauri/target/release/bundle/nsis/`。如自行整理免安装版，请保留 EXE 同目录的 `Everything64.dll`，供文件搜索使用。
+
+浏览器开发预览可运行 `npm run dev`。系统快捷键、应用索引、文件操作和真实插件权限需要在桌面版验证。
+
+| 文档 | 内容 |
+| --- | --- |
+| [插件开发指南](docs/plugins/developer-guide.md) | 模板、SDK、API、打包与调试。 |
+| [插件示例](plugins/README.md) · [Base64 示例](plugins/base64/README.md) | 从现有的小工具开始。 |
+| [插件协议 v1 / v2](docs/plugin-protocol.md) | 清单、权限、隔离通道与生命周期。 |
+| [Agent 插件开发 skill](skills/qtools-plugin-dev/SKILL.md) | 按真实 SDK/CLI 开发插件，含独立工具包。 |
+| [产品与技术设计](docs/product-design.md) | 产品范围、交互、架构和数据设计。 |
+| [插件平台开发方案](docs/plugin-development-plan.md) | 能力扩展与资源授权设计。 |
+| [任务清单与验收记录](docs/plugin-development-tasks.md) | 实施进度、验证证据和 Windows 交付。 |
+| [0.2.0 验收报告](docs/plugins/acceptance-2026-12-04.md) | 任务与验证结果的对应关系。 |
+| [插件隔离实验页](docs/plugin-lab/index.html) · [交互原型](docs/prototype/index.html) | 下载到本地后用浏览器打开。 |
+
+开发插件：`npm run plugin -- init ../my-plugin --id dev.example.my-plugin`。运行 `npm run plugin:test` 验证 SDK/CLI，`npm run plugin:examples` 打包 v2 示例。

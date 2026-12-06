@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="520" viewBox="0 0 1440 520" role="img" aria-labelledby="title desc">
+  <title id="title">Qtools — 想到，即可到达。</title>
+  <desc id="desc">紫罗兰色 Q 标志、深色品牌横幅，以及 Alt 与 Space 快捷键。</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1440" y2="520" gradientUnits="userSpaceOnUse"><stop stop-color="#1e1f28"/><stop offset="1" stop-color="#15151b"/></linearGradient>
+    <linearGradient id="wash" x1="720" y1="520" x2="1380" y2="20" gradientUnits="userSpaceOnUse"><stop stop-color="#8871e8" stop-opacity="0"/><stop offset="1" stop-color="#8871e8" stop-opacity=".12"/></linearGradient>
+    <linearGradient id="key" x1="0" y1="0" x2="0" y2="120" gradientUnits="userSpaceOnUse"><stop stop-color="#41414f"/><stop offset="1" stop-color="#2c2c37"/></linearGradient>
+    <pattern id="grid" width="27" height="27" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".9" fill="#b7afdc" opacity=".2"/></pattern>
+    <filter id="shadow" x="-50%" y="-50%" width="200%" height="220%"><feDropShadow dx="0" dy="15" stdDeviation="14" flood-color="#000" flood-opacity=".22"/></filter>
+  </defs>
+  <rect width="1440" height="520" rx="24" fill="url(#bg)"/>
+  <path d="M750 0h666a24 24 0 0 1 24 24v472a24 24 0 0 1-24 24H750Z" fill="url(#wash)"/>
+  <path d="M840 0h576a24 24 0 0 1 24 24v472a24 24 0 0 1-24 24H840Z" fill="url(#grid)"/>
+  <circle cx="1165" cy="250" r="192" fill="none" stroke="#a18bff" stroke-opacity=".08"/>
+  <circle cx="1165" cy="250" r="245" fill="none" stroke="#a18bff" stroke-opacity=".06"/>
+  <circle cx="1165" cy="250" r="302" fill="none" stroke="#a18bff" stroke-opacity=".04"/>
+  <g transform="translate(78 72) scale(.0957)">
+    <rect width="1024" height="1024" rx="228" fill="#1d1d1f" stroke="#575260" stroke-width="7"/>
+    <path fill="#f5f5f5" d="M782.63 675.15A316 316 0 1 0 675.15 782.63L588.31 695.79A199 199 0 1 1 695.79 588.31Z"/>
+    <rect width="290" height="82" rx="41" fill="#a18bff" transform="translate(605.34 547.36) rotate(45)"/>
+  </g>
+  <g font-family="Inter, Segoe UI, Microsoft YaHei, sans-serif">
+    <text x="200" y="149" fill="#faf9ff" font-size="82" font-weight="650" letter-spacing="-4">Qtools<tspan fill="#a18bff">.</tspan></text>
+    <text x="80" y="267" fill="#faf9ff" font-size="45" font-weight="600" letter-spacing="2">想到，即可到达。</text>
+    <text x="82" y="317" fill="#a5a2b5" font-size="22">一个搜索框，让桌面上的事更顺手。</text>
+    <g transform="translate(82 414)"><circle cx="4" cy="0" r="4" fill="#aa97f0"/><text x="21" y="5" font-size="13" letter-spacing="2.1" fill="#b9b5c7">WINDOWS · LOCAL FIRST · EXTENSIBLE</text></g>
+    <g transform="translate(977 119) rotate(-9 94 68)" filter="url(#shadow)">
+      <rect y="9" width="166" height="132" rx="23" fill="#202029" stroke="#5c566d"/><rect width="166" height="128" rx="23" fill="url(#key)" stroke="#6c637d"/><rect x="12" y="10" width="142" height="99" rx="16" fill="#41414e" stroke="#888091" stroke-opacity=".25"/><text x="82" y="74" text-anchor="middle" fill="#f5f1ff" font-size="32">Alt</text>
+    </g>
+    <text x="1170" y="212" font-size="30" fill="#a18bff" opacity=".8">+</text>
+    <g transform="translate(1070 275) rotate(7 143 62)" filter="url(#shadow)">
+      <rect y="9" width="264" height="113" rx="21" fill="#202029" stroke="#5c566d"/><rect width="264" height="110" rx="21" fill="url(#key)" stroke="#6c637d"/><rect x="12" y="9" width="240" height="84" rx="14" fill="#41414e" stroke="#888091" stroke-opacity=".25"/><text x="132" y="65" text-anchor="middle" fill="#f5f1ff" font-size="28">Space</text>
+    </g>
+    <path d="M893 329c-1 59 65 97 130 83" fill="none" stroke="#a18bff" stroke-width="2" stroke-linecap="round" stroke-dasharray="4 7" opacity=".5"/><path d="m1009 403 15 8-10 12" fill="none" stroke="#a18bff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity=".6"/>
+    <text x="1078" y="457" fill="#8d879f" font-size="12" letter-spacing="2.6">YOUR NEXT MOVE, CLOSER.</text>
+  </g>
+</svg>
