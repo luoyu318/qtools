@@ -16,8 +16,8 @@ Windows x64 · v0.3.0 · 本地优先 · 插件扩展
 
 | 下载 | 适合谁 | 大小 |
 | --- | --- | --- |
-| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/Qtools_0.3.0_x64-setup.exe) | 希望通过安装程序完成安装。 | 4.65 MiB |
-| [免安装 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/Qtools_0.3.0_x64-portable.zip) | 希望解压后直接运行。 | 6.35 MiB |
+| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/Qtools_0.3.0_x64-setup.exe) | 希望通过安装程序完成安装。 | 4.60 MiB |
+| [免安装 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/Qtools_0.3.0_x64-portable.zip) | 希望解压后直接运行。 | 6.10 MiB |
 
 [SHA256 校验文件](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/SHA256SUMS.txt) · [构建信息](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/build-info.json) · [发行说明](https://gitee.com/luoyu318/qtools/releases/tag/v0.3.0)
 
