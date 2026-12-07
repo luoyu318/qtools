@@ -259,6 +259,10 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
     channel.port1.start();
     stateChannel.port1.onmessage = event => {
       const message = event.data;
+      if (message?.event === 'runtime.escape') {
+        if (!detached && !moving.current && !pendingConsent.current && !nativeConfirming.current) close();
+        return;
+      }
       if (message?.event === 'runtime.report' && message.payload && typeof message.payload === 'object') {
         const { kind, name: errorName, source: sourceFile, line, column, level, argumentCount } = message.payload;
         void request('record_plugin_diagnostic', { sessionId: launch.activation.sessionId, payload: { kind, name: errorName, source: sourceFile, line, column, level, argumentCount } }).catch(() => {});
@@ -272,12 +276,12 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
       else pending.reject(new Error(typeof message.error === 'string' ? message.error : '插件界面迁移失败。'));
     };
     stateChannel.port1.start();
-    frame.current?.contentWindow?.postMessage({ type: 'qtools:state-init' }, '*', [stateChannel.port2]);
+    frame.current?.contentWindow?.postMessage({ type: 'qtools:state-init', escapeToHost: !detached }, '*', [stateChannel.port2]);
     frame.current?.contentWindow?.postMessage({ type: 'qtools:init', protocol }, '*', [channel.port2]);
     startupTimer.current = setTimeout(() => {
       if (!ready.current && !closed.current) close('插件启动超时，入口脚本没有完成与 Qtools 的连接。');
     }, 10_000);
-  }, [close, handleRequest, launch.activation.sessionId, protocol]);
+  }, [close, detached, handleRequest, launch.activation.sessionId, protocol]);
 
   const detach = async () => {
     if (!ready.current || closed.current || moving.current) return;

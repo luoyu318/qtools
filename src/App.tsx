@@ -26,9 +26,14 @@ export function App() {
   useEvent<string>('launch-error', notify);
   useEvent<{ title: string; message: string }>('plugin-notify', value => notify(`${value.title}：${value.message}`));
   useEffect(() => {
+    const suppressContextMenu = (event: MouseEvent) => event.preventDefault();
+    document.addEventListener('contextmenu', suppressContextMenu, true);
     document.body.classList.toggle('browser-preview', !desktop);
     request<Bootstrap>('bootstrap').then(setBootstrap).catch(error => setFatal(errorText(error)));
-    return () => clearTimeout(toastTimer.current);
+    return () => {
+      document.removeEventListener('contextmenu', suppressContextMenu, true);
+      clearTimeout(toastTimer.current);
+    };
   }, []);
   useEffect(() => {
     if (!desktop || !detachedPluginSessionId) return;

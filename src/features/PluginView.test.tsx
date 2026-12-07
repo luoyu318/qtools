@@ -152,21 +152,27 @@ describe('PluginView header interactions and lifecycle', () => {
       holdSnapshot: false,
       restore: undefined as (() => void) | undefined,
       pluginPort: null as MemoryPort | null,
+      statePort: null as MemoryPort | null,
+      escapeToHost: false,
       protocol: 'qtools.plugin/1',
     };
     framePostMessage.mockImplementation((...args: unknown[]) => {
-      const [message, , ports] = args as [{ type?: string; protocol?: string }, unknown, MemoryPort[]];
-      if (message?.type === 'qtools:state-init') ports[0].onmessage = ({ data }) => {
-        const request = data as { id: string; method: string; state?: unknown };
-        runtime.stateCalls.push(request);
-        const error = request.method === 'snapshot' ? runtime.snapshotError : request.method === 'restore' ? runtime.restoreError : '';
-        const reply = () => ports[0].postMessage(error
-          ? { id: request.id, ok: false, error }
-          : { id: request.id, ok: true, ...(request.method === 'snapshot' ? { state: runtime.snapshot } : {}) });
-        if (request.method === 'snapshot' && runtime.holdSnapshot) return;
-        if (request.method === 'restore' && runtime.holdRestore) runtime.restore = reply;
-        else reply();
-      };
+      const [message, , ports] = args as [{ type?: string; protocol?: string; escapeToHost?: boolean }, unknown, MemoryPort[]];
+      if (message?.type === 'qtools:state-init') {
+        runtime.statePort = ports[0];
+        runtime.escapeToHost = message.escapeToHost === true;
+        ports[0].onmessage = ({ data }) => {
+          const request = data as { id: string; method: string; state?: unknown };
+          runtime.stateCalls.push(request);
+          const error = request.method === 'snapshot' ? runtime.snapshotError : request.method === 'restore' ? runtime.restoreError : '';
+          const reply = () => ports[0].postMessage(error
+            ? { id: request.id, ok: false, error }
+            : { id: request.id, ok: true, ...(request.method === 'snapshot' ? { state: runtime.snapshot } : {}) });
+          if (request.method === 'snapshot' && runtime.holdSnapshot) return;
+          if (request.method === 'restore' && runtime.holdRestore) runtime.restore = reply;
+          else reply();
+        };
+      }
       if (message?.type === 'qtools:init') {
         runtime.pluginPort = ports[0];
         runtime.protocol = message.protocol || 'qtools.plugin/1';
@@ -372,6 +378,65 @@ describe('PluginView header interactions and lifecycle', () => {
     const actions = container.querySelector('.plugin-header-actions')!;
     expect(actions.contains(button('独立窗口'))).toBe(true);
     expect(container.querySelector('.window-controls')).toBeNull();
+  });
+
+  it('returns from an embedded frame through the host Escape transport and ends its session once', async () => {
+    const runtime = simulateRuntime();
+    await mount(); await becomeReady();
+    expect(runtime.escapeToHost).toBe(true);
+    await act(async () => { runtime.statePort!.postMessage({ event: 'runtime.escape' }); });
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(api.request).toHaveBeenCalledWith('end_plugin_session', { sessionId: launch.activation.sessionId });
+    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.dispose', payload: { reason: 'closed' } }));
+    await act(async () => { runtime.statePort!.postMessage({ event: 'runtime.escape' }); });
+    await unmount();
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(api.request.mock.calls.filter(([command]) => command === 'end_plugin_session')).toHaveLength(1);
+  });
+
+  it('allows Escape to leave an embedded plugin while its startup is pending', async () => {
+    await mount(); await loadFrame();
+    const [, , ports] = framePostMessage.mock.calls.find(([message]) => message.type === 'qtools:state-init')!;
+    await act(async () => { (ports[0] as MemoryPort).postMessage({ event: 'runtime.escape' }); });
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(api.request).toHaveBeenCalledWith('end_plugin_session', { sessionId: launch.activation.sessionId });
+  });
+
+  it('does not close detached plugins or accept Escape from unrelated window messages', async () => {
+    const runtime = simulateRuntime();
+    await mount(true); await becomeReady();
+    expect(runtime.escapeToHost).toBe(false);
+    await act(async () => {
+      runtime.statePort!.postMessage({ event: 'runtime.escape' });
+      window.dispatchEvent(new MessageEvent('message', { data: { event: 'runtime.escape' } }));
+    });
+    expect(onBack).not.toHaveBeenCalled();
+    expect(api.request.mock.calls.some(([command]) => command === 'end_plugin_session')).toBe(false);
+  });
+
+  it('ignores frame Escape while a window transfer is in progress', async () => {
+    const runtime = simulateRuntime();
+    await mount(); await becomeReady();
+    await press(button('独立窗口'));
+    await act(async () => { runtime.statePort!.postMessage({ event: 'runtime.escape' }); });
+    expect(onBack).not.toHaveBeenCalled();
+    expect(api.request.mock.calls.some(([command]) => command === 'end_plugin_session')).toBe(false);
+    expect(container.querySelector('.plugin-moving')).not.toBeNull();
+  });
+
+  it('keeps frame Escape from dismissing host consent and lets dialog Escape reject the request', async () => {
+    const runtime = simulateRuntime();
+    await mount(false, false, v2Launch([{ id: 'storage', reason: '保存插件偏好' }]));
+    await becomeReady();
+    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '1', method: 'permissions.request', params: { permission: 'storage' } }); });
+    await act(async () => { runtime.statePort!.postMessage({ event: 'runtime.escape' }); });
+    const dialog = container.querySelector('[role=dialog]')!;
+    expect(dialog).not.toBeNull();
+    expect(onBack).not.toHaveBeenCalled();
+    await act(async () => { dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+    expect(container.querySelector('[role=dialog]')).toBeNull();
+    expect(onBack).not.toHaveBeenCalled();
+    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ id: '1', ok: false, error: expect.objectContaining({ code: 'E_PERMISSION_DENIED' }) }));
   });
 
   it('shows native controls without a return-to-main action in a detached window', async () => {

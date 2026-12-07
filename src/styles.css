@@ -8,10 +8,12 @@
 
 /* Keep the launcher compact and neutral: fixed 90px app tiles, no drag cursor or dividers. */
 .app-grid{grid-auto-flow:column;grid-template-columns:none;grid-template-rows:90px;grid-auto-columns:90px;grid-auto-rows:90px;justify-content:start;gap:6px;max-height:none;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.app-grid.is-history{grid-auto-flow:row;grid-template-rows:none;overflow:hidden}
 .app-grid::-webkit-scrollbar{display:none}
 .app-grid li,.app-card{width:90px;height:90px;aspect-ratio:auto}
 .result-group{padding-top:6px}
 .search-header,.search-input{cursor:default}
+.search-input::placeholder{font-weight:400}
 .search-header:after{display:none}
 .launcher-footer{display:none}
 
@@ -30,6 +32,16 @@
 
 .image-context{display:flex;align-items:center;gap:18px;margin:0 22px 18px;padding:14px;border:1px solid var(--border);border-radius:10px;background:var(--subtle)}.image-context img{display:block;max-width:240px;max-height:180px;object-fit:contain;border-radius:7px;background:var(--bg)}.image-context>div{display:flex;min-width:0;flex-direction:column;align-items:flex-start;gap:10px}.image-context strong{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}.image-context span{font-size:10px;color:var(--muted)}@media(max-width:560px){.image-context{align-items:flex-start;flex-direction:column}.image-context img{max-width:100%}}
 .launcher{border:1px solid var(--border);border-radius:12px}.window-controls{display:flex;align-items:center;gap:3px;flex-shrink:0}.window-controls button{width:30px;height:28px;display:grid;place-items:center;border-radius:6px;color:var(--muted)}.window-controls button:hover{background:var(--hover);color:var(--text)}.window-controls button.window-close:hover{background:#e5484d;color:#fff}.search-header{padding-right:12px}.search-header .window-controls{margin-left:2px}.settings-heading{align-items:flex-start}.settings-heading .window-controls{margin:-8px -10px 0 0}.browser-preview .launcher{width:min(800px,calc(100% - 32px))}
+
+/* Host surfaces keep labels fixed while preserving editing inside text controls. */
+#root{-webkit-user-select:none;user-select:none}
+input,textarea,[contenteditable]:not([contenteditable=false]){-webkit-user-select:text;user-select:text}
+
+/* Settings titles stay neutral across skins and readable in the dark theme. */
+.settings-shell{--settings-title:#000}
+:root[data-theme=dark] .settings-shell{--settings-title:var(--text)}
+.settings-sidebar nav button{color:var(--settings-title)}
+.settings-shell :is(h1,h2,h3),.settings-shell :is(.setting-name,.field-label,.settings-brand strong,.theme-skin-copy strong,.entry-copy strong,.index-summary strong){color:var(--settings-title)}
 
 /* Appearance settings */
 :root{--accent:var(--qtools-accent,#695cdb)}
@@ -250,9 +262,10 @@
 .file-result-row .app-icon svg{width:18px;height:18px}
 .file-result-copy{display:flex;flex:1;min-width:0;flex-direction:column;gap:3px}
 .file-result-name,.file-result-path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.file-result-name{font-size:11px;color:var(--text)}
-.file-result-path{font-size:9px;color:var(--muted)}
-.file-result-type{min-width:45px;text-align:right;color:var(--muted);font-size:9px}
+.file-result-name{font-size:12px;color:var(--text)}
+.file-result-path{font-size:9px;color:#262626}
+.file-result-type{min-width:45px;text-align:right;color:#262626;font-size:9px}
+:root[data-theme=dark] :is(.file-result-path,.file-result-type){color:var(--muted)}
 .search-highlight{background:transparent;color:var(--accent);font-weight:650}
 .search-results[aria-busy=true] .app-card:disabled,.search-results[aria-busy=true] .file-result-row:disabled{opacity:1}
 @media(max-width:560px){.file-result-type{display:none}.file-result-row{gap:8px}}

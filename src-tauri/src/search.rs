@@ -120,7 +120,7 @@ pub fn search(
     matches
         .into_iter()
         .take(if query.is_empty() {
-            limit.min(5)
+            limit
         } else {
             limit.min(120)
         })
@@ -228,5 +228,28 @@ mod tests {
             ]
         );
         assert!(search(&indexed, &HashMap::new(), "", 20, true).is_empty());
+    }
+
+    #[test]
+    fn history_can_fill_two_rows_and_respects_the_requested_limit() {
+        let indexed: Vec<_> = (0..30)
+            .map(|index| IndexedEntry::new(entry(&format!("app:{index}"), "应用", "app", &[])))
+            .collect();
+        let usage: HashMap<_, _> = (0..30)
+            .map(|index| {
+                (
+                    format!("app:{index}"),
+                    Usage {
+                        last_used: index + 1,
+                        count: 1,
+                    },
+                )
+            })
+            .collect();
+        let result = search(&indexed, &usage, "", 14, true);
+        assert_eq!(result.len(), 14);
+        assert_eq!(result.first().unwrap().id, "app:29");
+        assert_eq!(result.last().unwrap().id, "app:16");
+        assert_eq!(search(&indexed, &usage, "", usize::MAX, true).len(), 30);
     }
 }

@@ -4,7 +4,7 @@
 
 一个以搜索框为入口的 Windows 桌面效率工具，让应用、文件和小工具随叫随到。
 
-Windows x64 · v0.3.0 · 本地优先 · 插件扩展
+Windows x64 · v0.3.1 · 本地优先 · 插件扩展
 
 **[下载 Windows 版](#下载) · [下载插件](https://gitee.com/luoyu318/qtools-plugins/releases) · [快速开始](#快速开始) · [功能一览](#功能一览) · [插件扩展](#插件扩展) · [开发与文档](#开发与文档)**
 
@@ -12,14 +12,14 @@ Windows x64 · v0.3.0 · 本地优先 · 插件扩展
 
 ## 下载
 
-当前版本：[v0.3.0](https://gitee.com/luoyu318/qtools/releases/tag/v0.3.0)，适用于 Windows x64。
+当前版本：[v0.3.1](https://gitee.com/luoyu318/qtools/releases/tag/v0.3.1)，适用于 Windows x64。查看[本次更新](docs/releases/v0.3.1.md)。
 
 | 下载 | 适合谁 | 大小 |
 | --- | --- | --- |
-| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/Qtools_0.3.0_x64-setup.exe) | 希望通过安装程序完成安装。 | 4.60 MiB |
-| [免安装 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/Qtools_0.3.0_x64-portable.zip) | 希望解压后直接运行。 | 6.10 MiB |
+| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.3.1/Qtools_0.3.1_x64-setup.exe) | 希望通过安装程序完成安装。 | 4.60 MiB |
+| [免安装 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.3.1/Qtools_0.3.1_x64-portable.zip) | 希望解压后直接运行。 | 6.34 MiB |
 
-[SHA256 校验文件](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/SHA256SUMS.txt) · [构建信息](https://gitee.com/luoyu318/qtools/releases/download/v0.3.0/build-info.json) · [发行说明](https://gitee.com/luoyu318/qtools/releases/tag/v0.3.0)
+[SHA256 校验文件](https://gitee.com/luoyu318/qtools/releases/download/v0.3.1/SHA256SUMS.txt) · [构建信息](https://gitee.com/luoyu318/qtools/releases/download/v0.3.1/build-info.json) · [发行说明](https://gitee.com/luoyu318/qtools/releases/tag/v0.3.1)
 
 ## 界面预览
 
@@ -82,7 +82,7 @@ Windows x64 · v0.3.0 · 本地优先 · 插件扩展
 
 插件仓库目前提供 **JSON 工具、URL 工具、JWT 解码、翻译工具**，可查看各插件的功能、权限与使用说明，并在发行页下载 `.qplugin` 安装包。
 
-下载后无需解压，在「设置 → 插件管理」选择「安装本地插件」，打开 `.qplugin` 包，查看用途并选择权限。安装后，从搜索框查找插件命令。文件名带 `-source.zip` 的是开发用源码包，不能作为插件安装。
+下载后无需解压，在「设置 → 插件管理」选择「安装本地插件」，打开 `.qplugin` 包，在当前页面的预览弹窗中查看用途并选择权限。安装后，从搜索框查找插件命令。文件名带 `-source.zip` 的是开发用源码包，不能作为插件安装。
 
 ### 从仓库安装与跟踪更新
 

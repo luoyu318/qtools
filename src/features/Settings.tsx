@@ -32,6 +32,7 @@ export function SettingsView({ bootstrap, notify, onBack }: {
 }) {
   const [page, setPage] = useState<Page>('general');
   const [pluginDetailOpen, setPluginDetailOpen] = useState(false);
+  const [pluginModalOpen, setPluginModalOpen] = useState(false);
   const [preferences, setPreferences] = useState(bootstrap.preferences);
   const [fileSearchStatus, setFileSearchStatus] = useState<FileSearchStatus | null>(null);
   const [accentDraft, setAccentDraft] = useState(bootstrap.preferences.accentColor);
@@ -117,7 +118,7 @@ export function SettingsView({ bootstrap, notify, onBack }: {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       if (dropModalOpen) return;
-      if (page === 'plugins' && pluginDetailOpen) return;
+      if (page === 'plugins' && (pluginDetailOpen || pluginModalOpen)) return;
       event.preventDefault();
       event.stopPropagation();
       if (hasModal) { setEditing(null); setShortcut(null); setConfirmClear(false); return; }
@@ -127,7 +128,7 @@ export function SettingsView({ bootstrap, notify, onBack }: {
     };
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [hasModal, dropModalOpen, recording, onBack, notify, page, pluginDetailOpen]);
+  }, [hasModal, dropModalOpen, recording, onBack, notify, page, pluginDetailOpen, pluginModalOpen]);
   return <div className="settings-shell">
     <div className="settings-drag-region" onMouseDown={handleWindowDragMouseDown} aria-hidden="true" />
     <div className="settings-window-controls"><WindowControls /></div>
@@ -209,7 +210,7 @@ export function SettingsView({ bootstrap, notify, onBack }: {
         <div className="entry-list">{entries.filter(entry => entry.source === 'custom').map(entry => <div className="entry-row" key={entry.id} data-entry-id={entry.id}><AppIcon entry={entry} /><div className="entry-copy"><strong>{entry.title}</strong><span title={entry.subtitle}>{entry.subtitle}</span></div><button className="text-button" onClick={() => { setShortcut({ id: entry.id, title: entry.title, kind: entry.kind as ShortcutInput['kind'], target: entry.target.type === 'url' ? entry.target.url : entry.target.type === 'shell' ? entry.target.path : '', aliases: entry.aliases }); setShortcutAliases(entry.aliases.join(', ')); }}>编辑</button><button className="icon-button" aria-label={`删除${entry.title}`} onClick={() => void request('delete_shortcut', { id: entry.id }).then(loadEntries).catch(error => notify(errorText(error)))}><Trash2 size={15} /></button></div>)}</div>
         {!entries.some(entry => entry.source === 'custom') && <div className="empty-state settings-empty"><Folder size={30} /><strong>把常用入口放进搜索框</strong><span>添加文件夹、便携程序、文件或网址。</span></div>}
       </>}
-      {page === 'plugins' && <PluginManager notify={notify} onBack={onBack} onDetailChange={setPluginDetailOpen} />}
+      {page === 'plugins' && <PluginManager notify={notify} onBack={onBack} onDetailChange={setPluginDetailOpen} onModalChange={setPluginModalOpen} />}
       {page === 'about' && <>
         <div className="about-brand"><BrandLogo large /><h2>Qtools</h2><span>版本 {bootstrap.version}</span><p>想到，即可到达。</p></div>
         <Row title="历史记录" description="只保存已执行入口的使用次数与时间，不保存原始搜索词。"><button className="button small" onClick={() => setConfirmClear(true)}><Trash2 size={14} />清空记录</button></Row>

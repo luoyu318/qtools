@@ -1,9 +1,12 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
+import { readFileSync } from 'node:fs';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Launcher } from './Launcher';
 import type { Bootstrap, Entry, PluginLaunch } from '../types';
+
+const launcherStyles = readFileSync('src/styles.css', 'utf8');
 
 const api = vi.hoisted(() => ({
   request: vi.fn(),
@@ -61,6 +64,8 @@ describe('Launcher context', () => {
   let container: HTMLDivElement;
   let root: Root;
   let resizeCallback: ResizeObserverCallback | undefined;
+  let resizeObservers: Map<Element, ResizeObserverCallback>;
+  let stylesheet: HTMLStyleElement | undefined;
   let pluginResult: Entry[] | Promise<Entry[]>;
   let searchResults: Entry[];
   const fileEntry: Entry = {
@@ -80,9 +85,11 @@ describe('Launcher context', () => {
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     resizeCallback = undefined;
+    resizeObservers = new Map();
+    stylesheet = undefined;
     vi.stubGlobal('ResizeObserver', class {
-      constructor(callback: ResizeObserverCallback) { resizeCallback = callback; }
-      observe() {}
+      constructor(private callback: ResizeObserverCallback) { resizeCallback = callback; }
+      observe(target: Element) { resizeObservers.set(target, this.callback); }
       disconnect() {}
     });
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => window.setTimeout(() => callback(performance.now()), 0));
@@ -117,6 +124,7 @@ describe('Launcher context', () => {
   afterEach(async () => {
     await act(async () => { root.unmount(); });
     container.remove();
+    stylesheet?.remove();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -164,6 +172,78 @@ describe('Launcher context', () => {
   const emit = async (name: string, payload: unknown) => {
     await act(async () => { api.listeners.get(name)?.(payload); });
   };
+  const prepareHistory = (initialWidth: number, count = 40) => {
+    let width = initialWidth;
+    stylesheet = document.createElement('style');
+    stylesheet.textContent = launcherStyles;
+    document.head.append(stylesheet);
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('app-grid') ? width : 0;
+    });
+    searchResults = Array.from({ length: count }, (_, index): Entry => ({
+      ...appEntry, id: `history:${index}`, title: `History ${index}`,
+    }));
+    return async (nextWidth: number) => {
+      width = nextWidth;
+      const list = container.querySelector('.app-grid')!;
+      await act(async () => { resizeObservers.get(list)?.([], {} as ResizeObserver); });
+    };
+  };
+
+  it('fits recent apps into at most two rows and recalculates their count when the launcher width changes', async () => {
+    const resizeHistory = prepareHistory(782);
+    await mount();
+    const list = container.querySelector<HTMLElement>('.app-grid')!;
+    const names = () => [...list.querySelectorAll('.app-name')].map(item => item.textContent);
+    expect(list.classList.contains('is-history')).toBe(true);
+    expect(getComputedStyle(list).gridAutoFlow).toBe('row');
+    expect(list.style.gridTemplateColumns).toBe('repeat(7, 90px)');
+    expect(names()).toEqual(Array.from({ length: 14 }, (_, index) => `History ${index}`));
+
+    await resizeHistory(342);
+    expect(list.style.gridTemplateColumns).toBe('repeat(3, 90px)');
+    expect(names()).toEqual(Array.from({ length: 6 }, (_, index) => `History ${index}`));
+
+    await resizeHistory(974);
+    expect(list.style.gridTemplateColumns).toBe('repeat(9, 90px)');
+    expect(names()).toEqual(Array.from({ length: 18 }, (_, index) => `History ${index}`));
+  });
+
+  it('navigates recent apps by their visible rows and keeps selection inside the resized history', async () => {
+    const resizeHistory = prepareHistory(782);
+    await mount();
+    const press = async (key: string) => {
+      await act(async () => { search().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
+    };
+    const selectedName = () => container.querySelector('.app-card.selected .app-name')?.textContent;
+    await press('ArrowDown');
+    expect(selectedName()).toBe('History 7');
+    await press('ArrowRight');
+    expect(selectedName()).toBe('History 8');
+    await press('ArrowUp');
+    expect(selectedName()).toBe('History 1');
+    await press('ArrowDown');
+    expect(selectedName()).toBe('History 8');
+
+    await resizeHistory(342);
+    expect(selectedName()).toBe('History 5');
+    await press('ArrowRight');
+    await press('ArrowDown');
+    expect(selectedName()).toBe('History 5');
+    await press('Enter');
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: 'history:5' });
+  });
+
+  it('keeps a partial history row and preserves the existing app search layout', async () => {
+    prepareHistory(782, 5);
+    await mount();
+    expect(container.querySelectorAll('.app-card')).toHaveLength(5);
+    searchResults = Array.from({ length: 30 }, (_, index) => ({ ...appEntry, id: `search:${index}`, title: `Search ${index}` }));
+    await changeSearch('search');
+    await settle();
+    expect(container.querySelector('.app-grid.is-history')).toBeNull();
+    expect(container.querySelectorAll('.app-card')).toHaveLength(30);
+  });
 
   it('shows Everything results in a file list below the app tiles and opens them', async () => {
     api.fileResults = [directoryEntry, fileEntry];

@@ -7,12 +7,25 @@
   const MAX_STATUSES = 200;
   const excludedInputTypes = new Set(['password', 'file']);
   let statePort;
+  let escapeToHost = false;
+  let composing = false;
   let customAdapter;
   let activated = false;
   const activationWaiters = new Set();
   const reports = [];
   let reportWindow = Date.now();
   let reportCount = 0;
+
+  // Keyboard events stay inside the sandboxed frame. Use the host-owned
+  // transport so embedded plugins retain the launcher's Escape shortcut.
+  window.addEventListener('compositionstart', () => { composing = true; }, true);
+  window.addEventListener('compositionend', () => { composing = false; }, true);
+  window.addEventListener('keydown', event => {
+    if (!escapeToHost || !statePort || event.key !== 'Escape' || event.isComposing || composing || event.keyCode === 229) return;
+    event.preventDefault();
+    event.stopPropagation();
+    statePort.postMessage({ event: 'runtime.escape' });
+  }, true);
 
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   const integer = value => Number.isSafeInteger(value) && value >= 0;
@@ -214,6 +227,7 @@
     }
     if (event.data.type !== 'qtools:state-init' || statePort) return;
     statePort = event.ports[0];
+    escapeToHost = event.data.escapeToHost === true;
     for (const payload of reports.splice(0)) statePort.postMessage({ event: 'runtime.report', payload });
     statePort.onmessage = async ({ data }) => {
       if (!object(data) || typeof data.id !== 'string' || !data.id.length || data.id.length > 64) return;

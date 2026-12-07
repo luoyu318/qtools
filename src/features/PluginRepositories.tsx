@@ -29,7 +29,7 @@ interface Props {
   sources: Record<string, string>;
   disabled: boolean;
   notify: (message: string) => void;
-  onInspect: (inspection: RepositoryInspection) => void;
+  onInspect: (inspection: RepositoryInspection, returnFocus?: HTMLElement) => void;
   onBusyChange: (busy: boolean) => void;
 }
 
@@ -146,11 +146,11 @@ export function PluginRepositories({ active, plugins, sources, disabled, notify,
     }
   };
 
-  const inspect = async (snapshot: RepositorySnapshot, candidate: RepositoryCandidate) => {
+  const inspect = async (snapshot: RepositorySnapshot, candidate: RepositoryCandidate, returnFocus: HTMLButtonElement) => {
     const result = await perform('正在准备安装包…', jobId => request<RepositoryInspection>('inspect_repository_plugin', {
       repositoryUrl: snapshot.repository.url, pluginId: candidate.manifest.id, expectedHash: candidate.packageHash, jobId,
     }));
-    if (result) latest.current.onInspect(result.value);
+    if (result) latest.current.onInspect(result.value, returnFocus);
   };
 
   const updateCount = repositories.reduce((count, snapshot) => count + snapshot.plugins.filter(candidate => {
@@ -183,7 +183,7 @@ export function PluginRepositories({ active, plugins, sources, disabled, notify,
           return <div className="plugin-repository-candidate" key={candidate.manifest.id}>
             <PluginIcon className="plugin-card-icon" size={21} />
             <div className="plugin-repository-candidate-copy"><strong>{candidate.manifest.name}<small>v{candidate.manifest.version}</small></strong><p>{candidate.manifest.description || '暂无插件说明'}</p><div><span>{candidate.manifest.contributes.commands.length} 个命令</span><span>{byteSize(candidate.compressedBytes)}</span><span>{candidate.checksumVerified ? <><ShieldCheck size={11} />已核对发布校验值</> : '未提供发布校验值'}</span></div>{installed && <small className={state.update ? 'plugin-update-available' : ''}>已安装 v{installed.version}{source && source !== snapshot.repository.url ? ' · 当前跟踪其他仓库，切换前需确认' : !source ? ' · 尚未关联更新来源' : state.update ? ` → v${candidate.manifest.version}` : ''}</small>}{!candidate.compatible && <small>需要 Qtools {candidate.manifest.engines.qtools}</small>}{state.label === '同版本内容变化' && <small>此版本内容与已安装包不同，请等待作者发布递增版本。</small>}</div>
-            <button type="button" className={`button small${state.update ? ' primary' : ''}`} disabled={blocked || !desktop || state.disabled} onClick={() => void inspect(snapshot, candidate)}><Download size={13} />{state.label}</button>
+            <button type="button" className={`button small${state.update ? ' primary' : ''}`} disabled={blocked || !desktop || state.disabled} onClick={event => void inspect(snapshot, candidate, event.currentTarget)}><Download size={13} />{state.label}</button>
           </div>;
         })}</div>
         {candidates.length === 0 && <p className="plugin-repository-no-results">{updatesOnly ? '此仓库没有需要更新的已关联插件。' : '没有找到可识别的正式版 .qplugin。请确认作者已在 Release 上传安装包，源码 ZIP 不能直接安装。'}</p>}

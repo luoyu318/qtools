@@ -129,6 +129,38 @@ async function type(page, selector, value, frame) {
   assert.equal(await (frame || page).evaluate(`document.querySelector(${quote(selector)}).value`), value, 'Physical text entry missed the input');
 }
 
+async function pressEscape(page) {
+  for (const type of ['keyDown', 'keyUp']) {
+    await page.call('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+  }
+}
+
+async function verifySettingsUi(mainPage, connections) {
+  await mainPage.invoke('open_settings');
+  const settings = await pageMatching(target => target.url.includes('?settings'));
+  connections.push(settings);
+  await waitFor(() => settings.evaluate('!!document.querySelector(".setting-name")'), 'Settings did not mount');
+  const appearance = await settings.evaluate(`(() => {
+    const titles = [...document.querySelectorAll('.settings-sidebar nav button:not(.active),.setting-name,.settings-heading h1')];
+    const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+    document.querySelector('.setting-name').dispatchEvent(menu);
+    return {
+      titleColors: titles.map(element => getComputedStyle(element).color),
+      userSelect: getComputedStyle(document.querySelector('#root')).userSelect,
+      menuSuppressed: menu.defaultPrevented,
+    };
+  })()`);
+  assert.ok(appearance.titleColors.length > 5, 'Settings titles were not found');
+  assert.ok(appearance.titleColors.every(color => color === 'rgb(0, 0, 0)'), 'Settings default titles must be black: ' + JSON.stringify(appearance));
+  assert.equal(appearance.userSelect, 'none', 'Settings labels must not be selectable');
+  assert.equal(appearance.menuSuppressed, true, 'Settings browser context menu must be suppressed');
+  await settings.screenshot('settings-titles');
+  await click(settings, '.settings-window-controls [aria-label="关闭"] svg');
+  await waitFor(async () => !(await targets()).some(target => target.url.includes('?settings')), 'Settings Close did not close its window');
+  await mainPage.invoke('show_main');
+  console.log('PASS: native Settings titles are black, labels cannot be selected, default context menu is suppressed, and window closes.');
+}
+
 // Mounting the launcher recognizes live clipboard text and opens the super
 // panel; leave that mode the way a user does so history views stay observable
 // regardless of the machine's current clipboard content. Recognition lands one
@@ -151,7 +183,7 @@ async function readyPlugin(page) {
 async function openBase64(page) {
   await waitFor(() => page.evaluate('!!document.querySelector(".search-input")'), 'Launcher search missing');
   await type(page, '.search-input', 'base64');
-  await waitFor(() => page.evaluate('!![...document.querySelectorAll(".app-card")].find(button=>button.querySelector(".app-name")?.textContent==="Base64 编码")'), 'Installed Base64 command missing from search');
+  await waitFor(() => page.evaluate('document.querySelector("#search-results")?.getAttribute("aria-busy")==="false" && !![...document.querySelectorAll(".app-card")].find(button=>button.querySelector(".app-name")?.textContent==="Base64 编码")'), 'Installed Base64 command missing from settled search');
   const selector = await page.evaluate('(()=>{const buttons=[...document.querySelectorAll(".app-card")];const index=buttons.findIndex(button=>button.querySelector(".app-name")?.textContent==="Base64 编码");return ".app-grid > li:nth-child("+(index+1)+") .app-card";})()');
   await click(page, selector);
   const frame = await readyPlugin(page);
@@ -160,7 +192,10 @@ async function openBase64(page) {
   return frame;
 }
 
-function restoreTestWindow(pid) {
+function restoreTestWindow(pid, title) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 0, 'A test process ID is required to restore a native window');
+  assert.ok(typeof title === 'string' && title.length > 0, 'The test plugin command title is required');
+  const encodedTitle = Buffer.from(title, 'utf8').toString('base64');
   const source = `Add-Type @'
 using System;
 using System.Text;
@@ -173,13 +208,14 @@ public class QtoolsSmokeWindows {
   [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int command);
 }
 '@
+$expectedTitle = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${encodedTitle}'))
 [QtoolsSmokeWindows]::EnumWindows({ param($handle, $data)
   [uint32]$owner = 0
   [void][QtoolsSmokeWindows]::GetWindowThreadProcessId($handle, [ref]$owner)
   if ($owner -eq ${pid}) {
     $title = [System.Text.StringBuilder]::new(256)
     [void][QtoolsSmokeWindows]::GetWindowText($handle, $title, 256)
-    if ($title.ToString() -eq 'Qtools 插件') { [void][QtoolsSmokeWindows]::ShowWindowAsync($handle, 9) }
+    if ($title.ToString() -ceq $expectedTitle) { [void][QtoolsSmokeWindows]::ShowWindowAsync($handle, 9) }
   }
   return $true
 }, [IntPtr]::Zero) | Out-Null`;
@@ -367,7 +403,14 @@ async function main() {
     await waitFor(() => fs.existsSync(path.join(runDirectory, 'qtools.db')), 'Isolated database was not created');
     await waitFor(() => mainPage.evaluate('!!document.querySelector(".search-input")'), 'Launcher did not mount');
     const bootstrap = await mainPage.invoke('bootstrap');
-    await mainPage.invoke('save_preferences', { preferences: { ...bootstrap.preferences, hideOnBlur: false } });
+    await mainPage.invoke('save_preferences', { preferences: { ...bootstrap.preferences, hideOnBlur: false,
+      ...(process.env.QTOOLS_TEST_INTERACTIONS_ONLY === '1' ? { theme: 'light' } : {}) } });
+    if (process.env.QTOOLS_TEST_INTERACTIONS_ONLY === '1') {
+      await require('./verify-launcher-layout.cjs').verifyLauncherLayout(mainPage, {
+        databasePath: path.join(runDirectory, 'qtools.db'),
+      });
+      await verifySettingsUi(mainPage, connections);
+    }
     assert.equal((await mainPage.invoke('list_plugins')).length, 0, 'Test database must start without plugins');
     const packageBase64 = fs.readFileSync(path.join(workspace, 'plugins/base64/base64.qplugin')).toString('base64');
     const inspected = await mainPage.invoke('inspect_plugin', { packageBase64 });
@@ -382,6 +425,16 @@ async function main() {
     }
 
     let frame = await openBase64(mainPage);
+    const escapedSessionId = frame.sessionId;
+    await type(mainPage, '#input', 'Esc 焦点回归验证 🙂', frame);
+    assert.equal(await frame.evaluate('document.activeElement?.id'), 'input', 'Escape regression must start with focus inside the plugin frame');
+    await pressEscape(mainPage);
+    await waitFor(() => mainPage.evaluate('!document.querySelector(".plugin-view") && !!document.querySelector(".search-input") && document.activeElement===document.querySelector(".search-input")'), 'Physical Escape inside the plugin did not return focus to launcher search');
+    await waitFor(() => mainPage.evaluate(`window.__TAURI_INTERNALS__.invoke("get_plugin_session_launch",{sessionId:${quote(escapedSessionId)}}).then(()=>false,error=>String(error)==="插件会话已结束。")`), 'Escape returned to search without ending the embedded plugin session');
+    assert.equal(await mainPage.invoke('plugin:window|is_visible', { label: 'main' }), true, 'Escape from a plugin must keep launcher search visible');
+    await mainPage.screenshot('embedded-escape-search');
+    console.log('PASS: physical Escape from a focused plugin input ends its session and returns focus to visible launcher search.');
+    frame = await openBase64(mainPage);
     const v1Capabilities = await mainPage.invoke('plugin_request', { sessionId: frame.sessionId, requestId: '1', method: 'plugin.capabilities', params: {} });
     assert.equal(v1Capabilities.protocol, 'qtools.plugin/1');
     assert.equal(v1Capabilities.limits.requestsPerMinute, 60);
@@ -420,6 +473,15 @@ async function main() {
     assert.equal(await detached.evaluate('document.querySelectorAll(".window-controls button").length'), 3);
     await detached.screenshot('detached-preserved');
 
+    await click(detached, '#input', detachedFrame);
+    assert.equal(await detachedFrame.evaluate('document.activeElement?.id'), 'input', 'Detached Escape regression must start with focus inside the plugin');
+    await pressEscape(detached);
+    await delay(150);
+    assert.ok((await targets()).some(target => target.url.includes('pluginSession=' + sessionId)), 'Escape closed the independent plugin window');
+    assert.equal((await detached.invoke('get_plugin_session_launch', { sessionId })).activation.sessionId, sessionId, 'Escape ended the independent plugin session');
+    assert.deepEqual(await detachedFrame.evaluate('[document.querySelector("#input").value, document.querySelector("#output").value]'), [draft, output], 'Escape changed independent plugin contents');
+    console.log('PASS: physical Escape from a focused independent plugin input preserves its window, session and contents.');
+
     const label = 'plugin-' + sessionId;
     await click(detached, '[aria-label="最大化"] svg');
     await waitFor(() => detached.invoke('plugin:window|is_maximized', { label }), 'Clicking maximize SVG did not maximize');
@@ -428,9 +490,23 @@ async function main() {
     await waitFor(async () => !await detached.invoke('plugin:window|is_maximized', { label }), 'Clicking restore SVG did not restore');
     await click(detached, '[aria-label="最小化"] svg');
     await waitFor(() => detached.invoke('plugin:window|is_minimized', { label }), 'Clicking minimize SVG did not minimize');
-    restoreTestWindow(processHandle.pid);
+    restoreTestWindow(processHandle.pid, await detached.evaluate('document.querySelector(".plugin-header strong").textContent'));
     await waitFor(async () => !await detached.invoke('plugin:window|is_minimized', { label }), 'Could not restore only the test window');
     console.log('PASS: SVG centers for independent-window maximize, restore and minimize.');
+
+    // The interaction checks also run against builds whose independent windows
+    // have no attach action. Leave the legacy attach/icon coverage below intact.
+    if (process.env.QTOOLS_TEST_INTERACTIONS_ONLY === '1') {
+      await click(detached, '[aria-label="关闭"] svg');
+      await waitFor(async () => !(await targets()).some(target => target.url.includes('pluginSession=' + sessionId)), 'Clicking close SVG did not close the independent window');
+      await mainPage.invoke('show_main');
+      await waitFor(() => mainPage.evaluate('!!document.querySelector(".search-input")'), 'Launcher missing after independent close');
+      await waitFor(() => mainPage.evaluate(`window.__TAURI_INTERNALS__.invoke("get_plugin_session_launch",{sessionId:${quote(sessionId)}}).then(()=>false,error=>String(error)==="插件会话已结束。")`), 'Independent Close left its plugin session active');
+      console.log('PASS: independent Close SVG closes its window and ends the session; launcher opens again.');
+      saveResult(processHandle.pid, { points, escapedSessionId, detachedSessionId: sessionId, interactionsOnly: true, embeddedEscape: true, detachedEscape: true });
+      console.log('Native plugin interaction verification passed. Artifacts: ' + artifacts);
+      return;
+    }
 
     await click(detached, '.plugin-header .detach-button svg');
     frame = await readyPlugin(mainPage);

@@ -8,6 +8,7 @@ const { spawn } = require('node:child_process');
 
 const executable = path.resolve(process.argv[2] || '');
 const evidenceDirectory = path.resolve(process.argv[3] || '');
+const expectedVersion = process.env.QTOOLS_TEST_VERSION || JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 const port = Number(process.argv[4] || 9361);
 if (!fs.existsSync(executable)) throw new Error('Installed executable not found: ' + executable);
 if (!fs.existsSync(evidenceDirectory)) fs.mkdirSync(evidenceDirectory, { recursive: true });
@@ -35,6 +36,32 @@ async function waitFor(check, description, timeout = 25000) {
   throw new Error(description);
 }
 
+async function quitAndWait(child, requestQuit, timeout = 15000) {
+  if (child.exitCode !== null || child.signalCode !== null) throw new Error('Installed app exited before quit was requested');
+  let timer;
+  let onExit;
+  let onError;
+  const exited = new Promise((resolve, reject) => {
+    onExit = (code, signal) => {
+      if (code === 0 && signal === null) resolve({ exitCode: code, signal });
+      else reject(new Error(`Installed app did not exit cleanly after quit (code ${code}, signal ${signal})`));
+    };
+    onError = reject;
+    child.once('exit', onExit);
+    child.once('error', onError);
+    timer = setTimeout(() => reject(new Error('Installed app did not exit after quit')), timeout);
+  });
+  try {
+    // A successful quit can destroy the WebView before CDP returns its result.
+    // Still surface a command failure if it arrives before the child exits.
+    return await Promise.race([exited, requestQuit().then(() => exited)]);
+  } finally {
+    clearTimeout(timer);
+    child.removeListener('exit', onExit);
+    child.removeListener('error', onError);
+  }
+}
+
 async function main() {
   await assertFreePort();
   const child = spawn(executable, [], {
@@ -45,6 +72,7 @@ async function main() {
   const logPath = path.join(evidenceDirectory, 'installed-app.log');
   const log = fs.createWriteStream(logPath); child.stdout.pipe(log); child.stderr.pipe(log);
   let socket;
+  const pending = new Map();
   try {
     const target = await waitFor(async () => {
       if (child.exitCode !== null) throw new Error('Installed app exited with ' + child.exitCode);
@@ -54,7 +82,6 @@ async function main() {
     socket = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
     let sequence = 0;
-    const pending = new Map();
     socket.addEventListener('message', ({ data }) => {
       const message = JSON.parse(String(data));
       if (!pending.has(message.id)) return;
@@ -76,18 +103,20 @@ async function main() {
     const title = await evaluate('document.title');
     const searchMounted = await waitFor(() => evaluate('!!document.querySelector(".search-input")'), 'Installed launcher did not mount');
     const bootstrap = await invoke('bootstrap');
-    if (!bootstrap || typeof bootstrap.preferences?.theme !== 'string' || !bootstrap.status || bootstrap.version !== '0.2.0') {
+    if (!bootstrap || typeof bootstrap.preferences?.theme !== 'string' || !bootstrap.status || bootstrap.version !== expectedVersion) {
       throw new Error('Installed Rust bootstrap response is incomplete');
     }
     const databasePath = path.join(roamingDirectory, 'qtools.db');
     await waitFor(async () => fs.existsSync(databasePath), 'Installed app did not use the isolated roaming profile');
-    const result = { passed: true, version: bootstrap.version, executable, executableSha256: crypto.createHash('sha256').update(fs.readFileSync(executable)).digest('hex'), testedAt: new Date().toISOString(), targetUrl: target.url, title, searchMounted, bootstrapStatus: bootstrap.status, databasePath };
+    const shutdown = await quitAndWait(child, () => invoke('quit'));
+    const result = { passed: true, version: bootstrap.version, executable, executableSha256: crypto.createHash('sha256').update(fs.readFileSync(executable)).digest('hex'), testedAt: new Date().toISOString(), targetUrl: target.url, title, searchMounted, bootstrapStatus: bootstrap.status, databasePath, shutdown };
     fs.writeFileSync(path.join(evidenceDirectory, 'result.json'), JSON.stringify(result, null, 2));
     console.log(JSON.stringify(result, null, 2));
-    await invoke('quit');
   } finally {
+    for (const item of pending.values()) { clearTimeout(item.timer); item.reject(new Error('Verification CDP session closed')); }
+    pending.clear();
     if (socket) socket.close();
-    if (child.exitCode === null) child.kill();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
     log.end();
     await delay(200);
   }

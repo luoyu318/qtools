@@ -42,7 +42,7 @@ export async function request<T>(command: string, args: Record<string, unknown> 
     case 'search': {
       const query = String(args.query || '').trim().toLowerCase();
       const items = query ? previewEntries.filter(entry => !entry.hidden && [entry.title, ...entry.aliases].some(name => name.toLowerCase().includes(query)))
-        : previewRecent.map(id => previewEntries.find(entry => entry.id === id)).filter((entry): entry is Entry => Boolean(entry && !entry.hidden)).slice(0, 5);
+        : previewRecent.map(id => previewEntries.find(entry => entry.id === id)).filter((entry): entry is Entry => Boolean(entry && !entry.hidden));
       result = { requestId: args.requestId, items, files: [], fileSearchStatus: previewPrefs.fileSearchEnabled
         ? { state: 'unsupported', message: '文件搜索目前仅支持 Windows 桌面版。' }
         : { state: 'disabled', message: null }, status: previewStatus } as SearchResponse;

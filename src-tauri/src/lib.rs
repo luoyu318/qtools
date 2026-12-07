@@ -773,7 +773,13 @@ async fn search(
             &state.entries.read().map_err(error)?,
             &usage,
             &query,
-            APP_SEARCH_RESULT_LIMIT,
+            // The launcher fits recent entries into two rows at its current
+            // width; return the history so resizing can reveal more entries.
+            if query.trim().is_empty() {
+                usize::MAX
+            } else {
+                APP_SEARCH_RESULT_LIMIT
+            },
             pinyin,
         );
         let (files, file_search_status) = search_files(&app, &state, &query)?;
@@ -1528,6 +1534,8 @@ async fn open_plugin_window(
     .inner_size(width, height)
     .min_inner_size(520.0, 380.0)
     .decorations(false)
+    // Native shadows add a non-client border to undecorated Windows windows.
+    .shadow(false)
     .visible(false)
     .center()
     .build()
@@ -2031,6 +2039,7 @@ async fn open_settings(app: tauri::AppHandle, window: WebviewWindow) -> Result<(
         .inner_size(width, height)
         .min_inner_size(680.0, 500.0)
         .decorations(false)
+        .shadow(false)
         .center()
         .build()
         .map_err(error)?;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Search, X, LoaderCircle, AlertCircle, ArrowUpRight, Pencil, RefreshCw, Download } from 'lucide-react';
 import { AppIcon } from '../components/AppIcon';
@@ -13,6 +13,7 @@ const SEARCH_DEBOUNCE_MS = 110;
 const FILE_ROW_HEIGHT = 52;
 const FILE_RESULT_LIMIT = 40;
 const FILE_LIST_MAX_HEIGHT = 416;
+const HISTORY_ROWS = 2;
 
 function availableScreenHeight() {
   const height = window.screen.availHeight;
@@ -46,6 +47,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [screenHeight, setScreenHeight] = useState(availableScreenHeight);
+  const [historyColumns, setHistoryColumns] = useState(1);
   const autoResizeEnabled = useRef(!desktop || !bootstrap.mainWindowSizeSaved);
   const lastResizeHeight = useRef<number | null>(null);
   const resizeFrame = useRef<number | null>(null);
@@ -64,13 +66,16 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   const contextRequest = useRef(0);
   const dragStart = useRef<{ x: number; y: number } | null>(null);
   const dragStarted = useRef(false);
-  const { appItems, fileItems } = useMemo(() => {
+  const { allAppItems, fileItems } = useMemo(() => {
     const shownItems = matchedContext?.kind === 'text' ? matchedContext.items : matchedContext ? [] : items;
     return {
-      appItems: shownItems.filter(entry => entry.source !== 'everything'),
+      allAppItems: shownItems.filter(entry => entry.source !== 'everything'),
       fileItems: shownItems.filter(entry => entry.source === 'everything' && (entry.kind === 'file' || entry.kind === 'directory')).slice(0, FILE_RESULT_LIMIT),
     };
   }, [items, matchedContext]);
+  const showHistory = !matchedContext && !query.trim();
+  const appItems = useMemo(() => showHistory ? allAppItems.slice(0, historyColumns * HISTORY_ROWS) : allAppItems,
+    [allAppItems, showHistory, historyColumns]);
   const showFileSection = !matchedContext && fileSearchEnabled && Boolean(query.trim()) && fileItems.length > 0;
   const showFileStatus = !matchedContext && fileSearchEnabled && Boolean(query.trim()) && Boolean(fileSearchStatus.message);
   const visibleFiles = useMemo(() => showFileSection ? fileItems : [], [showFileSection, fileItems]);
@@ -87,6 +92,26 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
     clipboardReadPending.current = false;
     contextRequest.current++;
   };
+  useLayoutEffect(() => {
+    const list = grid.current;
+    if (!showHistory || pluginLaunch || !list) return;
+    const updateColumns = () => {
+      if (!list.clientWidth) return;
+      const style = getComputedStyle(list);
+      const tile = list.querySelector<HTMLElement>('li');
+      const tileWidth = tile?.getBoundingClientRect().width || Number.parseFloat(style.gridAutoColumns) || 90;
+      const gap = Number.parseFloat(style.columnGap || style.gap) || 0;
+      const padding = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+      setHistoryColumns(Math.max(1, Math.floor((list.clientWidth - padding + gap) / (tileWidth + gap))));
+    };
+    updateColumns();
+    const observer = new ResizeObserver(updateColumns);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [showHistory, Boolean(pluginLaunch), Boolean(allAppItems.length)]);
+  useEffect(() => {
+    setSelected(current => Math.max(0, Math.min(current, navigableItems.length - 1)));
+  }, [navigableItems.length]);
   useEffect(() => {
     const id = ++requestId.current;
     setLoading(true);
@@ -312,7 +337,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
         const appCount = appItems.length;
         const fileStart = appCount;
         const total = navigableItems.length;
-        const columns = grid.current ? getComputedStyle(grid.current).gridTemplateColumns.split(/\s+/).length : 6;
+        const columns = showHistory ? historyColumns : grid.current ? getComputedStyle(grid.current).gridTemplateColumns.split(/\s+/).length : 6;
         setSelected(current => {
           if (current >= fileStart && visibleFiles.length) {
             if (event.key === 'ArrowUp') return current === fileStart ? Math.max(0, appCount - 1) : current - 1;
@@ -331,7 +356,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       if ((event.key === 'Enter' || event.key === ' ') && navigableItems[selected]) { event.preventDefault(); void open(navigableItems[selected]); }
     };
     document.addEventListener('keydown', onKey); return () => document.removeEventListener('keydown', onKey);
-  }, [navigableItems, appItems.length, visibleFiles.length, selected, pluginLaunch, query, matchedContext, open, notify]);
+  }, [navigableItems, appItems.length, visibleFiles.length, selected, pluginLaunch, query, matchedContext, open, notify, showHistory, historyColumns]);
   useEffect(() => {
     if (selected >= appItems.length && visibleFiles.length) {
       const fileIndex = selected - appItems.length;
@@ -389,7 +414,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       {matchedContext?.kind === 'image' && <div className="image-context"><img src={matchedContext.value} alt="待处理图片" /><div><strong>{matchedContext.name}</strong><span>{(matchedContext.size / 1024).toFixed(0)} KB · 图片已载入超级面板</span><a className="button small" href={matchedContext.value} download={matchedContext.name || 'qtools-image.png'}>保存图片副本</a></div></div>}
       <div id="search-results" className="search-results" aria-busy={searchPending}>
       {appItems.length > 0 && <section className="result-group" aria-label="应用结果">
-        <ul className="app-grid" ref={grid} aria-label={matchedContext ? '匹配到的插件' : query.trim() ? '应用搜索结果' : '历史记录'}>
+        <ul className={`app-grid${showHistory ? ' is-history' : ''}`} ref={grid} style={showHistory ? { gridTemplateColumns: `repeat(${historyColumns}, 90px)` } : undefined} aria-label={matchedContext ? '匹配到的插件' : query.trim() ? '应用搜索结果' : '历史记录'}>
           {appItems.map((entry, index) => <li key={entry.id} data-index={index} aria-current={selected === index}>
             <button className={`app-card ${selected === index ? 'selected' : ''}`} title={`${entry.title} · ${entry.subtitle}`} onPointerMove={() => setSelected(index)} onClick={() => void open(entry)} disabled={executing || searchPending} aria-label={`${entry.title}，${entry.subtitle}`}>
               <AppIcon entry={entry} /><span className="app-name">{entry.title}</span>

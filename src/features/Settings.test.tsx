@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsView } from './Settings';
-import type { Bootstrap, Entry, PluginDescriptor, ShortcutDropItem, ShortcutDropResult } from '../types';
+import type { Bootstrap, Entry, InspectedPlugin, PluginDescriptor, ShortcutDropItem, ShortcutDropResult } from '../types';
 
 const api = vi.hoisted(() => ({
   request: vi.fn(),
@@ -273,6 +273,48 @@ describe('Settings shortcut drag integration', () => {
     expect(container.querySelector('.plugin-detail-page')).toBeNull();
     expect(container.querySelector('.settings-shell')).not.toBeNull();
     expect(api.close).not.toHaveBeenCalled();
+    await escape();
+    expect(api.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses Escape to close the plugin preview and preserves the repository page before closing Settings', async () => {
+    const inspectedPlugin: InspectedPlugin = {
+      manifest: {
+        manifestVersion: 2, id: 'dev.example.preview-escape', name: 'Preview Escape', version: '1.0.0',
+        engines: { qtools: '*' }, entry: 'index.html', contributes: { commands: [] }, permissions: [],
+      },
+      packageHash: 'preview-package', compressedBytes: 7, unpackedBytes: 7,
+    };
+    api.request.mockImplementation(async (command: string) => {
+      if (command === 'list_entries' || command === 'list_plugins' || command === 'list_plugin_repositories') return [];
+      if (command === 'list_plugin_sources') return {};
+      if (command === 'inspect_plugin') return inspectedPlugin;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await render(); await click(button('插件管理')); await click(button('仓库订阅'));
+    const address = container.querySelector<HTMLInputElement>('#plugin-repository-address')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(address, 'https://github.com/team/plugins');
+      address.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const repositoryPage = container.querySelector('.plugin-repositories')!;
+    const packageInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(['package'], 'preview.qplugin');
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => new ArrayBuffer(7) });
+    Object.defineProperty(packageInput, 'files', { configurable: true, value: [file] });
+    await act(async () => { packageInput.dispatchEvent(new Event('change', { bubbles: true })); });
+
+    expect(container.querySelector('.plugin-review[role="dialog"][aria-modal="true"]')).not.toBeNull();
+    expect(button('仓库订阅').getAttribute('aria-pressed')).toBe('true');
+    await escape();
+    expect(container.querySelector('.plugin-review')).toBeNull();
+    expect(container.querySelector('.settings-shell')).not.toBeNull();
+    expect(container.querySelector('.plugin-repositories')).toBe(repositoryPage);
+    expect(repositoryPage.hasAttribute('hidden')).toBe(false);
+    expect(address.value).toBe('https://github.com/team/plugins');
+    expect(button('仓库订阅').getAttribute('aria-pressed')).toBe('true');
+    expect(api.close).not.toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
     await escape();
     expect(api.close).toHaveBeenCalledTimes(1);
   });

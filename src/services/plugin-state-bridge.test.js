@@ -29,14 +29,14 @@ function fakePort() {
   };
 }
 
-function bridge(html = '', connect = true) {
+function bridge(html = '', connect = true, escapeToHost = false) {
   const window = new Window();
   windows.push(window);
   const document = window.document;
   document.body.innerHTML = html;
   vm.runInNewContext(source, { window, document, TextEncoder, queueMicrotask, setTimeout, clearTimeout });
   const sendInit = (type, port, sourceWindow = window.parent) => {
-    window.dispatchEvent(new window.MessageEvent('message', { source: sourceWindow, data: { type }, ports: [port] }));
+    window.dispatchEvent(new window.MessageEvent('message', { source: sourceWindow, data: { type, escapeToHost }, ports: [port] }));
   };
   const statePort = fakePort();
   if (connect) sendInit('qtools:state-init', statePort);
@@ -62,6 +62,49 @@ afterEach(() => {
 });
 
 describe('sandboxed plugin form-state bridge', () => {
+  it('relays Escape from a focused embedded plugin control before plugin handlers can swallow it', () => {
+    const context = bridge('<textarea id="editor">draft</textarea>', true, true);
+    const editor = context.document.querySelector('#editor');
+    editor.focus();
+    let pluginKeys = 0;
+    editor.addEventListener('keydown', event => { pluginKeys++; event.stopPropagation(); });
+    const event = new context.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    editor.dispatchEvent(event);
+    expect(context.document.activeElement).toBe(editor);
+    expect(event.defaultPrevented).toBe(true);
+    expect(pluginKeys).toBe(0);
+    expect(context.statePort.replies).toContainEqual({ event: 'runtime.escape' });
+  });
+
+  it('leaves Escape in detached plugins and before the host transport connects', () => {
+    for (const context of [bridge('<input>', true, false), bridge('<input>', false, true)]) {
+      const input = context.document.querySelector('input');
+      input.focus();
+      const event = new context.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(context.statePort.replies).toEqual([]);
+    }
+  });
+
+  it('lets Escape cancel IME composition without leaving the plugin', () => {
+    const context = bridge('<textarea></textarea>', true, true);
+    const editor = context.document.querySelector('textarea');
+    const escape = options => {
+      const event = new context.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...options });
+      editor.dispatchEvent(event);
+      return event;
+    };
+    expect(escape({ isComposing: true }).defaultPrevented).toBe(false);
+    expect(escape({ keyCode: 229 }).defaultPrevented).toBe(false);
+    editor.dispatchEvent(new context.window.CompositionEvent('compositionstart', { bubbles: true }));
+    expect(escape().defaultPrevented).toBe(false);
+    expect(context.statePort.replies).toEqual([]);
+    editor.dispatchEvent(new context.window.CompositionEvent('compositionend', { bubbles: true }));
+    expect(escape().defaultPrevented).toBe(true);
+    expect(context.statePort.replies).toEqual([{ event: 'runtime.escape' }]);
+  });
+
   it('transfers async custom application state and refuses duplicate registration', async () => {
     const context = bridge('<input id="form" value="ordinary">');
     await context.activate();

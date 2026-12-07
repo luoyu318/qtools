@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, ArrowLeft, Check, Command, GitBranch, MoreHorizontal, PackageOpen, Search, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import { Activity, ArrowLeft, Check, Command, GitBranch, MoreHorizontal, PackageOpen, Search, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
 import { PluginIcon } from '../components/PluginIcon';
 import { useEvent } from '../hooks';
 import { desktop, errorText, request } from '../services/api';
 import { permissionNames, PluginPermissionDialog } from './PluginPermissionDialog';
 import { PluginRepositories } from './PluginRepositories';
+import { PluginInstallDialog } from './PluginInstallDialog';
 import { pluginVersionOrder } from '../services/plugin-version';
 import type { InspectedPlugin, PluginDescriptor, PluginDiagnostic, PluginGrant, PluginPermission, RepositoryInspection } from '../types';
 import '../plugin-platform.css';
@@ -180,7 +181,7 @@ function PluginAccessPanel({ plugin, notify, reload, updateGrant, section }: { p
   </>;
 }
 
-export function PluginManager({ notify, onBack, onDetailChange }: { notify: (message: string) => void; onBack?: () => void; onDetailChange?: (open: boolean) => void }) {
+export function PluginManager({ notify, onBack, onDetailChange, onModalChange }: { notify: (message: string) => void; onBack?: () => void; onDetailChange?: (open: boolean) => void; onModalChange?: (open: boolean) => void }) {
   const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
   const [inspected, setInspected] = useState<InspectedPlugin | null>(null);
   const [packageBase64, setPackageBase64] = useState('');
@@ -207,6 +208,11 @@ export function PluginManager({ notify, onBack, onDetailChange }: { notify: (mes
   const [sources, setSources] = useState<Record<string, string>>({});
   const [repositoryInspection, setRepositoryInspection] = useState<RepositoryInspection | null>(null);
   const [confirmSourceChange, setConfirmSourceChange] = useState(false);
+  const inspectionReturnFocus = useRef<HTMLElement | null>(null);
+  const installing = useRef(false);
+  const previewOpen = Boolean(inspected);
+  useEffect(() => { onModalChange?.(previewOpen); }, [previewOpen, onModalChange]);
+  useEffect(() => () => { onModalChange?.(false); }, [onModalChange]);
   const loadSources = () => request<Record<string, string>>('list_plugin_sources').then(next => {
     setSources(next && typeof next === 'object' && !Array.isArray(next) ? next : {});
   }).catch(error => notify(errorText(error)));
@@ -301,46 +307,53 @@ export function PluginManager({ notify, onBack, onDetailChange }: { notify: (mes
     setDetailTab(tab);
   };
 
-  const inspect = async (file?: File) => {
-    if (!file) return;
+  const inspect = async (file?: File, returnFocus?: HTMLElement) => {
+    if (!file || busy || inspected) return;
     if (!file.name.toLowerCase().endsWith('.qplugin')) { notify('请选择 .qplugin 插件包。'); return; }
     if (file.size > 25 * 1024 * 1024) { notify('插件包不能超过 25 MB。'); return; }
-    if (selectedPluginRef.current) { clearDetailRoute(); setActivePlugin(null); }
+    inspectionReturnFocus.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setBusy(true);
     try {
       const encoded = encodeBase64(await file.arrayBuffer());
       const result = await request<InspectedPlugin>('inspect_plugin', { packageBase64: encoded });
       const inherited = result.existing?.grantedPermissions ?? [];
       const retained = (result.manifest.permissions ?? []).filter(permission => inherited.includes(permission.id)).map(permission => permission.id);
-      setRepositoryInspection(null); setConfirmSourceChange(false); setPage('installed');
+      setRepositoryInspection(null); setConfirmSourceChange(false);
       setPackageBase64(encoded); setInspected(result); setGrants(retained); setAllowDowngrade(false); setDevReinstall(false); setResetData(false);
       notify(result.existing ? `已检查 ${result.manifest.name}，已沿用原有权限，可在安装前调整。` : `已检查 ${result.manifest.name}，请逐项确认权限。`);
     } catch (error) { setInspected(null); setPackageBase64(''); notify(errorText(error)); }
     finally { setBusy(false); }
   };
 
-  const inspectRepository = (result: RepositoryInspection) => {
-    if (selectedPluginRef.current) { clearDetailRoute(); setActivePlugin(null); }
+  const inspectRepository = (result: RepositoryInspection, returnFocus?: HTMLElement) => {
+    inspectionReturnFocus.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const inherited = result.inspected.existing?.grantedPermissions ?? [];
     setGrants((result.inspected.manifest.permissions ?? []).filter(permission => inherited.includes(permission.id)).map(permission => permission.id));
     setPackageBase64(''); setInspected(result.inspected); setRepositoryInspection(result); setConfirmSourceChange(false);
-    setAllowDowngrade(false); setDevReinstall(false); setResetData(false); setPage('installed');
-    requestAnimationFrame(() => { if (workspaceRef.current) workspaceRef.current.scrollTop = 0; });
+    setAllowDowngrade(false); setDevReinstall(false); setResetData(false);
     notify(`已检查 ${result.inspected.manifest.name}，请确认来源、权限和更新内容。`);
   };
 
+  const clearInspection = () => {
+    setInspected(null); setPackageBase64(''); setGrants([]); setRepositoryInspection(null); setConfirmSourceChange(false);
+    setAllowDowngrade(false); setDevReinstall(false); setResetData(false);
+  };
+  const cancelInspection = () => {
+    if (!busy && !installing.current) clearInspection();
+  };
+
   const install = async () => {
-    if (!inspected || !packageBase64 && !repositoryInspection) return;
+    if (!inspected || !packageBase64 && !repositoryInspection || busy || installing.current || installBlocked) return;
+    installing.current = true;
     setBusy(true);
     try {
       const options = { expectedHash: inspected.packageHash, grantedPermissions: grants, allowDowngrade, devReinstall, resetData };
       if (repositoryInspection) await request('install_repository_plugin', { ...options, repositoryUrl: repositoryInspection.repositoryUrl, pluginId: inspected.manifest.id, confirmSourceChange });
       else await request('install_plugin', { ...options, packageBase64 });
       const wasRepository = Boolean(repositoryInspection);
-      setInspected(null); setPackageBase64(''); setGrants([]); setRepositoryInspection(null); setConfirmSourceChange(false);
-      await load(); await loadSources(); notify(wasRepository ? '插件已安装并关联仓库，可以在搜索框中查找它的命令。' : '插件已安装，可以在搜索框中查找它的命令。');
+      await load(); await loadSources(); clearInspection(); notify(wasRepository ? '插件已安装并关联仓库，可以在搜索框中查找它的命令。' : '插件已安装，可以在搜索框中查找它的命令。');
     } catch (error) { notify(errorText(error)); }
-    finally { setBusy(false); }
+    finally { installing.current = false; setBusy(false); }
   };
 
   const updateEnabled = async (plugin: PluginDescriptor) => {
@@ -380,7 +393,7 @@ export function PluginManager({ notify, onBack, onDetailChange }: { notify: (mes
   const enabledCount = plugins.filter(plugin => plugin.enabled).length;
   const disabledCount = plugins.length - enabledCount;
   const selectFile = (event: React.ChangeEvent<HTMLInputElement>) => {
-    void inspect(event.target.files?.[0]); event.currentTarget.value = '';
+    void inspect(event.target.files?.[0], event.currentTarget); event.currentTarget.value = '';
   };
 
   const existing = inspected ? plugins.find(item => item.id === inspected.manifest.id) : undefined;
@@ -404,15 +417,6 @@ export function PluginManager({ notify, onBack, onDetailChange }: { notify: (mes
     </header>
     <div className="plugin-manager-workspace" ref={workspaceRef}>
     {!selectedPlugin && <nav className="plugin-library-tabs" aria-label="插件管理栏目"><button type="button" aria-pressed={page === 'installed'} onClick={() => setPage('installed')}>已安装<span>{plugins.length}</span></button><button type="button" aria-pressed={page === 'repositories'} onClick={() => setPage('repositories')}>仓库订阅</button></nav>}
-    {inspected && !selectedPlugin && <section className="plugin-review" aria-labelledby="plugin-review-title">
-      <header><div><span className="badge">安装前检查</span><h2 id="plugin-review-title">{inspected.manifest.name}</h2><p>{inspected.manifest.description || '没有说明'} · {inspected.manifest.publisher || '未知发布者'} · v{inspected.manifest.version}</p></div></header>
-      {repositoryInspection && <div className="plugin-update-detail plugin-repository-review"><strong>本次安装来源</strong><code>{repositoryInspection.repositoryUrl}</code><span>{repositoryInspection.checksumVerified ? '已与作者发布的 SHA-256 校验值核对。校验值不代表发布者身份认证。' : '作者未提供发布校验值；已记录本次下载的 SHA-256，请确认仓库可信。'}</span>{repositoryInspection.requiresSourceConfirmation && <><p className="plugin-sensitive">{repositoryInspection.previousSource ? `当前更新来源为 ${repositoryInspection.previousSource}。确认后将改为跟踪上方仓库。` : '此插件尚未关联更新来源。确认后，Qtools 将从上方仓库检查此插件的后续版本。'}已有配置与符合条件的授权会按本次选择保留。</p><label className="plugin-choice"><input type="checkbox" checked={confirmSourceChange} onChange={event => setConfirmSourceChange(event.target.checked)} />我确认使用此仓库作为插件更新来源</label></>}{repositoryInspection.releaseNotes && <details><summary>本次发行说明</summary><pre>{repositoryInspection.releaseNotes}</pre></details>}</div>}
-      <div className="plugin-update-detail"><span>清单 v{inspected.manifest.manifestVersion} · SHA-256 <code>{inspected.packageHash}</code></span><span>发布者名称未经身份验证，请自行确认插件来源。</span>{existing && <><span>已安装 v{existing.version} → 本次 v{inspected.manifest.version}</span>{samePackage && <strong>相同版本和内容已经安装。</strong>}{sameVersionChanged && <label className="plugin-choice"><input type="checkbox" checked={devReinstall} onChange={event => setDevReinstall(event.target.checked)} />开发重装：允许相同版本替换不同内容</label>}{versionOrder !== null && versionOrder < 0 && <><p className="plugin-sensitive">这是版本降级。安装前会保存当前插件数据备份；不同版本的数据可能不兼容，可在运行诊断中恢复备份。</p><label className="plugin-choice"><input type="checkbox" checked={allowDowngrade} onChange={event => setAllowDowngrade(event.target.checked)} />确认降级，数据处理以下方选择为准</label></>}</>}</div>
-      <div className="plugin-command-list"><strong>将添加的命令</strong>{inspected.manifest.contributes.commands.map(command => <div key={command.id}><span>{command.title}</span><code>{command.keywords.join(' · ')}</code></div>)}</div>
-      {existing && <div className="plugin-update-detail"><span>数据格式 v{previousDataVersion} → v{targetDataVersion} · {incompatibleData ? '目标版本未声明兼容现有格式' : '目标版本声明可读取现有格式'}</span>{incompatibleData && <><p className="plugin-sensitive">此版本不能直接保留现有插件存储。安装前会保存备份，重置后可在运行诊断中恢复。外部文件不会随插件存储重置。</p><label className="plugin-choice"><input type="checkbox" checked={resetData} onChange={event => setResetData(event.target.checked)} />确认先备份，再重置此插件的存储数据</label></>}</div>}
-      <div className="plugin-permissions"><strong>{existing ? '权限（沿用已有授权，新增权限默认关闭）' : '权限（默认关闭）'}</strong>{existing && <p className="helper">配置和已批准的持久资源范围会保留；取消勾选会撤销对应授权。一次性、会话和已过期授权不会继承。</p>}{(inspected.manifest.permissions ?? []).length ? inspected.manifest.permissions!.map(permission => <label className="plugin-permission" key={permission.id}><input type="checkbox" checked={grants.includes(permission.id)} onChange={() => setGrants(current => current.includes(permission.id) ? current.filter(id => id !== permission.id) : [...current, permission.id])} /><span><b>{permissionNames[permission.id] || permission.id} · {permission.id}</b><small>{permission.reason}</small>{inspected.manifest.manifestVersion === 2 && resourcePermission(permission.id) && <small>{existing?.grantedPermissions.includes(permission.id) ? '仅沿用此前已批准的持久资源范围，新增范围仍需单独批准。' : '安装后仍需单独批准资源范围，勾选此项不会授予任意访问。'}</small>}</span></label>) : <p className="helper">此插件未申请额外权限。</p>}</div>
-      <div className="plugin-review-actions"><button className="button" disabled={busy} onClick={() => { setInspected(null); setPackageBase64(''); setRepositoryInspection(null); setConfirmSourceChange(false); }}>取消</button><button className="button primary" onClick={() => void install()} disabled={busy || installBlocked}><Check size={14} />{samePackage && sourceAssociation ? '确认关联来源' : existing ? '确认更新' : '安装插件'}</button></div>
-    </section>}
     <PluginRepositories active={!selectedPlugin && page === 'repositories'} plugins={plugins} sources={sources} disabled={localBusy} notify={notify} onInspect={inspectRepository} onBusyChange={setRepositoryBusy} />
     {!selectedPlugin && page === 'installed' && <>
       <div className="plugin-filterbar">
@@ -461,5 +465,19 @@ export function PluginManager({ notify, onBack, onDetailChange }: { notify: (mes
       <footer className="plugin-detail-footer"><button className="text-button danger" disabled={busy} onClick={() => void uninstall(selectedPlugin)}><Trash2 size={14} />卸载插件</button><span>卸载将删除插件本地数据，并结束正在运行的会话。</span></footer>
     </section>}
     </div>
+    {inspected && <PluginInstallDialog busy={busy} onClose={cancelInspection} returnFocus={inspectionReturnFocus.current}>
+      <header className="plugin-install-dialog-header">
+        <div><span className="badge">安装预览</span><h2 id="plugin-review-title">{inspected.manifest.name}</h2><p>{inspected.manifest.description || '没有说明'} · {inspected.manifest.publisher || '未知发布者'} · v{inspected.manifest.version}</p></div>
+        <button type="button" className="icon-button" aria-label="关闭安装预览" disabled={busy} onClick={cancelInspection}><X size={18} /></button>
+      </header>
+      <div className="plugin-install-dialog-body">
+        {repositoryInspection && <div className="plugin-update-detail plugin-repository-review"><strong>本次安装来源</strong><code>{repositoryInspection.repositoryUrl}</code><span>{repositoryInspection.checksumVerified ? '已与作者发布的 SHA-256 校验值核对。校验值不代表发布者身份认证。' : '作者未提供发布校验值；已记录本次下载的 SHA-256，请确认仓库可信。'}</span>{repositoryInspection.requiresSourceConfirmation && <><p className="plugin-sensitive">{repositoryInspection.previousSource ? `当前更新来源为 ${repositoryInspection.previousSource}。确认后将改为跟踪上方仓库。` : '此插件尚未关联更新来源。确认后，Qtools 将从上方仓库检查此插件的后续版本。'}已有配置与符合条件的授权会按本次选择保留。</p><label className="plugin-choice"><input type="checkbox" disabled={busy} checked={confirmSourceChange} onChange={event => setConfirmSourceChange(event.target.checked)} />我确认使用此仓库作为插件更新来源</label></>}{repositoryInspection.releaseNotes && <details><summary>本次发行说明</summary><pre>{repositoryInspection.releaseNotes}</pre></details>}</div>}
+        <div className="plugin-update-detail"><span>清单 v{inspected.manifest.manifestVersion} · SHA-256 <code>{inspected.packageHash}</code></span><span>发布者名称未经身份验证，请自行确认插件来源。</span>{existing && <><span>已安装 v{existing.version} → 本次 v{inspected.manifest.version}</span>{samePackage && <strong>相同版本和内容已经安装。</strong>}{sameVersionChanged && <label className="plugin-choice"><input type="checkbox" disabled={busy} checked={devReinstall} onChange={event => setDevReinstall(event.target.checked)} />开发重装：允许相同版本替换不同内容</label>}{versionOrder !== null && versionOrder < 0 && <><p className="plugin-sensitive">这是版本降级。安装前会保存当前插件数据备份；不同版本的数据可能不兼容，可在运行诊断中恢复备份。</p><label className="plugin-choice"><input type="checkbox" disabled={busy} checked={allowDowngrade} onChange={event => setAllowDowngrade(event.target.checked)} />确认降级，数据处理以下方选择为准</label></>}</>}</div>
+        <div className="plugin-command-list"><strong>将添加的命令</strong>{inspected.manifest.contributes.commands.map(command => <div key={command.id}><span>{command.title}</span><code>{command.keywords.join(' · ')}</code></div>)}</div>
+        {existing && <div className="plugin-update-detail"><span>数据格式 v{previousDataVersion} → v{targetDataVersion} · {incompatibleData ? '目标版本未声明兼容现有格式' : '目标版本声明可读取现有格式'}</span>{incompatibleData && <><p className="plugin-sensitive">此版本不能直接保留现有插件存储。安装前会保存备份，重置后可在运行诊断中恢复。外部文件不会随插件存储重置。</p><label className="plugin-choice"><input type="checkbox" disabled={busy} checked={resetData} onChange={event => setResetData(event.target.checked)} />确认先备份，再重置此插件的存储数据</label></>}</div>}
+        <div className="plugin-permissions"><strong>{existing ? '权限（沿用已有授权，新增权限默认关闭）' : '权限（默认关闭）'}</strong>{existing && <p className="helper">配置和已批准的持久资源范围会保留；取消勾选会撤销对应授权。一次性、会话和已过期授权不会继承。</p>}{(inspected.manifest.permissions ?? []).length ? inspected.manifest.permissions!.map(permission => <label className="plugin-permission" key={permission.id}><input type="checkbox" disabled={busy} checked={grants.includes(permission.id)} onChange={() => setGrants(current => current.includes(permission.id) ? current.filter(id => id !== permission.id) : [...current, permission.id])} /><span><b>{permissionNames[permission.id] || permission.id} · {permission.id}</b><small>{permission.reason}</small>{inspected.manifest.manifestVersion === 2 && resourcePermission(permission.id) && <small>{existing?.grantedPermissions.includes(permission.id) ? '仅沿用此前已批准的持久资源范围，新增范围仍需单独批准。' : '安装后仍需单独批准资源范围，勾选此项不会授予任意访问。'}</small>}</span></label>) : <p className="helper">此插件未申请额外权限。</p>}</div>
+      </div>
+      <footer className="plugin-review-actions"><button type="button" className="button" disabled={busy} onClick={cancelInspection}>取消</button><button type="button" className="button primary" onClick={() => void install()} disabled={busy || installBlocked}><Check size={14} />{busy ? '正在安装…' : samePackage && sourceAssociation ? '确认关联来源' : existing ? '确认更新' : '安装插件'}</button></footer>
+    </PluginInstallDialog>}
   </div>;
 }
