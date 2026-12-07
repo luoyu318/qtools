@@ -154,6 +154,14 @@ describe('Launcher context', () => {
     await act(async () => { search().dispatchEvent(event); });
     return event;
   };
+  const press = async (key: string) => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    await act(async () => { search().dispatchEvent(event); });
+    return event;
+  };
+  const hover = async (element: HTMLElement) => {
+    await act(async () => { element.dispatchEvent(new MouseEvent('pointermove', { bubbles: true })); });
+  };
   const paste = async (text: string, image?: File) => {
     const event = new Event('paste', { bubbles: true, cancelable: true });
     Object.defineProperty(event, 'clipboardData', { value: {
@@ -243,6 +251,99 @@ describe('Launcher context', () => {
     await settle();
     expect(container.querySelector('.app-grid.is-history')).toBeNull();
     expect(container.querySelectorAll('.app-card')).toHaveLength(30);
+  });
+
+  it('keeps app pointer hover separate from keyboard selection and opens the keyboard choice with Enter', async () => {
+    searchResults = Array.from({ length: 3 }, (_, index) => ({ ...appEntry, id: `app:${index}`, title: `Editor ${index}` }));
+    await mount();
+    await changeSearch('editor');
+    await settle();
+    const cards = [...container.querySelectorAll<HTMLButtonElement>('.app-card')];
+    const selectedName = () => container.querySelector('.app-card.selected .app-name')?.textContent;
+
+    await hover(cards[1]);
+    expect(selectedName()).toBe('Editor 0');
+    expect(document.activeElement).toBe(search());
+    expect(api.request.mock.calls.some(([command]) => command === 'execute_entry')).toBe(false);
+
+    await press('ArrowRight');
+    await hover(cards[2]);
+    expect(selectedName()).toBe('Editor 1');
+    expect(cards[1].closest('li')?.getAttribute('aria-current')).toBe('true');
+    await press('Enter');
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: 'app:1' });
+  });
+
+  it('opens a clicked app even when pointer hover leaves another app selected', async () => {
+    searchResults = [appEntry, { ...appEntry, id: 'app:other', title: 'Other editor' }];
+    await mount();
+    await changeSearch('editor');
+    await settle();
+    const card = container.querySelectorAll<HTMLButtonElement>('.app-card')[1];
+    await hover(card);
+    expect(container.querySelector('.app-card.selected .app-name')?.textContent).toBe(appEntry.title);
+    await act(async () => { card.click(); });
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: 'app:other' });
+  });
+
+  it.each([false, true])('opens the keyboard-selected app with Space despite hovering another app after navigation: %s', async navigate => {
+    searchResults = [appEntry, { ...appEntry, id: 'app:other', title: 'Other editor' }];
+    await mount();
+    await changeSearch('editor');
+    await settle();
+    if (navigate) await press('ArrowRight');
+    await hover(container.querySelectorAll<HTMLButtonElement>('.app-card')[navigate ? 0 : 1]);
+    expect(container.querySelector('.app-card.selected .app-name')?.textContent).toBe(navigate ? 'Other editor' : appEntry.title);
+    expect(document.activeElement).toBe(search());
+    expect(api.request.mock.calls.some(([command]) => command === 'execute_entry')).toBe(false);
+
+    const event = await press(' ');
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: navigate ? 'app:other' : appEntry.id });
+  });
+
+  it.each(['Enter', ' '])('keeps file and directory pointer hover separate from keyboard selection and opens it with %j', async key => {
+    searchResults = [appEntry];
+    api.fileResults = [directoryEntry, fileEntry];
+    await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
+    await changeSearch('notes');
+    await settle();
+    const rows = [...container.querySelectorAll<HTMLButtonElement>('.file-result-row')];
+
+    await hover(rows[1]);
+    expect(container.querySelector('.app-card.selected .app-name')?.textContent).toBe(appEntry.title);
+    expect(container.querySelector('.file-result-row.selected')).toBeNull();
+    await press('ArrowDown');
+    await hover(rows[1]);
+    expect(container.querySelector('.file-result-row.selected .file-result-name')?.textContent).toBe(directoryEntry.title);
+    expect(document.activeElement).toBe(search());
+    expect(api.request.mock.calls.some(([command]) => command === 'execute_entry')).toBe(false);
+    await press(key);
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: directoryEntry.id });
+  });
+
+  it.each(['Enter', ' '])('keeps recognized processing plugin hover separate from keyboard selection and opens it with %j', async key => {
+    const decodePlugin: Entry = {
+      ...plugin, id: 'plugin:base64:decode', title: 'Base64 解码',
+      target: { type: 'plugin', pluginId: 'base64', commandId: 'decode' },
+    };
+    pluginResult = [plugin, decodePlugin];
+    await mount();
+    await paste('recognized clipboard input');
+    const cards = [...container.querySelectorAll<HTMLButtonElement>('.app-card')];
+
+    await hover(cards[1]);
+    expect(container.querySelector('.app-card.selected .app-name')?.textContent).toBe(plugin.title);
+    expect(api.request.mock.calls.some(([command]) => command === 'start_plugin_session')).toBe(false);
+    await press('ArrowRight');
+    await hover(cards[0]);
+    expect(container.querySelector('.app-card.selected .app-name')?.textContent).toBe(decodePlugin.title);
+    await press(key);
+    expect(api.request).toHaveBeenCalledWith('start_plugin_session', { input: {
+      pluginId: 'base64', commandId: 'decode', invocation: 'superPanel', query: '',
+      context: { kind: 'text', source: 'paste', mimeType: 'text/plain', text: 'recognized clipboard input' },
+    } });
   });
 
   it('shows Everything results in a file list below the app tiles and opens them', async () => {

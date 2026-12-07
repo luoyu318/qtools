@@ -4,7 +4,7 @@
 
 一个以搜索框为入口的 Windows 桌面效率工具，让应用、文件和小工具随叫随到。
 
-Windows x64 · v0.3.1 · 本地优先 · 插件扩展
+Windows x64 · v0.3.2 · 本地优先 · 插件扩展
 
 **[下载 Windows 版](#下载) · [下载插件](https://gitee.com/luoyu318/qtools-plugins/releases) · [快速开始](#快速开始) · [功能一览](#功能一览) · [插件扩展](#插件扩展) · [开发与文档](#开发与文档)**
 
@@ -12,14 +12,14 @@ Windows x64 · v0.3.1 · 本地优先 · 插件扩展
 
 ## 下载
 
-当前版本：[v0.3.1](https://gitee.com/luoyu318/qtools/releases/tag/v0.3.1)，适用于 Windows x64。查看[本次更新](docs/releases/v0.3.1.md)。
+当前版本：[v0.3.2](https://gitee.com/luoyu318/qtools/releases/tag/v0.3.2)，适用于 Windows x64。查看[本次更新](docs/releases/v0.3.2.md)。
 
 | 下载 | 适合谁 | 大小 |
 | --- | --- | --- |
-| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.3.1/Qtools_0.3.1_x64-setup.exe) | 希望通过安装程序完成安装。 | 4.60 MiB |
-| [免安装 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.3.1/Qtools_0.3.1_x64-portable.zip) | 希望解压后直接运行。 | 6.34 MiB |
+| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.3.2/Qtools_0.3.2_x64-setup.exe) | 希望通过安装程序完成安装。 | 4.61 MiB |
+| [免安装 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.3.2/Qtools_0.3.2_x64-portable.zip) | 希望解压后直接运行。 | 6.34 MiB |
 
-[SHA256 校验文件](https://gitee.com/luoyu318/qtools/releases/download/v0.3.1/SHA256SUMS.txt) · [构建信息](https://gitee.com/luoyu318/qtools/releases/download/v0.3.1/build-info.json) · [发行说明](https://gitee.com/luoyu318/qtools/releases/tag/v0.3.1)
+[SHA256 校验文件](https://gitee.com/luoyu318/qtools/releases/download/v0.3.2/SHA256SUMS.txt) · [构建信息](https://gitee.com/luoyu318/qtools/releases/download/v0.3.2/build-info.json) · [发行说明](https://gitee.com/luoyu318/qtools/releases/tag/v0.3.2)
 
 ## 界面预览
 

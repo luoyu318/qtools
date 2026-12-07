@@ -416,7 +416,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       {appItems.length > 0 && <section className="result-group" aria-label="应用结果">
         <ul className={`app-grid${showHistory ? ' is-history' : ''}`} ref={grid} style={showHistory ? { gridTemplateColumns: `repeat(${historyColumns}, 90px)` } : undefined} aria-label={matchedContext ? '匹配到的插件' : query.trim() ? '应用搜索结果' : '历史记录'}>
           {appItems.map((entry, index) => <li key={entry.id} data-index={index} aria-current={selected === index}>
-            <button className={`app-card ${selected === index ? 'selected' : ''}`} title={`${entry.title} · ${entry.subtitle}`} onPointerMove={() => setSelected(index)} onClick={() => void open(entry)} disabled={executing || searchPending} aria-label={`${entry.title}，${entry.subtitle}`}>
+            <button className={`app-card ${selected === index ? 'selected' : ''}`} title={`${entry.title} · ${entry.subtitle}`} onClick={() => void open(entry)} disabled={executing || searchPending} aria-label={`${entry.title}，${entry.subtitle}`}>
               <AppIcon entry={entry} /><span className="app-name">{entry.title}</span>
             </button>
           </li>)}
@@ -436,7 +436,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
             const itemIndex = appItems.length + index;
             const extension = entry.kind === 'directory' ? '目录' : entry.title.lastIndexOf('.') > 0 ? entry.title.slice(entry.title.lastIndexOf('.') + 1).toUpperCase() : '文件';
             return <li key={entry.id} data-index={itemIndex} aria-current={selected === itemIndex}>
-              <button type="button" className={`file-result-row ${selected === itemIndex ? 'selected' : ''}`} title={`${entry.title} · ${entry.subtitle}`} onPointerMove={() => setSelected(itemIndex)} onClick={() => void open(entry)} disabled={executing || searchPending} aria-label={`${entry.kind === 'directory' ? '目录' : '文件'}：${entry.title}，${entry.subtitle}`}>
+              <button type="button" className={`file-result-row ${selected === itemIndex ? 'selected' : ''}`} title={`${entry.title} · ${entry.subtitle}`} onClick={() => void open(entry)} disabled={executing || searchPending} aria-label={`${entry.kind === 'directory' ? '目录' : '文件'}：${entry.title}，${entry.subtitle}`}>
                 <AppIcon entry={entry} />
                 <span className="file-result-copy"><span className="file-result-name"><SearchHighlight text={entry.title} query={resultQuery} /></span><span className="file-result-path"><SearchHighlight text={entry.subtitle} query={resultQuery} /></span></span>
                 <span className="file-result-type">{extension}</span>

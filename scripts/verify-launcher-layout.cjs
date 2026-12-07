@@ -23,9 +23,12 @@ function transaction(database, change) {
   catch (error) { database.exec('ROLLBACK'); throw error; }
 }
 
-async function key(page, key, code, windowsVirtualKeyCode, modifiers = 0) {
+async function key(page, key, code, windowsVirtualKeyCode, modifiers = 0, text) {
   for (const type of ['keyDown', 'keyUp']) {
-    await page.call('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode, modifiers });
+    await page.call('Input.dispatchKeyEvent', {
+      type, key, code, windowsVirtualKeyCode, modifiers,
+      ...(type === 'keyDown' && text !== undefined ? { text, unmodifiedText: text } : {}),
+    });
   }
 }
 
@@ -42,6 +45,220 @@ async function replaceQuery(page, value) {
   if (value) await page.call('Input.insertText', { text: value });
   else await key(page, 'Backspace', 'Backspace', 8);
   assert.equal(await page.evaluate('document.querySelector(".search-input").value'), value, 'Physical launcher text entry missed');
+}
+
+async function verifyLauncherInteractions(page, { pass, waitForUi, readState }) {
+  const fixtureKey = '__qtoolsLauncherInteractionFixture';
+  const probeId = 'qtools-verification-nonexistent-execution-guard-probe';
+  const preferences = (await page.invoke('bootstrap')).preferences;
+  let fixtureInstalled = false;
+  let restorePreferences = false;
+  let failure;
+  const selectedIndex = () => page.evaluate('Number(document.querySelector("#search-results [aria-current=true]")?.dataset.index ?? -1)');
+  const calls = () => page.evaluate(`window.${fixtureKey}.calls`);
+  const clearCalls = () => page.evaluate(`window.${fixtureKey}.calls.length = 0`);
+  const waitForResults = query => waitForUi(async () => {
+    const state = await readState();
+    return state.query === query && state.busy === 'false';
+  }, 'Launcher interaction search did not settle for ' + JSON.stringify(query));
+  const pointFor = selector => page.evaluate(`(() => {
+    const button = document.querySelector(${JSON.stringify(selector)});
+    if (!button || button.disabled) throw new Error('Enabled interaction target missing');
+    button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const rect = button.getBoundingClientRect();
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight
+      || document.elementFromPoint(x, y)?.closest('button') !== button) throw new Error('Interaction target is outside the visible native WebView');
+    return { x, y };
+  })()`);
+  const click = async selector => {
+    const point = await pointFor(selector);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await page.call('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...point });
+    }
+  };
+  const hover = async (selector, name) => {
+    const before = await selectedIndex();
+    const selectedSelector = selector + '.selected';
+    const hoveredSelector = selector + ':not(.selected)';
+    const point = await pointFor(hoveredSelector);
+    await page.call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+    // Let the real CSS background transition finish before comparing colors.
+    await delay(180);
+    const state = await page.evaluate(`(() => {
+      const selected = document.querySelector(${JSON.stringify(selectedSelector)});
+      const hovered = document.querySelector(${JSON.stringify(hoveredSelector)});
+      if (!selected || !hovered) throw new Error('Need distinct selected and hovered results');
+      const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      const pixels = color => {
+        context.clearRect(0, 0, 1, 1); context.fillStyle = color; context.fillRect(0, 0, 1, 1);
+        return [...context.getImageData(0, 0, 1, 1).data];
+      };
+      const background = pixels(getComputedStyle(document.querySelector('.launcher')).backgroundColor);
+      const selectedColor = pixels(getComputedStyle(selected).backgroundColor);
+      const hoverColor = pixels(getComputedStyle(hovered).backgroundColor);
+      const distance = color => Math.hypot(...color.slice(0, 3).map((value, index) => value - background[index]));
+      return {
+        selectedIndex: Number(selected.closest('[data-index]').dataset.index),
+        selectedCount: document.querySelectorAll('#search-results button.selected').length,
+        hoveredIndex: Number(hovered.closest('[data-index]').dataset.index),
+        physicallyHovered: hovered.matches(':hover') && document.elementFromPoint(${point.x}, ${point.y})?.closest('button') === hovered,
+        opaque: [background, selectedColor, hoverColor].every(color => color[3] === 255),
+        selectedDistance: distance(selectedColor), hoverDistance: distance(hoverColor),
+        background, selectedColor, hoverColor,
+      };
+    })()`);
+    assert.equal(state.physicallyHovered, true, name + ' did not receive the real pointer hover');
+    assert.equal(await selectedIndex(), before, name + ' hover changed the keyboard-selected index');
+    assert.equal(state.selectedIndex, before, name + ' hover moved the selected class');
+    assert.equal(state.selectedCount, 1, name + ' hover must preserve exactly one selected result');
+    assert.notEqual(state.hoveredIndex, before, name + ' hover target must differ from selection');
+    assert.equal(state.opaque, true, 'Result color comparison requires opaque launcher and result backgrounds');
+    assert.ok(state.hoverDistance > 0 && state.hoverDistance + 0.5 < state.selectedDistance,
+      name + ' hover background must be lighter than the selected result relative to the launcher background: ' + JSON.stringify(state));
+    await page.screenshot('launcher-' + name + '-hover-preserves-selection');
+    return state;
+  };
+  try {
+    // An execution regression must not launch real indexed applications/files.
+    // Use the native IPC fetch transport and leave list_entries, preferences,
+    // and ordinary search requests untouched. This check covers renderer
+    // command dispatch while the native launching side effect stays blocked.
+    await page.evaluate(`(() => {
+      if (window.${fixtureKey}) throw new Error('Launcher interaction fixture already installed');
+      const native = window.__TAURI_INTERNALS__, original = window.fetch;
+      if (typeof native?.invoke !== 'function' || typeof native?.convertFileSrc !== 'function') throw new Error('Native Tauri IPC unavailable');
+      const executeUrl = native.convertFileSrc('execute_entry', 'ipc');
+      const searchUrl = native.convertFileSrc('search', 'ipc');
+      const state = { calls: [], errors: [], search: null, restore: () => {
+        if (!Reflect.set(window, 'fetch', original) || window.fetch !== original) throw new Error('Could not restore launcher IPC fetch');
+        delete window.${fixtureKey}; return window.fetch === original;
+      } };
+      const fixtureFetch = async function(input, options) {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url;
+        if (url !== executeUrl && (url !== searchUrl || !state.search)) return original.apply(this, arguments);
+        const reply = (value, ok = true) => new Response(JSON.stringify(value), {
+          status: 200, headers: { 'Content-Type': 'application/json', 'Tauri-Response': ok ? 'ok' : 'error' },
+        });
+        try {
+          const headers = new Headers(options?.headers);
+          if (options?.method !== 'POST' || !headers.has('Tauri-Callback') || !headers.has('Tauri-Error')) throw new Error('Unsupported launcher IPC fetch shape');
+          const args = JSON.parse(options.body);
+          if (url === executeUrl) { state.calls.push({ command: 'execute_entry', id: args.id }); return reply(null); }
+          if (args.query !== state.search.query) return original.apply(this, arguments);
+          return reply({ ...state.search.response, requestId: args.requestId });
+        } catch (error) { state.errors.push(error.message); return reply(error.message, false); }
+      };
+      if (!Reflect.set(window, 'fetch', fixtureFetch) || window.fetch !== fixtureFetch) throw new Error('Could not guard launcher execution IPC');
+      window.${fixtureKey} = state;
+    })()`);
+    fixtureInstalled = true;
+    // This ID cannot execute anything even if the transport hook is broken.
+    assert.equal(await page.invoke('execute_entry', { id: probeId }), null, 'Execution guard probe must be intercepted');
+    assert.deepEqual(await calls(), [{ command: 'execute_entry', id: probeId }], 'Execution guard did not observe native invoke transport');
+    await clearCalls();
+
+    const history = (await page.invoke('search', { query: '', requestId: 2147483000 })).items.filter(entry => entry.source !== 'everything');
+    assert.ok(history.length >= 3, 'Interaction verification requires three real history applications');
+    assert.equal(await selectedIndex(), 0, 'History interaction verification must start at the first result');
+    await key(page, 'ArrowRight', 'ArrowRight', 39);
+    assert.equal(await selectedIndex(), 1, 'ArrowRight did not select the next history application');
+    const appHover = await hover('.app-card', 'app');
+    await key(page, 'ArrowRight', 'ArrowRight', 39);
+    assert.equal(await selectedIndex(), 2, 'Pointer hover interfered with subsequent keyboard navigation');
+    await key(page, 'ArrowLeft', 'ArrowLeft', 37);
+    await key(page, 'Enter', 'Enter', 13);
+    await waitForUi(async () => (await calls()).length === 1, 'Enter did not dispatch the selected application');
+    assert.deepEqual(await calls(), [{ command: 'execute_entry', id: history[1].id }], 'Enter activated the hover result instead of keyboard selection');
+    await waitForResults('');
+    await waitForUi(() => page.evaluate('!!document.querySelector(".app-card:not(:disabled)")'), 'Guarded application activation did not finish');
+    await clearCalls();
+    await click('.app-card:not(.selected)');
+    await waitForUi(async () => (await calls()).length === 1, 'Physical application click did not dispatch execution');
+    assert.deepEqual(await calls(), [{ command: 'execute_entry', id: history[1].id }], 'Physical application click did not activate its own result');
+    pass('Real application pointer hover keeps keyboard selection with a lighter background; arrows, Enter and physical click target the expected result (execution IPC safely guarded)');
+    assert.equal(appHover.hoveredIndex, 0, 'Application hover fixture unexpectedly targeted a different card');
+
+    for (const expectedIndex of [0, 1]) {
+      await replaceQuery(page, '');
+      await waitForResults('');
+      await waitForUi(() => page.evaluate('!!document.querySelector(".app-card:not(:disabled)")'), 'Space verification requires an available application');
+      assert.equal(await selectedIndex(), 0, 'Space verification must start with the default keyboard selection');
+      if (expectedIndex === 1) await key(page, 'ArrowRight', 'ArrowRight', 39);
+      assert.equal(await selectedIndex(), expectedIndex, 'Space verification did not reach the expected keyboard selection');
+      await hover('.app-card', 'app-space-' + (expectedIndex ? 'arrow-selected' : 'default-selected'));
+      await clearCalls();
+      await key(page, ' ', 'Space', 32, 0, ' ');
+      await waitForUi(async () => (await calls()).length === 1, 'Space did not dispatch the keyboard-selected application');
+      assert.deepEqual(await calls(), [{ command: 'execute_entry', id: history[expectedIndex].id }],
+        'Space activated the hovered application instead of the original keyboard selection');
+      await waitForResults('');
+      await waitForUi(() => page.evaluate('!!document.querySelector(".app-card:not(:disabled)")'), 'Guarded Space activation did not finish');
+      assert.equal(await page.evaluate('document.activeElement === document.querySelector(".search-input") && !document.querySelector(".plugin-view")'), true,
+        'Guarded Space application activation moved focus away from launcher search or opened a plugin');
+      pass('A physical Space key activates the ' + (expectedIndex ? 'arrow-selected' : 'default-selected')
+        + ' application while another application is hovered (execution IPC safely guarded)');
+    }
+
+    if (!preferences.fileSearchEnabled) {
+      restorePreferences = true;
+      await page.invoke('save_preferences', { preferences: { ...preferences, fileSearchEnabled: true } });
+    }
+    const nativeFiles = await page.invoke('search', { query: 'qtools', requestId: 2147483001 });
+    let fileQuery = 'qtools', fileResponse = nativeFiles;
+    const realFiles = nativeFiles.files.filter(entry => entry.source === 'everything' && ['file', 'directory'].includes(entry.kind));
+    const usesFileFixture = realFiles.length < 2;
+    if (usesFileFixture) {
+      fileQuery = 'qtools-hover-fixture';
+      fileResponse = {
+        ...nativeFiles, items: history.slice(0, 2),
+        files: [0, 1].map(index => ({
+          id: 'qtools-verification-hover-file-' + index, title: 'qtools-hover-' + index + '.txt',
+          subtitle: 'Qtools isolated renderer verification', kind: 'file', source: 'everything',
+          target: { type: 'shell', path: 'QTOOLS_VERIFICATION_NEVER_EXECUTE_' + index },
+          icon: null, aliases: [], hidden: false,
+        })), fileSearchStatus: { state: 'ready', message: null },
+      };
+      await page.evaluate(`window.${fixtureKey}.search = ${JSON.stringify({ query: fileQuery, response: fileResponse })}`);
+    }
+    await replaceQuery(page, fileQuery);
+    await waitForResults(fileQuery);
+    await waitForUi(() => page.evaluate('document.querySelectorAll(".file-result-row").length >= 2'), 'File hover verification needs two rendered file rows');
+    const appCount = await page.evaluate('document.querySelectorAll(".app-card").length');
+    for (let step = 0; step <= appCount + 1; step++) {
+      if (await page.evaluate('!!document.querySelector(".file-result-row.selected")')) break;
+      await key(page, 'ArrowDown', 'ArrowDown', 40);
+    }
+    assert.equal(await selectedIndex(), appCount, 'ArrowDown did not reach the first file result');
+    await hover('.file-result-row', 'file');
+    await key(page, 'ArrowDown', 'ArrowDown', 40);
+    assert.equal(await selectedIndex(), appCount + 1, 'File hover interfered with subsequent ArrowDown navigation');
+    await key(page, 'ArrowUp', 'ArrowUp', 38);
+    await clearCalls();
+    await key(page, 'Enter', 'Enter', 13);
+    await waitForUi(async () => (await calls()).length === 1, 'Enter did not dispatch the selected file');
+    assert.deepEqual(await calls(), [{ command: 'execute_entry', id: fileResponse.files[0].id }], 'File Enter activation used the hovered file instead of keyboard selection');
+    assert.deepEqual(await page.evaluate(`window.${fixtureKey}.errors`), [], 'Launcher IPC fixture reported errors');
+    pass((usesFileFixture ? 'Deterministic search-response renderer fixture (Everything returned fewer than two files)' : 'Real Everything file results')
+      + ': pointer hover preserves file keyboard selection with a lighter background; arrows and Enter target the selected file (execution IPC safely guarded)');
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    try {
+      try {
+        if (fixtureInstalled) assert.equal(await page.evaluate(`window.${fixtureKey}.restore()`), true, 'Launcher IPC fetch was not restored');
+      } finally {
+        if (restorePreferences) await page.invoke('save_preferences', { preferences });
+      }
+      await replaceQuery(page, '');
+      await waitForResults('');
+    } catch (error) {
+      if (!failure) throw error;
+      console.error('Launcher interaction cleanup failed: ' + error.message);
+    }
+  }
 }
 
 async function verifyLauncherLayout(page, { databasePath } = {}) {
@@ -123,6 +340,7 @@ async function verifyLauncherLayout(page, { databasePath } = {}) {
       const state = await readState();
       return state.query === '' && state.busy === 'false' && state.count >= 14;
     }, 'Real native history did not read the seeded isolated usage records');
+    await verifyLauncherInteractions(page, { pass, waitForUi, readState });
     for (const [gridWidth, expectedCount] of [[782, 14], [342, 6], [974, 18]]) {
       await page.evaluate(`(() => {
         const launcher = document.querySelector('.launcher');

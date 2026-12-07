@@ -138,9 +138,9 @@ export function SettingsView({ bootstrap, notify, onBack }: {
       <nav aria-label="设置导航">{pages.map(item => <button key={item.id} className={page === item.id ? 'active' : ''} onClick={() => setPage(item.id)}><item.icon size={16} />{item.title}</button>)}</nav>
       <div className="sidebar-bottom"><Keyboard size={14} />{preferences.hotkey.replaceAll('+', ' + ')}</div>
     </aside>
-    <main className={`settings-main${page === 'plugins' ? ' plugin-settings-main' : ''}`} onMouseDown={handleWindowDragMouseDown}>
+    <main className={`settings-main${page === 'plugins' ? ' plugin-settings-main' : page === 'search' ? ' search-settings-main' : ''}`} onMouseDown={handleWindowDragMouseDown}>
       {page !== 'plugins' && <header className="settings-heading"><div><h1>{current.title}</h1><p>{current.description}</p></div>{onBack && <button className="button small" onClick={onBack}><ArrowLeft size={14} />返回搜索</button>}</header>}
-      {!desktop && page !== 'plugins' && <div className="notice">浏览器预览使用示例应用。系统快捷键、索引和独立窗口请在桌面版体验。</div>}
+      {!desktop && page !== 'plugins' && page !== 'search' && <div className="notice">浏览器预览使用示例应用。系统快捷键、索引和独立窗口请在桌面版体验。</div>}
       {page === 'general' && <>
         {status.shortcutError && <div className="notice error">{status.shortcutError}</div>}
         <div className="settings-group">
@@ -189,7 +189,8 @@ export function SettingsView({ bootstrap, notify, onBack }: {
           </div>
         </section>
       </>}
-      {page === 'search' && <>
+      {page === 'search' && <div className="search-settings-workspace">
+        {!desktop && <div className="notice">浏览器预览使用示例应用。系统快捷键、索引和独立窗口请在桌面版体验。</div>}
         <div className="index-summary"><div className="summary-icon"><Search size={21} /></div><div><strong>{status.scanning ? '正在更新应用列表' : `已收录 ${status.count} 个应用`}</strong><p>{status.updatedAt ? `最近更新 ${new Date(status.updatedAt).toLocaleTimeString('zh-CN')}` : '从开始菜单和 Windows 应用列表发现应用'}</p></div><button className="button small" disabled={status.scanning} onClick={() => void request('refresh_index').catch(error => notify(errorText(error)))}>{status.scanning ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}刷新</button></div>
         {status.error && <div className="notice error">{status.error}</div>}
         <Row title="搜索文件名" description="开启后使用后台运行的标准版或 Portable 版 Everything 搜索文件名和路径；不会读取文件内容。"><Toggle label="搜索文件名" checked={preferences.fileSearchEnabled} onChange={() => void save({ fileSearchEnabled: !preferences.fileSearchEnabled })} disabled={busy} /></Row>
@@ -202,7 +203,7 @@ export function SettingsView({ bootstrap, notify, onBack }: {
         <label className="filter-input"><Search size={15} /><input placeholder="筛选应用或别名…" value={filter} onChange={event => setFilter(event.target.value)} aria-label="筛选应用或别名" /></label>
         <div className="entry-list">{filtered.slice(0, 150).map(entry => <div className="entry-row" key={entry.id}><AppIcon entry={entry} /><div className="entry-copy"><strong>{entry.title}</strong><span title={entry.subtitle}>{entry.aliases.length ? entry.aliases.join('、') : entry.subtitle}</span></div><button className="text-button" onClick={() => { setEditing(entry); setAliasText(entry.aliases.join(', ')); }}>别名</button><Toggle label={`显示${entry.title}`} checked={!entry.hidden} onChange={() => void changeVisibility(entry)} /></div>)}</div>
         {filtered.length > 150 && <p className="helper">仅展示前 150 项，请输入名称缩小范围。</p>}
-      </>}
+      </div>}
       {page === 'shortcuts' && <>
         <div className="section-actions"><span>{entries.filter(entry => entry.source === 'custom').length} 个自定义入口</span><button className="button primary" onClick={() => { setShortcut({ title: '', kind: 'directory', target: '', aliases: [] }); setShortcutAliases(''); }}><Plus size={15} />添加入口</button></div>
         <ShortcutDropPanel entries={entries} onEntriesChanged={loadEntries} notify={notify} blocked={hasOtherModal} onModalChange={setDropModalOpen}

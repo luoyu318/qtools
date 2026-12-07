@@ -16,6 +16,8 @@ const api = vi.hoisted(() => ({
     unmaximize: vi.fn(),
     close: vi.fn(),
     isMaximized: vi.fn(),
+    isAlwaysOnTop: vi.fn(),
+    setAlwaysOnTop: vi.fn(),
     onResized: vi.fn(),
   },
 }));
@@ -97,6 +99,7 @@ describe('PluginView header interactions and lifecycle', () => {
     api.listeners.clear();
     Object.values(api.window).forEach(mock => mock.mockReset().mockResolvedValue(undefined));
     api.window.isMaximized.mockResolvedValue(false);
+    api.window.isAlwaysOnTop.mockResolvedValue(false);
     api.window.onResized.mockResolvedValue(() => {});
     framePostMessage = vi.fn();
     vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockReturnValue({ postMessage: framePostMessage } as unknown as Window);
@@ -322,22 +325,51 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(api.request).toHaveBeenCalledWith('plugin_request', expect.objectContaining({ method: 'fs.delete', params: { path: 'C:\\selected', recursive: true, confirmed: true } }));
   });
 
-  it('sends live theme, suspend, resume and selected resource context events', async () => {
+  it('sends live theme, suspend, resume and plugin-requested resource context events', async () => {
     const runtime = simulateRuntime();
-    await mount(false, false, v2Launch([{ id: 'context.files.selected', reason: '处理用户选择的文件内容' }]));
+    await mount(false, false, v2Launch([
+      { id: 'context.files.selected', reason: '处理用户选择的文件内容' },
+      { id: 'context.image', reason: '处理用户选择的图片内容' },
+    ]));
     await becomeReady();
     await act(async () => { api.listeners.get('preferences-changed')?.({ theme: 'dark', accentColor: '#000000' }); });
     await act(async () => { api.listeners.get('launcher-hidden')?.({}); });
     await act(async () => { api.listeners.get('launcher-shown')?.({}); });
-    const context = { kind: 'files', source: 'file', items: [{ ref: 'safe-ref', name: 'example.txt', size: 12 }] };
-    api.request.mockImplementation(async (method: string) => method === 'select_plugin_context' ? context : undefined);
-    await press(button('添加文件'));
+    const selections = [
+      { method: 'context.selectFiles', context: { kind: 'files', source: 'file', items: [{ ref: 'safe-file-ref', name: 'example.txt', size: 12 }] } },
+      { method: 'context.selectImage', context: { kind: 'image', source: 'file', items: [{ ref: 'safe-image-ref', name: 'example.png', size: 32, mimeType: 'image/png' }] } },
+    ];
+    api.request.mockImplementation(async (command: string, args?: { method?: string }) => command === 'plugin_request'
+      ? selections.find(selection => selection.method === args?.method)?.context : undefined);
+    for (const [index, { method, context }] of selections.entries()) {
+      const id = String(index + 1);
+      await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id, method, params: {} }); });
+      expect(api.request).toHaveBeenCalledWith('plugin_request', { sessionId: launch.activation.sessionId, requestId: id, method, params: {} });
+      expect(runtime.hostEvents).toContainEqual({ protocol: runtime.protocol, event: 'host.context', payload: context });
+      expect(runtime.hostEvents).toContainEqual({ protocol: runtime.protocol, id, ok: true, result: context });
+    }
     expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.themeChanged', payload: { theme: 'dark', accentColor: '#000000' } }));
     expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.suspend' }));
     expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.resume' }));
     expect(api.request).toHaveBeenCalledWith('set_plugin_session_suspended', { sessionId: launch.activation.sessionId, suspended: true });
     expect(api.request).toHaveBeenCalledWith('set_plugin_session_suspended', { sessionId: launch.activation.sessionId, suspended: false });
-    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.context', payload: context }));
+    expect(api.request.mock.calls.some(([command]) => command === 'select_plugin_context')).toBe(false);
+  });
+
+  it.each([false, true])('does not inject context controls for declared file and image permissions with detached=%s', async detached => {
+    simulateRuntime();
+    await mount(detached, false, {
+      ...v2Launch([
+        { id: 'context.files.selected', reason: '处理用户选择的文件内容' },
+        { id: 'context.image', reason: '处理用户选择的图片内容' },
+      ]),
+      grantedPermissions: ['context.files.selected', 'context.image'],
+    });
+    await becomeReady();
+    expect(button('添加文件')).toBeUndefined();
+    expect(button('添加图片')).toBeUndefined();
+    expect(container.querySelector('.plugin-context-actions')).toBeNull();
+    expect(container.textContent).not.toContain('只向插件提供本次选择的内容');
   });
 
   it('waits for the broker to resume before asking the plugin to resume work', async () => {
@@ -373,11 +405,21 @@ describe('PluginView header interactions and lifecycle', () => {
   it('opens embedded with a detach action and without native window controls', async () => {
     await mount();
     expect(button('返回搜索')).toBeDefined();
-    expect(button('独立窗口')).toBeDefined();
+    const detach = button('独立窗口');
+    expect(detach).toBeDefined();
+    expect(detach.classList.contains('icon-button')).toBe(true);
+    expect(detach.textContent?.trim()).toBe('');
+    expect(detach.getAttribute('aria-label')).toBe('独立窗口');
+    expect(detach.title).toBe('独立窗口');
+    expect(detach.getAttribute('aria-busy')).toBe('false');
+    expect(detach.querySelector('.lucide-arrow-up-right')).not.toBeNull();
+    expect(detach.disabled).toBe(true);
     expect(container.querySelector('.plugin-header .badge')).toBeNull();
     const actions = container.querySelector('.plugin-header-actions')!;
     expect(actions.contains(button('独立窗口'))).toBe(true);
     expect(container.querySelector('.window-controls')).toBeNull();
+    expect(container.querySelector('.window-pin')).toBeNull();
+    expect(api.window.isAlwaysOnTop).not.toHaveBeenCalled();
   });
 
   it('returns from an embedded frame through the host Escape transport and ends its session once', async () => {
@@ -448,6 +490,23 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(button('最小化')).toBeDefined();
     expect(button('最大化')).toBeDefined();
     expect(button('关闭')).toBeDefined();
+    expect(button('置顶').getAttribute('aria-pressed')).toBe('false');
+    expect(api.window.isAlwaysOnTop).toHaveBeenCalledOnce();
+  });
+
+  it('shows the detached window actual pin state and reports a failed toggle without changing it', async () => {
+    api.window.isAlwaysOnTop.mockResolvedValue(true);
+    api.window.setAlwaysOnTop.mockRejectedValueOnce(new Error('原生置顶切换失败'));
+    await mount(true);
+    const pin = button('取消置顶');
+    expect(pin.getAttribute('aria-pressed')).toBe('true');
+    expect(pin.title).toBe('取消置顶');
+    await press(pin);
+    expect(api.window.setAlwaysOnTop).toHaveBeenCalledWith(false);
+    expect(pin.getAttribute('aria-pressed')).toBe('true');
+    expect(pin.title).toBe('取消置顶');
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining('原生置顶切换失败'));
+    expect(api.window.startDragging).not.toHaveBeenCalled();
   });
 
   for (const target of ['button', 'svg', 'path'] as const) {
@@ -463,7 +522,7 @@ describe('PluginView header interactions and lifecycle', () => {
     });
   }
 
-  for (const [label, method] of [['最小化', 'minimize'], ['最大化', 'maximize'], ['关闭', 'close']] as const) {
+  for (const [label, method] of [['置顶', 'setAlwaysOnTop'], ['最小化', 'minimize'], ['最大化', 'maximize'], ['关闭', 'close']] as const) {
     for (const target of ['button', 'svg', 'shape'] as const) {
       it(`activates ${label} from its ${target} without starting a window drag`, async () => {
         await mount(true);
@@ -535,9 +594,18 @@ describe('PluginView header interactions and lifecycle', () => {
     const runtime = simulateRuntime();
     await mount();
     await becomeReady();
-    await press(button('独立窗口').querySelector('svg')!);
+    const detach = button('独立窗口');
+    expect(detach.disabled).toBe(false);
+    await press(detach.querySelector('svg')!);
+    expect(detach.disabled).toBe(true);
+    expect(detach.textContent?.trim()).toBe('');
+    expect(detach.getAttribute('aria-label')).toBe('独立窗口');
+    expect(detach.title).toBe('正在迁移到独立窗口…');
+    expect(detach.getAttribute('aria-busy')).toBe('true');
+    await act(async () => { detach.click(); detach.click(); });
     expect(runtime.stateCalls.map(call => call.method)).toEqual(['ready', 'snapshot']);
     expect(api.request).toHaveBeenCalledWith('open_plugin_window', { sessionId: launch.activation.sessionId, viewState: runtime.snapshot });
+    expect(api.request.mock.calls.filter(([method]) => method === 'open_plugin_window')).toHaveLength(1);
     expect(api.window.startDragging).not.toHaveBeenCalled();
     expect(onBack).not.toHaveBeenCalled();
     expect(container.querySelector('iframe')).not.toBeNull();

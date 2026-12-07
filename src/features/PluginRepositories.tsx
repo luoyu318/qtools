@@ -23,34 +23,71 @@ function byteSize(value: number) {
   return value < 1024 * 1024 ? `${Math.ceil(value / 1024)} KB` : `${(value / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const automaticCheckInterval = 10 * 60 * 1000;
+const fallbackCheckAttempts = new Map<string, number>();
+const checkAttemptKey = (url: string) => `qtools.repository-last-check:${url}`;
+function lastCheckAttempt(url: string) {
+  try { return Math.max(Number(sessionStorage.getItem(checkAttemptKey(url))) || 0, fallbackCheckAttempts.get(url) ?? 0); }
+  catch { return fallbackCheckAttempts.get(url) ?? 0; }
+}
+function rememberCheckAttempt(url: string) {
+  const now = Date.now();
+  try { sessionStorage.setItem(checkAttemptKey(url), String(now)); }
+  catch { fallbackCheckAttempts.set(url, now); }
+}
+function needsAutomaticCheck(snapshot: RepositorySnapshot) {
+  const now = Date.now();
+  return ![snapshot.checkedAt, lastCheckAttempt(snapshot.repository.url)].some(time => {
+    if (time === null || !Number.isFinite(time) || time <= 0) return false;
+    const elapsed = now - time;
+    return elapsed >= 0 && elapsed < automaticCheckInterval;
+  });
+}
+
 interface Props {
   active: boolean;
   plugins: PluginDescriptor[];
   sources: Record<string, string>;
   disabled: boolean;
+  autoCheckPaused?: boolean;
   notify: (message: string) => void;
   onInspect: (inspection: RepositoryInspection, returnFocus?: HTMLElement) => void;
   onBusyChange: (busy: boolean) => void;
 }
 
+type RepositoryTaskKind = 'check' | 'inspect' | 'remove';
+interface RepositoryTask {
+  id: string;
+  kind: RepositoryTaskKind;
+  repositoryUrl: string;
+  cancelled: boolean;
+  cancellation: Promise<void> | null;
+}
+type TaskProgress = RepositoryProgress & Pick<RepositoryTask, 'kind' | 'repositoryUrl'>;
+
 /** Repository discovery never installs code; the parent's existing review does. */
-export function PluginRepositories({ active, plugins, sources, disabled, notify, onInspect, onBusyChange }: Props) {
+export function PluginRepositories({ active, plugins, sources, disabled, autoCheckPaused = false, notify, onInspect, onBusyChange }: Props) {
   const [repositories, setRepositories] = useState<RepositorySnapshot[]>([]);
   const [address, setAddress] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [failure, setFailure] = useState('');
-  const [progress, setProgress] = useState<RepositoryProgress | null>(null);
+  const [progress, setProgress] = useState<TaskProgress | null>(null);
   const [cancelPending, setCancelPending] = useState(false);
   const [updatesOnly, setUpdatesOnly] = useState(false);
-  const started = useRef(false);
+  const activation = useRef(0);
+  const repositoryRevision = useRef(0);
   const mounted = useRef(true);
-  const taskRef = useRef<{ id: string; cancelled: boolean } | null>(null);
-  const latest = useRef({ notify, onInspect, onBusyChange, disabled });
-  latest.current = { notify, onInspect, onBusyChange, disabled };
+  const taskRef = useRef<RepositoryTask | null>(null);
+  const latest = useRef({ notify, onInspect, onBusyChange, disabled, autoCheckPaused, active });
+  latest.current = { notify, onInspect, onBusyChange, disabled, autoCheckPaused, active };
   const blocked = disabled || Boolean(progress);
+  const adding = progress?.kind === 'check' && !repositories.some(snapshot => snapshot.repository.url === progress.repositoryUrl);
+  const progressMessage = progress ? cancelPending ? progress.kind === 'check' ? '正在停止检查…' : '正在取消…' : progress.message : '';
+  const progressDetails = progress && progress.received > 0 ? ` · ${byteSize(progress.received)}${progress.total ? ` / ${byteSize(progress.total)}` : ''}` : '';
 
   useEvent<RepositoryProgress>('plugin-repository-progress', event => {
-    if (event.jobId === taskRef.current?.id && !taskRef.current.cancelled) setProgress(event);
+    const task = taskRef.current;
+    if (event.jobId === task?.id && !task.cancelled) setProgress({ ...event, kind: task.kind, repositoryUrl: task.repositoryUrl });
   });
 
   useEffect(() => {
@@ -66,27 +103,34 @@ export function PluginRepositories({ active, plugins, sources, disabled, notify,
 
   const replaceRepository = (snapshot: RepositorySnapshot) => {
     if (!mounted.current) return;
+    repositoryRevision.current++;
     setRepositories(current => current.some(item => item.repository.url === snapshot.repository.url)
       ? current.map(item => item.repository.url === snapshot.repository.url ? snapshot : item)
       : [...current, snapshot]);
   };
 
-  const perform = async <T,>(message: string, action: (jobId: string) => Promise<T>): Promise<{ value: T } | null> => {
+  const perform = async <T,>(kind: RepositoryTaskKind, repositoryUrl: string, message: string, action: (jobId: string) => Promise<T>): Promise<{ value: T } | null> => {
     if (taskRef.current || latest.current.disabled) return null;
-    const task = { id: crypto.randomUUID(), cancelled: false };
+    const task: RepositoryTask = { id: crypto.randomUUID(), kind, repositoryUrl, cancelled: false, cancellation: null };
     taskRef.current = task;
-    latest.current.onBusyChange(true);
+    // Version discovery can run alongside a local install/preview. Package
+    // inspection and subscription mutations still lock the foreground flow.
+    latest.current.onBusyChange(kind !== 'check');
+    if (kind === 'check') rememberCheckAttempt(repositoryUrl);
     setFailure(''); setCancelPending(false);
-    setProgress({ jobId: task.id, message, received: 0, total: null });
+    setProgress({ jobId: task.id, kind, repositoryUrl, message, received: 0, total: null });
     try {
       const value = await action(task.id);
+      if (task.cancellation) await task.cancellation;
       return mounted.current && !task.cancelled ? { value } : null;
     } catch (error) {
+      if (task.cancellation) await task.cancellation;
       if (mounted.current && !task.cancelled) {
         setFailure(errorText(error)); latest.current.notify(errorText(error));
       }
       return null;
     } finally {
+      if (kind === 'check') rememberCheckAttempt(repositoryUrl);
       if (taskRef.current === task) {
         taskRef.current = null;
         if (mounted.current) { setProgress(null); setCancelPending(false); latest.current.onBusyChange(false); }
@@ -95,40 +139,52 @@ export function PluginRepositories({ active, plugins, sources, disabled, notify,
   };
 
   const refresh = async (repositoryUrl: string) => {
-    const result = await perform('正在读取仓库发行版…', jobId => request<RepositorySnapshot>('refresh_plugin_repository', { repositoryUrl, jobId }));
-    if (result) { replaceRepository(result.value); return true; }
+    const result = await perform('check', repositoryUrl, '正在读取仓库发行版…', jobId => request<RepositorySnapshot>('refresh_plugin_repository', { repositoryUrl, jobId }));
+    if (result) { rememberCheckAttempt(result.value.repository.url); replaceRepository(result.value); return true; }
     return false;
   };
 
   useEffect(() => {
-    if (!active || started.current) return;
-    started.current = true;
+    if (!active) return;
+    const currentActivation = ++activation.current;
+    const listRevision = repositoryRevision.current;
     void (async () => {
       try {
         const result = await request<RepositorySnapshot[]>('list_plugin_repositories');
         const saved = Array.isArray(result) ? result : [];
-        if (!mounted.current) return;
-        setRepositories(saved); setLoaded(true);
+        if (!mounted.current || activation.current !== currentActivation) return;
+        setLoaded(true);
+        // A completed check or subscription change is newer than this list.
+        if (repositoryRevision.current !== listRevision) return;
+        setRepositories(saved);
         if (desktop) {
-          // Keep requests sequential and stop the initial batch after a cancellation
-          // or error. Opening another tab does not start another network batch.
+          // Re-entering the tab only checks stale repositories. Attempts include
+          // failures/cancellations, so switching pages never creates a retry loop.
           for (const snapshot of saved) {
-            if (!mounted.current || !await refresh(snapshot.repository.url)) break;
+            if (!mounted.current || activation.current !== currentActivation || !latest.current.active || latest.current.disabled || latest.current.autoCheckPaused || taskRef.current) break;
+            if (needsAutomaticCheck(snapshot) && !await refresh(snapshot.repository.url)) break;
           }
         }
       } catch (error) {
-        if (mounted.current) { setLoaded(true); setFailure(errorText(error)); }
+        if (mounted.current && activation.current === currentActivation) {
+          setLoaded(true);
+          if (repositoryRevision.current === listRevision) setFailure(errorText(error));
+        }
       }
     })();
+    return () => { if (activation.current === currentActivation) activation.current++; };
   }, [active]);
 
   const cancel = async () => {
     const task = taskRef.current;
-    if (!task) return;
-    task.cancelled = true;
+    if (!task || task.cancelled || task.cancellation) return;
     setCancelPending(true);
-    try { await request('cancel_plugin_repository_task', { jobId: task.id }); }
-    catch (error) { if (mounted.current) { setFailure(errorText(error)); setCancelPending(false); } }
+    task.cancellation = request('cancel_plugin_repository_task', { jobId: task.id }).then(() => {
+      task.cancelled = true;
+    }).catch(error => {
+      if (mounted.current && taskRef.current === task) { setFailure(errorText(error)); setCancelPending(false); }
+    }).finally(() => { task.cancellation = null; });
+    await task.cancellation;
   };
 
   const add = async (event: React.FormEvent) => {
@@ -139,15 +195,16 @@ export function PluginRepositories({ active, plugins, sources, disabled, notify,
 
   const remove = async (snapshot: RepositorySnapshot) => {
     if (!window.confirm(`停止订阅“${snapshot.repository.owner}/${snapshot.repository.name}”？已安装插件及其配置会保留，只停止此仓库的更新检查。`)) return;
-    const result = await perform('正在停止订阅…', () => request('remove_plugin_repository', { repositoryUrl: snapshot.repository.url }));
+    const result = await perform('remove', snapshot.repository.url, '正在停止订阅…', () => request('remove_plugin_repository', { repositoryUrl: snapshot.repository.url }));
     if (result && mounted.current) {
+      repositoryRevision.current++;
       setRepositories(current => current.filter(item => item.repository.url !== snapshot.repository.url));
       latest.current.notify('已停止订阅，已安装插件及配置保持不变。');
     }
   };
 
   const inspect = async (snapshot: RepositorySnapshot, candidate: RepositoryCandidate, returnFocus: HTMLButtonElement) => {
-    const result = await perform('正在准备安装包…', jobId => request<RepositoryInspection>('inspect_repository_plugin', {
+    const result = await perform('inspect', snapshot.repository.url, '正在准备安装包…', jobId => request<RepositoryInspection>('inspect_repository_plugin', {
       repositoryUrl: snapshot.repository.url, pluginId: candidate.manifest.id, expectedHash: candidate.packageHash, jobId,
     }));
     if (result) latest.current.onInspect(result.value, returnFocus);
@@ -163,17 +220,19 @@ export function PluginRepositories({ active, plugins, sources, disabled, notify,
     <form className="plugin-repository-form" onSubmit={event => void add(event)}>
       <div><GitBranch size={20} /><span><strong>从仓库获取插件</strong><small>粘贴公开的 Gitee 或 GitHub 仓库地址，读取 Release 中的 .qplugin，并跟踪后续版本。</small></span></div>
       <label htmlFor="plugin-repository-address">仓库地址</label>
-      <div className="plugin-repository-address"><input id="plugin-repository-address" className="text-input" value={address} onChange={event => setAddress(event.target.value)} placeholder="https://gitee.com/作者/插件仓库" type="text" autoComplete="off" spellCheck={false} disabled={blocked || !desktop} /><button type="submit" className="button primary" disabled={blocked || !desktop || !address.trim()}><GitBranch size={14} />添加并检查</button></div>
-      <p>订阅只检查版本，不会自动安装或更新。读取发行版时可能下载插件包以识别信息，不会执行插件代码。</p>
+      <div className="plugin-repository-address"><input id="plugin-repository-address" className="text-input" value={address} onChange={event => setAddress(event.target.value)} placeholder="https://gitee.com/作者/插件仓库" type="text" autoComplete="off" spellCheck={false} disabled={blocked || !desktop} /><button type={adding ? 'button' : 'submit'} className="button primary" disabled={!desktop || (adding ? cancelPending : blocked || !address.trim())} onClick={adding ? () => void cancel() : undefined}>{adding ? <X size={14} /> : <GitBranch size={14} />}{adding ? '停止检查' : '添加并检查'}</button></div>
+      <p role={adding ? 'status' : undefined} aria-live="polite">{adding ? `${progressMessage}${progressDetails}` : '订阅只检查版本，不会自动安装或更新。读取发行版时可能下载插件包以识别信息，不会执行插件代码。'}</p>
     </form>
-    {progress && <div className="plugin-repository-progress" role="status" aria-live="polite"><div><strong>{cancelPending ? '正在取消…' : progress.message}</strong>{progress.received > 0 && <span>{byteSize(progress.received)}{progress.total ? ` / ${byteSize(progress.total)}` : ''}</span>}{progress.total && progress.total > 0 ? <progress value={progress.received} max={progress.total} /> : <progress />}</div><button type="button" className="button small" onClick={() => void cancel()} disabled={cancelPending}><X size={13} />取消任务</button></div>}
+    {progress && progress.kind !== 'check' && <div className="plugin-repository-progress" role="status" aria-live="polite"><div><strong>{progressMessage}</strong>{progress.received > 0 && <span>{byteSize(progress.received)}{progress.total ? ` / ${byteSize(progress.total)}` : ''}</span>}{progress.total && progress.total > 0 ? <progress value={progress.received} max={progress.total} /> : <progress />}</div><button type="button" className="button small" onClick={() => void cancel()} disabled={cancelPending}><X size={13} />取消任务</button></div>}
     {failure && <p className="plugin-repository-error" role="alert">{failure} 已有插件和上次成功读取的列表不受影响，可稍后重试。</p>}
     <div className="plugin-repository-summary"><strong>已订阅仓库 · {repositories.length}</strong><button type="button" className={updatesOnly ? 'active' : ''} aria-pressed={updatesOnly} onClick={() => setUpdatesOnly(current => !current)}>只看更新<span>{updateCount}</span></button></div>
     {repositories.map(snapshot => {
+      const checking = progress?.kind === 'check' && progress.repositoryUrl === snapshot.repository.url;
+      const status = checking ? `${progressMessage}${progressDetails}` : `${snapshot.checkedAt ? `上次检查：${new Date(snapshot.checkedAt).toLocaleString()}` : '尚未成功检查'} · 仅检查最近 20 个正式发行版`;
       const candidates = snapshot.plugins.filter(candidate => !updatesOnly || sources[candidate.manifest.id] === snapshot.repository.url
         && repositoryCandidateState(candidate, plugins.find(plugin => plugin.id === candidate.manifest.id), sources[candidate.manifest.id], snapshot.repository.url).update);
       return <article className="plugin-repository" key={snapshot.repository.url} aria-label={`${snapshot.repository.owner}/${snapshot.repository.name}`}>
-        <header><div><strong><GitBranch size={15} />{snapshot.repository.owner}/{snapshot.repository.name}<small>{snapshot.repository.platform === 'gitee' ? 'Gitee' : 'GitHub'}</small></strong><code>{snapshot.repository.url}</code><p>{snapshot.checkedAt ? `上次检查：${new Date(snapshot.checkedAt).toLocaleString()}` : '尚未成功检查'} · 仅检查最近 20 个正式发行版</p></div><div className="plugin-repository-actions"><button className="button small" type="button" disabled={blocked || !desktop} onClick={() => void refresh(snapshot.repository.url)}><RefreshCw size={13} />检查更新</button><button className="icon-button" type="button" disabled={blocked || !desktop} aria-label={`停止订阅${snapshot.repository.owner}/${snapshot.repository.name}`} title="停止订阅" onClick={() => void remove(snapshot)}><Unplug size={15} /></button></div></header>
+        <header><div><strong><GitBranch size={15} />{snapshot.repository.owner}/{snapshot.repository.name}<small>{snapshot.repository.platform === 'gitee' ? 'Gitee' : 'GitHub'}</small></strong><code>{snapshot.repository.url}</code><p className={`plugin-repository-status${checking ? ' is-checking' : ''}`} role={checking ? 'status' : undefined} aria-live="polite" title={status}>{status}</p></div><div className="plugin-repository-actions"><button className="button small" type="button" disabled={!desktop || (checking ? cancelPending : blocked)} onClick={() => void (checking ? cancel() : refresh(snapshot.repository.url))}>{checking ? <X size={13} /> : <RefreshCw size={13} />}{checking ? '停止检查' : '检查更新'}</button><button className="icon-button" type="button" disabled={blocked || !desktop} aria-label={`停止订阅${snapshot.repository.owner}/${snapshot.repository.name}`} title="停止订阅" onClick={() => void remove(snapshot)}><Unplug size={15} /></button></div></header>
         {snapshot.lastError && <p className="plugin-repository-error" role="alert">{snapshot.lastError} · 以下为上次成功读取的缓存。</p>}
         {snapshot.warnings.length > 0 && <details className="plugin-repository-warnings"><summary>读取提示 · {snapshot.warnings.length}</summary>{snapshot.warnings.map((warning, index) => <p key={index}>{warning}</p>)}</details>}
         <div className="plugin-repository-candidates">{candidates.map(candidate => {

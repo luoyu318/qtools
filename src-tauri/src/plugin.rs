@@ -338,7 +338,10 @@ impl Session {
 }
 
 pub fn inject_state_bridge(html: &str, session_id: &str) -> String {
-    let script = format!("<script src=\"/{session_id}/__qtools_state_bridge__.js\"></script>");
+    let assets = format!(
+        "<style data-qtools-scrollbars>{}</style><script src=\"/{session_id}/__qtools_state_bridge__.js\"></script>",
+        include_str!("../../src/scrollbars.css")
+    );
     let lower = html.to_ascii_lowercase();
     let insertion = lower.find("</head>").unwrap_or_else(|| {
         lower.find("<body").unwrap_or_else(|| {
@@ -351,9 +354,9 @@ pub fn inject_state_bridge(html: &str, session_id: &str) -> String {
             }
         })
     });
-    let mut result = String::with_capacity(html.len() + script.len());
+    let mut result = String::with_capacity(html.len() + assets.len());
     result.push_str(&html[..insertion]);
-    result.push_str(&script);
+    result.push_str(&assets);
     result.push_str(&html[insertion..]);
     result
 }
@@ -1215,26 +1218,29 @@ mod tests {
 
     #[test]
     fn bridge_injection_preserves_html_and_works_without_a_lowercase_head() {
-        let script = "<script src=\"/0123456789abcdef/__qtools_state_bridge__.js\"></script>";
+        let assets = format!(
+            "<style data-qtools-scrollbars>{}</style><script src=\"/0123456789abcdef/__qtools_state_bridge__.js\"></script>",
+            include_str!("../../src/scrollbars.css")
+        );
         let html = "<!DOCTYPE html><HTML><HEAD><title>测试</title></HEAD><BODY>内容</BODY></HTML>";
         assert_eq!(
             inject_state_bridge(html, "0123456789abcdef"),
-            html.replace("</HEAD>", &format!("{script}</HEAD>"))
+            html.replace("</HEAD>", &format!("{assets}</HEAD>"))
         );
         let no_head = "<!doctype html><html><body>Content</body></html>";
         assert_eq!(
             inject_state_bridge(no_head, "0123456789abcdef"),
-            no_head.replace("<body>", &format!("{script}<body>"))
+            no_head.replace("<body>", &format!("{assets}<body>"))
         );
         let fragment = "<main>Content</main>";
         assert_eq!(
             inject_state_bridge(fragment, "0123456789abcdef"),
-            format!("{script}{fragment}")
+            format!("{assets}{fragment}")
         );
         let doctype_only = "<!doctype html><main>Content</main>";
         assert_eq!(
             inject_state_bridge(doctype_only, "0123456789abcdef"),
-            format!("<!doctype html>{script}<main>Content</main>")
+            format!("<!doctype html>{assets}<main>Content</main>")
         );
     }
 

@@ -417,7 +417,7 @@ export function PluginManager({ notify, onBack, onDetailChange, onModalChange }:
     </header>
     <div className="plugin-manager-workspace" ref={workspaceRef}>
     {!selectedPlugin && <nav className="plugin-library-tabs" aria-label="插件管理栏目"><button type="button" aria-pressed={page === 'installed'} onClick={() => setPage('installed')}>已安装<span>{plugins.length}</span></button><button type="button" aria-pressed={page === 'repositories'} onClick={() => setPage('repositories')}>仓库订阅</button></nav>}
-    <PluginRepositories active={!selectedPlugin && page === 'repositories'} plugins={plugins} sources={sources} disabled={localBusy} notify={notify} onInspect={inspectRepository} onBusyChange={setRepositoryBusy} />
+    <PluginRepositories active={!selectedPlugin && page === 'repositories'} plugins={plugins} sources={sources} disabled={localBusy} autoCheckPaused={previewOpen} notify={notify} onInspect={inspectRepository} onBusyChange={setRepositoryBusy} />
     {!selectedPlugin && page === 'installed' && <>
       <div className="plugin-filterbar">
         <div className="plugin-status-filters" role="group" aria-label="插件状态筛选">

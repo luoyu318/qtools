@@ -6,7 +6,7 @@ import { PluginIcon } from '../components/PluginIcon';
 import { PluginPermissionDialog } from './PluginPermissionDialog';
 import { desktop, errorText, request } from '../services/api';
 import { useEvent } from '../hooks';
-import type { PluginContext, PluginGrant, PluginLaunch, PluginPermission, Preferences } from '../types';
+import type { PluginGrant, PluginLaunch, PluginPermission, Preferences } from '../types';
 
 type WireMessage = { protocol?: string; id?: unknown; method?: string; params?: unknown };
 
@@ -51,7 +51,6 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
   const [failed, setFailed] = useState('');
   const [connecting, setConnecting] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [contextBusy, setContextBusy] = useState(false);
   const [consent, setConsent] = useState<{ permission: PluginPermission; scope: Record<string, unknown> } | null>(null);
   const preferences = useRef({ theme: launch.activation.theme, accentColor: launch.activation.accentColor });
   const source = launch.runtimeUrl;
@@ -298,16 +297,6 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
     }
   };
 
-  const selectContext = async (kind: 'files' | 'image') => {
-    if (!ready.current || closed.current || contextBusy) return;
-    setContextBusy(true);
-    try {
-      const context = await request<PluginContext | null>('select_plugin_context', { sessionId: launch.activation.sessionId, kind });
-      if (context && !closed.current) emit('host.context', context);
-    } catch (error) { callbacks.current.onError(pluginFailure(error).message); }
-    finally { setContextBusy(false); }
-  };
-
   useEvent<Preferences>('preferences-changed', next => {
     preferences.current = { theme: next.theme, accentColor: next.accentColor };
     if (ready.current) emit('host.themeChanged', { theme: resolvedTheme(next.theme), accentColor: next.accentColor });
@@ -369,17 +358,13 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
       {!detached && <button className="icon-button" aria-label="返回搜索" title="返回搜索" disabled={busy} onClick={() => close()}><ArrowLeft size={18} /></button>}
       <PluginIcon icon={launch.runtime.icon} className="plugin-header-icon" size={17} /><strong>{title}</strong>
       <div className="plugin-header-actions">
-        {!detached && <button className="button small detach-button" onClick={() => void detach()} disabled={connecting || busy || Boolean(failed)}>
-          <ArrowUpRight size={15} />{busy ? '正在迁移…' : '独立窗口'}
+        {!detached && <button type="button" className="icon-button detach-button" aria-label="独立窗口" title={busy ? '正在迁移到独立窗口…' : '独立窗口'} aria-busy={busy}
+          onClick={() => void detach()} disabled={connecting || busy || Boolean(failed)}>
+          <ArrowUpRight size={15} />
         </button>}
-        {detached && <WindowControls />}
+        {detached && <WindowControls allowAlwaysOnTop onError={onError} />}
       </div>
     </header>
-    {protocol === 'qtools.plugin/2' && (permissionFor(launch, 'context.files.selected') || permissionFor(launch, 'context.image')) && <div className="plugin-context-actions">
-      {permissionFor(launch, 'context.files.selected') && <button className="button small" disabled={connecting || busy || contextBusy} onClick={() => void selectContext('files')}>添加文件</button>}
-      {permissionFor(launch, 'context.image') && <button className="button small" disabled={connecting || busy || contextBusy} onClick={() => void selectContext('image')}>添加图片</button>}
-      <span className="helper">只向插件提供本次选择的内容</span>
-    </div>}
     {failed ? <div className="plugin-failure" role="alert"><AlertTriangle size={21} /><strong>插件无法继续运行</strong><span>{failed}</span><button className="button small" onClick={onBack}>返回搜索</button></div>
       : <div className="plugin-frame-wrap">
         {connecting && <div className="plugin-loading"><LoaderCircle className="spin" size={20} /><span>正在启动 {title}…</span></div>}

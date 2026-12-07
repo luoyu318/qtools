@@ -31,6 +31,7 @@ const onBusyChange = vi.fn();
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   saved = []; api.request.mockReset(); api.listeners.clear(); notify.mockReset(); onInspect.mockReset(); onBusyChange.mockReset();
+  sessionStorage.clear();
   vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => window.setTimeout(() => callback(performance.now()), 0));
   vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
   window.history.replaceState({}, '', '/');
@@ -59,8 +60,8 @@ const enterAddress = async (value: string) => {
   const input = container.querySelector<HTMLInputElement>('#plugin-repository-address')!;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
 };
-const renderRepositories = async (active = true, plugins: PluginDescriptor[] = [], sources: Record<string, string> = {}) => {
-  await act(async () => root.render(<PluginRepositories active={active} plugins={plugins} sources={sources} disabled={false} notify={notify} onInspect={onInspect} onBusyChange={onBusyChange} />));
+const renderRepositories = async (active = true, plugins: PluginDescriptor[] = [], sources: Record<string, string> = {}, disabled = false, autoCheckPaused = false) => {
+  await act(async () => root.render(<PluginRepositories active={active} plugins={plugins} sources={sources} disabled={disabled} autoCheckPaused={autoCheckPaused} notify={notify} onInspect={onInspect} onBusyChange={onBusyChange} />));
 };
 const mockManager = (install?: () => Promise<void>) => {
   saved = [snapshot];
@@ -87,7 +88,7 @@ it('adds a pasted repository, identifies a package and only opens the inspection
   expect(api.request.mock.calls.some(([command]) => command === 'install_repository_plugin')).toBe(false);
 });
 
-it('refreshes saved subscriptions only once on first entry and retains a cached list after failure', async () => {
+it('retains the cached list and throttles repeated automatic checks after failure', async () => {
   saved = [snapshot];
   api.request.mockImplementation(async (command: string) => {
     if (command === 'list_plugin_repositories') return saved;
@@ -103,7 +104,240 @@ it('refreshes saved subscriptions only once on first entry and retains a cached 
   expect(api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository')).toHaveLength(1);
 });
 
-it('shows matching progress, cancels the actual job and ignores its late result', async () => {
+it.each([
+  ['a successful check less than ten minutes ago', 599_999, 0],
+  ['a successful check exactly ten minutes ago', 600_000, 1],
+  ['a repository with no successful check', null, 1],
+  ['a timestamp beyond the current clock', -60_000, 1],
+] as const)('uses the automatic cooldown for %s', async (_description, age, checks) => {
+  const now = 1_800_000_000_000;
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  saved = [{ ...snapshot, checkedAt: age === null ? null : now - age }];
+  await renderRepositories();
+  expect(api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository')).toHaveLength(checks);
+});
+
+it('checks only stale subscriptions and rechecks them when the ten minute interval expires', async () => {
+  let now = 1_800_000_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const recent = { ...snapshot, checkedAt: now - 30_000 };
+  const stale: RepositorySnapshot = { ...snapshot, repository: { ...snapshot.repository, url: 'https://gitee.com/stale/tools', owner: 'stale', name: 'tools' }, checkedAt: now - 600_000 };
+  const unchecked: RepositorySnapshot = { ...snapshot, repository: { ...snapshot.repository, url: 'https://gitee.com/new/tools', owner: 'new', name: 'tools' }, checkedAt: null };
+  saved = [recent, stale, unchecked];
+  api.request.mockImplementation(async (command: string, args?: { repositoryUrl: string }) => {
+    if (command === 'list_plugin_repositories') return saved;
+    if (command === 'refresh_plugin_repository') return saved.find(item => item.repository.url === args?.repositoryUrl);
+    return null;
+  });
+  await renderRepositories();
+  const checkedUrls = () => api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository').map(([, args]) => args.repositoryUrl);
+  expect(checkedUrls()).toEqual([stale.repository.url, unchecked.repository.url]);
+  now += 60_000;
+  await renderRepositories(false); await renderRepositories(true);
+  expect(checkedUrls()).toHaveLength(2);
+  now += 540_000;
+  await renderRepositories(false); await renderRepositories(true);
+  expect(checkedUrls()).toEqual([stale.repository.url, unchecked.repository.url, recent.repository.url, stale.repository.url, unchecked.repository.url]);
+});
+
+it('always permits explicit checks even while the automatic cooldown is active', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+  saved = [{ ...snapshot, checkedAt: Date.now() }];
+  await renderRepositories();
+  expect(api.request.mock.calls.some(([command]) => command === 'refresh_plugin_repository')).toBe(false);
+  await click(button('检查更新')); await click(button('检查更新'));
+  expect(api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository')).toHaveLength(2);
+});
+
+it('retains failed attempt cooldown across manager remounts and retries after expiry', async () => {
+  let now = 1_800_000_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  saved = [{ ...snapshot, checkedAt: null }];
+  api.request.mockImplementation(async (command: string) => {
+    if (command === 'list_plugin_repositories') return saved;
+    if (command === 'refresh_plugin_repository') throw new Error('网络暂时不可用');
+    return null;
+  });
+  await renderRepositories();
+  await act(async () => root.unmount()); root = createRoot(container);
+  await renderRepositories();
+  expect(api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository')).toHaveLength(1);
+  now += 600_000;
+  await renderRepositories(false); await renderRepositories(true);
+  expect(api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository')).toHaveLength(2);
+});
+
+it('retains cancelled attempt cooldown across manager remounts', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+  saved = [{ ...snapshot, checkedAt: null }];
+  let finish!: (result: RepositorySnapshot) => void;
+  api.request.mockImplementation(async (command: string) => {
+    if (command === 'list_plugin_repositories') return saved;
+    if (command === 'refresh_plugin_repository') return new Promise<RepositorySnapshot>(resolve => { finish = resolve; });
+    return null;
+  });
+  await renderRepositories();
+  await click(button('停止检查'));
+  await act(async () => finish(snapshot));
+  await act(async () => root.unmount()); root = createRoot(container);
+  await renderRepositories();
+  expect(api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository')).toHaveLength(1);
+});
+
+it('retains attempt cooldown when session storage writes are unavailable', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Storage full', 'QuotaExceededError'); });
+  saved = [{ ...snapshot, repository: { ...snapshot.repository, url: 'https://gitee.com/storage-unavailable/tools', owner: 'storage-unavailable', name: 'tools' }, checkedAt: null }];
+  api.request.mockImplementation(async (command: string) => {
+    if (command === 'list_plugin_repositories') return saved;
+    if (command === 'refresh_plugin_repository') throw new Error('网络暂时不可用');
+    return null;
+  });
+  await renderRepositories();
+  await act(async () => root.unmount()); root = createRoot(container);
+  await renderRepositories();
+  expect(api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository')).toHaveLength(1);
+});
+
+it.each(['inactive', 'disabled', 'preview open'] as const)('does not start automatic checks when a delayed subscription list returns %s', async state => {
+  let finish!: (result: RepositorySnapshot[]) => void;
+  api.request.mockImplementation(async (command: string) => {
+    if (command === 'list_plugin_repositories') return new Promise<RepositorySnapshot[]>(resolve => { finish = resolve; });
+    return snapshot;
+  });
+  await renderRepositories();
+  await renderRepositories(state !== 'inactive', [], {}, state === 'disabled', state === 'preview open');
+  await act(async () => finish([snapshot]));
+  expect(api.request.mock.calls.some(([command]) => command === 'refresh_plugin_repository')).toBe(false);
+});
+
+it.each(['inactive', 'disabled', 'preview open'] as const)('finishes the current check but stops the automatic batch when the view becomes %s', async state => {
+  saved = [snapshot, { ...snapshot, repository: { ...snapshot.repository, url: 'https://gitee.com/another/tools', owner: 'another', name: 'tools' } }];
+  let finish!: (result: RepositorySnapshot) => void;
+  api.request.mockImplementation(async (command: string) => {
+    if (command === 'list_plugin_repositories') return saved;
+    if (command === 'refresh_plugin_repository') return new Promise<RepositorySnapshot>(resolve => { finish = resolve; });
+    return null;
+  });
+  await renderRepositories();
+  await renderRepositories(state !== 'inactive', [], {}, state === 'disabled', state === 'preview open');
+  await act(async () => finish(snapshot));
+  expect(api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository')).toHaveLength(1);
+  expect(api.request.mock.calls.some(([command]) => command === 'cancel_plugin_repository_task')).toBe(false);
+});
+
+it('does not duplicate an in-flight check when returning to repository subscriptions', async () => {
+  saved = [snapshot];
+  let finish!: (result: RepositorySnapshot) => void;
+  api.request.mockImplementation(async (command: string) => {
+    if (command === 'list_plugin_repositories') return saved;
+    if (command === 'refresh_plugin_repository') return new Promise<RepositorySnapshot>(resolve => { finish = resolve; });
+    return null;
+  });
+  await renderRepositories();
+  await renderRepositories(false); await renderRepositories(true);
+  expect(api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository')).toHaveLength(1);
+  await act(async () => finish(snapshot));
+});
+
+it('keeps a newly checked snapshot when an older subscription list returns after tab reentry', async () => {
+  const now = 1_800_000_000_000;
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  const other: RepositorySnapshot = { ...snapshot, repository: { ...snapshot.repository, url: 'https://gitee.com/another/tools', owner: 'another', name: 'tools' }, plugins: [] };
+  saved = [snapshot, other];
+  const updated: RepositorySnapshot = { ...snapshot, checkedAt: now, plugins: [{ ...candidate, packageHash: 'latest-package', manifest: { ...candidate.manifest, name: 'Repo JSON updated', version: '1.2.0' } }] };
+  let listCalls = 0;
+  let finishList!: (result: RepositorySnapshot[]) => void;
+  let finishCheck!: (result: RepositorySnapshot) => void;
+  api.request.mockImplementation(async (command: string) => {
+    if (command === 'list_plugin_repositories') return ++listCalls === 1 ? saved : new Promise<RepositorySnapshot[]>(resolve => { finishList = resolve; });
+    if (command === 'refresh_plugin_repository') return new Promise<RepositorySnapshot>(resolve => { finishCheck = resolve; });
+    return null;
+  });
+  await renderRepositories();
+  await renderRepositories(false); await renderRepositories(true);
+  await act(async () => finishCheck(updated));
+  expect(container.querySelector('.plugin-repository-candidate-copy strong')?.textContent).toBe('Repo JSON updatedv1.2.0');
+  await act(async () => finishList(saved));
+  expect(container.querySelector('.plugin-repository-candidate-copy strong')?.textContent).toBe('Repo JSON updatedv1.2.0');
+  expect(container.querySelector('.plugin-repository-status')?.textContent).toContain(new Date(now).toLocaleString());
+  expect(api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository')).toHaveLength(1);
+});
+
+it('does not restore a removed subscription when an earlier list returns after tab reentry', async () => {
+  const now = 1_800_000_000_000;
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  saved = [{ ...snapshot, checkedAt: now }];
+  let listCalls = 0;
+  let finishList!: (result: RepositorySnapshot[]) => void;
+  api.request.mockImplementation(async (command: string) => {
+    if (command === 'list_plugin_repositories') return ++listCalls === 1 ? saved : new Promise<RepositorySnapshot[]>(resolve => { finishList = resolve; });
+    return null;
+  });
+  await renderRepositories();
+  await renderRepositories(false); await renderRepositories(true);
+  await click(container.querySelector<HTMLButtonElement>('[aria-label="停止订阅example/plugins"]')!);
+  expect(container.querySelector('.plugin-repository')).toBeNull();
+  await act(async () => finishList(saved));
+  expect(container.querySelector('.plugin-repository')).toBeNull();
+  expect(container.textContent).toContain('已订阅仓库 · 0');
+  expect(api.request.mock.calls.some(([command]) => command === 'refresh_plugin_repository')).toBe(false);
+});
+
+it('keeps both installation entries and the actual local install flow usable during a background check', async () => {
+  saved = [snapshot];
+  let finishCheck!: (result: RepositorySnapshot) => void;
+  let finishInstall!: () => void;
+  api.request.mockImplementation(async (command: string) => {
+    if (command === 'list_plugins') return [installed];
+    if (command === 'list_plugin_sources') return {};
+    if (command === 'list_plugin_repositories') return saved;
+    if (command === 'refresh_plugin_repository') return new Promise<RepositorySnapshot>(resolve => { finishCheck = resolve; });
+    if (command === 'inspect_plugin') return inspection.inspected;
+    if (command === 'install_plugin') return new Promise<void>(resolve => { finishInstall = resolve; });
+    return null;
+  });
+  await act(async () => root.render(<PluginManager notify={notify} />));
+  await click(button('从仓库安装'));
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  expect(button('从仓库安装').disabled).toBe(false);
+  expect(input.disabled).toBe(false);
+  expect(input.closest('label')?.textContent).toBe('安装本地插件');
+  await click([...container.querySelectorAll<HTMLButtonElement>('.plugin-library-tabs button')].find(element => element.textContent?.startsWith('已安装'))!);
+  await click(button('从仓库安装'));
+  expect(button('仓库订阅').getAttribute('aria-pressed')).toBe('true');
+  expect(api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository')).toHaveLength(1);
+  const selectPackage = async () => {
+    const file = new File(['package'], 'local.qplugin');
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => new ArrayBuffer(1) });
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+  };
+  await selectPackage();
+  expect(api.request).toHaveBeenCalledWith('inspect_plugin', expect.objectContaining({ packageBase64: expect.any(String) }));
+  const firstPreview = reviewDialog()!;
+  expect(firstPreview).not.toBeNull();
+  expect(button('确认更新').disabled).toBe(false);
+  await click(firstPreview.querySelectorAll<HTMLInputElement>('.plugin-permissions input')[1]);
+  expect(firstPreview.querySelectorAll<HTMLInputElement>('.plugin-permissions input')[1].checked).toBe(true);
+  await click(button('取消'));
+  expect(reviewDialog()).toBeNull();
+  await selectPackage();
+  const secondPreview = reviewDialog()!;
+  await click(secondPreview.querySelectorAll<HTMLInputElement>('.plugin-permissions input')[1]);
+  await click(button('确认更新'));
+  expect(api.request).toHaveBeenCalledWith('install_plugin', expect.objectContaining({ grantedPermissions: ['storage', 'network.request'] }));
+  expect(button('取消').disabled).toBe(true);
+  await act(async () => finishCheck(snapshot));
+  expect(reviewDialog()).toBe(secondPreview);
+  expect(button('取消').disabled).toBe(true);
+  await act(async () => finishInstall());
+  expect(reviewDialog()).toBeNull();
+  expect(input.disabled).toBe(false);
+});
+
+it('shows an initial subscription check inline with a stop button and ignores a cancelled late result', async () => {
   let finish!: (result: RepositorySnapshot) => void;
   api.request.mockImplementation(async (command: string) => {
     if (command === 'list_plugin_repositories') return [];
@@ -116,13 +350,129 @@ it('shows matching progress, cancels the actual job and ignores its late result'
   await act(async () => api.listeners.get('plugin-repository-progress')?.({ jobId: 'another-task', message: '不可显示', received: 100, total: 200 }));
   expect(container.textContent).not.toContain('不可显示');
   await act(async () => api.listeners.get('plugin-repository-progress')?.({ jobId, message: '正在下载 JSON 工具', received: 1024, total: 2048 }));
-  expect(container.querySelector('progress')?.value).toBe(1024);
-  expect(container.textContent).toContain('正在下载 JSON 工具');
-  await click(button('取消任务'));
+  expect(container.querySelector('.plugin-repository-progress')).toBeNull();
+  expect(container.querySelector('progress')).toBeNull();
+  expect(container.querySelector('.plugin-repository-form [role="status"]')?.textContent).toBe('正在下载 JSON 工具 · 1 KB / 2 KB');
+  await click(button('停止检查'));
   expect(api.request).toHaveBeenCalledWith('cancel_plugin_repository_task', { jobId });
   await act(async () => finish(snapshot));
   expect(container.querySelector('.plugin-repository')).toBeNull();
   expect(onBusyChange).toHaveBeenLastCalledWith(false);
+  expect(button('添加并检查').disabled).toBe(false);
+});
+
+it('puts check progress and the stop action only in the matching subscribed repository header', async () => {
+  const other: RepositorySnapshot = { ...snapshot, repository: { ...snapshot.repository, url: 'https://github.com/another/tools', platform: 'github', owner: 'another', name: 'tools' }, plugins: [] };
+  saved = [snapshot, other];
+  let checking = false;
+  let finish!: (result: RepositorySnapshot) => void;
+  api.request.mockImplementation(async (command: string, args?: { repositoryUrl: string }) => {
+    if (command === 'list_plugin_repositories') return saved;
+    if (command === 'refresh_plugin_repository') {
+      if (checking) return new Promise<RepositorySnapshot>(resolve => { finish = resolve; });
+      return saved.find(item => item.repository.url === args?.repositoryUrl);
+    }
+    return null;
+  });
+  await renderRepositories();
+  checking = true;
+  const repository = container.querySelector<HTMLElement>('[aria-label="example/plugins"]')!;
+  const otherRepository = container.querySelector<HTMLElement>('[aria-label="another/tools"]')!;
+  const otherStatus = otherRepository.querySelector('.plugin-repository-status')!.textContent;
+  await click(repository.querySelector<HTMLButtonElement>('.plugin-repository-actions button')!);
+  const jobId = api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository').at(-1)![1].jobId;
+  const stop = repository.querySelector<HTMLButtonElement>('.plugin-repository-actions button')!;
+  expect(stop.textContent).toBe('停止检查');
+  expect(stop.disabled).toBe(false);
+  expect(otherRepository.querySelector<HTMLButtonElement>('.plugin-repository-actions button')!.disabled).toBe(true);
+  expect(otherRepository.querySelector('.plugin-repository-status')!.textContent).toBe(otherStatus);
+  expect(container.querySelector('.plugin-repository-progress')).toBeNull();
+  expect(button('取消任务')).toBeUndefined();
+  await act(async () => api.listeners.get('plugin-repository-progress')?.({ jobId: 'another-job', message: '错误仓库消息', received: 0, total: null }));
+  expect(container.textContent).not.toContain('错误仓库消息');
+  await act(async () => api.listeners.get('plugin-repository-progress')?.({ jobId, message: '正在检查 url-tool-0.1.3.qplugin…', received: 4096, total: null }));
+  expect(repository.querySelector('[role="status"]')!.textContent).toBe('正在检查 url-tool-0.1.3.qplugin… · 4 KB');
+  expect(otherRepository.querySelector('.plugin-repository-status')!.textContent).toBe(otherStatus);
+  await click(stop);
+  expect(api.request).toHaveBeenCalledWith('cancel_plugin_repository_task', { jobId });
+  expect(stop.disabled).toBe(true);
+  expect(repository.querySelector('[role="status"]')!.textContent).toContain('正在停止检查');
+  await act(async () => finish({ ...snapshot, plugins: [] }));
+  expect(repository.querySelector('.plugin-repository-status')!.textContent).toContain('上次检查：');
+  expect(repository.textContent).toContain('Repo JSON');
+  expect(stop.textContent).toBe('检查更新');
+  expect(stop.disabled).toBe(false);
+});
+
+it('allows retrying a failed stop and keeps accepting progress and successful check results', async () => {
+  saved = [snapshot];
+  let checking = false;
+  let finish!: (result: RepositorySnapshot) => void;
+  api.request.mockImplementation(async (command: string) => {
+    if (command === 'list_plugin_repositories') return saved;
+    if (command === 'refresh_plugin_repository') return checking ? new Promise<RepositorySnapshot>(resolve => { finish = resolve; }) : snapshot;
+    if (command === 'cancel_plugin_repository_task') throw new Error('停止请求失败');
+    return null;
+  });
+  await renderRepositories();
+  checking = true;
+  await click(button('检查更新'));
+  const jobId = api.request.mock.calls.filter(([command]) => command === 'refresh_plugin_repository').at(-1)![1].jobId;
+  await click(button('停止检查'));
+  expect(button('停止检查').disabled).toBe(false);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('停止请求失败');
+  await act(async () => api.listeners.get('plugin-repository-progress')?.({ jobId, message: '仍在检查新的安装包…', received: 0, total: null }));
+  expect(container.querySelector('.plugin-repository [role="status"]')?.textContent).toBe('仍在检查新的安装包…');
+  await click(button('停止检查'));
+  expect(api.request.mock.calls.filter(([command]) => command === 'cancel_plugin_repository_task')).toHaveLength(2);
+  await act(async () => finish({ ...snapshot, plugins: [] }));
+  expect(button('检查更新').disabled).toBe(false);
+  expect(container.textContent).not.toContain('Repo JSON');
+  expect(container.textContent).toContain('没有找到可识别的正式版');
+});
+
+it('waits for a stop request before deciding whether to apply an already completed check', async () => {
+  saved = [snapshot];
+  let checking = false;
+  let finish!: (result: RepositorySnapshot) => void;
+  let rejectStop!: (error: Error) => void;
+  api.request.mockImplementation(async (command: string) => {
+    if (command === 'list_plugin_repositories') return saved;
+    if (command === 'refresh_plugin_repository') return checking ? new Promise<RepositorySnapshot>(resolve => { finish = resolve; }) : snapshot;
+    if (command === 'cancel_plugin_repository_task') return new Promise<void>((_resolve, reject) => { rejectStop = reject; });
+    return null;
+  });
+  await renderRepositories();
+  checking = true;
+  await click(button('检查更新'));
+  await click(button('停止检查'));
+  await act(async () => finish({ ...snapshot, plugins: [] }));
+  expect(button('停止检查').disabled).toBe(true);
+  expect(container.textContent).toContain('Repo JSON');
+  await act(async () => rejectStop(new Error('停止请求失败')));
+  expect(button('检查更新').disabled).toBe(false);
+  expect(container.textContent).not.toContain('Repo JSON');
+});
+
+it('retains separate download progress and cancellation when preparing an installation preview', async () => {
+  saved = [snapshot];
+  let finish!: (result: RepositoryInspection) => void;
+  api.request.mockImplementation(async (command: string) => {
+    if (command === 'list_plugin_repositories') return saved;
+    if (command === 'refresh_plugin_repository') return snapshot;
+    if (command === 'inspect_repository_plugin') return new Promise<RepositoryInspection>(resolve => { finish = resolve; });
+    return null;
+  });
+  await renderRepositories();
+  await click(button('查看并安装'));
+  expect(onBusyChange).toHaveBeenLastCalledWith(true);
+  expect(container.querySelector('.plugin-repository-progress [role="status"]')).toBeNull();
+  expect(container.querySelector('.plugin-repository-progress')?.getAttribute('role')).toBe('status');
+  expect(container.querySelector('progress')).not.toBeNull();
+  expect(button('取消任务').disabled).toBe(false);
+  expect(button('停止检查')).toBeUndefined();
+  await act(async () => finish(inspection));
+  expect(onInspect).toHaveBeenCalledWith(inspection, expect.any(HTMLButtonElement));
 });
 
 it('stopping a subscription requires confirmation and never uninstalls plugins', async () => {

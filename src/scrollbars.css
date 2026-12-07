@@ -1,0 +1,9 @@
+/* Shared by the settings UI and sandboxed plugin pages. Keep scrollport geometry
+   stable; only show a thumb while its own content is being scrolled. */
+::-webkit-scrollbar{width:5px!important;height:5px!important;background:transparent!important}
+::-webkit-scrollbar-track,::-webkit-scrollbar-track-piece,::-webkit-scrollbar-corner{background:transparent!important;border:0!important;box-shadow:none!important}
+::-webkit-scrollbar-thumb{background:transparent!important;border:0!important;border-radius:6px!important;box-shadow:none!important;transition:background-color .18s ease}
+[data-qtools-scrolling]::-webkit-scrollbar-thumb{background:rgba(135,144,162,.35)!important}
+[data-qtools-scrolling]::-webkit-scrollbar-thumb:hover{background:rgba(135,144,162,.55)!important}
+::-webkit-scrollbar-button{display:none!important;width:0!important;height:0!important}
+@media(prefers-reduced-motion:reduce){::-webkit-scrollbar-thumb{transition:none}}

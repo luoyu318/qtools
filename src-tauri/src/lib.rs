@@ -267,7 +267,12 @@ fn serve_plugin_asset(
             port,
             200,
             "text/javascript; charset=utf-8",
-            include_str!("../../src/services/plugin-state-bridge.js").as_bytes(),
+            concat!(
+                include_str!("../../src/services/scrollbar-visibility.js"),
+                "\n",
+                include_str!("../../src/services/plugin-state-bridge.js")
+            )
+            .as_bytes(),
             method == "HEAD",
         );
     }
@@ -542,6 +547,7 @@ fn rollback_plugin_transfer(
             let _ = source.show();
             let _ = source.set_focus();
         }
+        sync_launcher_window_level(app);
     }
     Ok(())
 }
@@ -568,6 +574,7 @@ fn revoke_plugin_sessions(app: &tauri::AppHandle, plugin_id: &str) -> Result<(),
         .map_err(error)?
         .retain(|_, launch| launch.runtime.manifest.id != plugin_id);
     drop(sessions);
+    sync_launcher_window_level(app);
     for id in ending {
         plugin_platform::cleanup_session(&state, &id);
     }
@@ -699,6 +706,7 @@ fn show_launcher(app: &tauri::AppHandle) -> Result<(), String> {
             .set_position(PhysicalPosition::new(x, y))
             .map_err(error)?;
     }
+    sync_launcher_window_level(app);
     window.show().map_err(error)?;
     let _ = window.unminimize();
     window.set_focus().map_err(error)?;
@@ -732,6 +740,44 @@ fn toggle_launcher(app: &tauri::AppHandle) {
             let _ = show_launcher(app);
         }
     }
+}
+
+fn should_hide_launcher_on_blur(
+    hide_on_blur: bool,
+    sessions: &std::collections::HashMap<String, plugin::Session>,
+) -> bool {
+    // A session is live until removed from the map. Protect its embedded view
+    // during startup too, before the plugin bridge has acknowledged readiness.
+    // Ownership changes only after a transfer target is ready, so a detached
+    // session (including one being attached) cannot keep the launcher visible.
+    hide_on_blur && launcher_is_always_on_top(sessions)
+}
+
+fn launcher_is_always_on_top(
+    sessions: &std::collections::HashMap<String, plugin::Session>,
+) -> bool {
+    !sessions.values().any(|session| session.owns_window("main"))
+}
+
+fn sync_launcher_window_level(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    // Read ownership on the UI thread immediately before applying the level,
+    // so queued updates cannot apply an obsolete session state out of order.
+    let _ = app.run_on_main_thread(move || {
+        let Some(state) = handle.try_state::<AppState>() else {
+            return;
+        };
+        let always_on_top = state
+            .plugin_sessions
+            .lock()
+            .ok()
+            .map(|sessions| launcher_is_always_on_top(&sessions));
+        if let (Some(always_on_top), Some(main)) =
+            (always_on_top, handle.get_webview_window("main"))
+        {
+            let _ = main.set_always_on_top(always_on_top);
+        }
+    });
 }
 
 #[tauri::command]
@@ -1339,6 +1385,7 @@ fn start_plugin_session(
     }
     let runtime = plugin::load_runtime(installed, &state.plugin_directory)?;
     database.record_use(&format!("plugin:{}/{}", input.plugin_id, input.command_id))?;
+    drop(database);
     let permissions: HashSet<String> = installed
         .descriptor
         .granted_permissions
@@ -1362,6 +1409,7 @@ fn start_plugin_session(
             transfer_generation: 0,
         },
     );
+    sync_launcher_window_level(&app);
     let preferences = state.preferences.read().map_err(error)?.clone();
     let activation = plugin::Activation {
         session_id: session_id.clone(),
@@ -1394,6 +1442,7 @@ fn start_plugin_session(
                 .lock()
                 .map_err(error)?
                 .remove(&session_id);
+            sync_launcher_window_level(&app);
             return Err(message.to_string());
         }
     }
@@ -1534,7 +1583,9 @@ async fn open_plugin_window(
     .inner_size(width, height)
     .min_inner_size(520.0, 380.0)
     .decorations(false)
-    // Native shadows add a non-client border to undecorated Windows windows.
+    // Match the launcher's transparent inset and CSS shadow. Native shadows
+    // leave a non-client border on undecorated Windows 10 windows.
+    .transparent(true)
     .shadow(false)
     .visible(false)
     .center()
@@ -1638,6 +1689,7 @@ fn cancel_plugin_session(
     plugin_window(&window, session, false)?;
     sessions.remove(&session_id);
     drop(sessions);
+    sync_launcher_window_level(&app);
     plugin_platform::cleanup_session(&state, &session_id);
     state
         .plugin_launches
@@ -1689,6 +1741,7 @@ fn plugin_session_ready(
             let _ = main.hide();
         }
     }
+    sync_launcher_window_level(app);
     Ok(())
 }
 
@@ -1707,6 +1760,7 @@ fn end_plugin_session(
         .map(|transfer| transfer.target_label.clone());
     sessions.remove(&session_id);
     drop(sessions);
+    sync_launcher_window_level(window.app_handle());
     plugin_platform::cleanup_session(&state, &session_id);
     state
         .plugin_launches
@@ -2039,6 +2093,8 @@ async fn open_settings(app: tauri::AppHandle, window: WebviewWindow) -> Result<(
         .inner_size(width, height)
         .min_inner_size(680.0, 500.0)
         .decorations(false)
+        // Use the shared frontend frame instead of Windows' non-client border.
+        .transparent(true)
         .shadow(false)
         .center()
         .build()
@@ -2414,6 +2470,7 @@ pub fn run() {
                             }
                         }
                         if ended {
+                            sync_launcher_window_level(window.app_handle());
                             plugin_platform::cleanup_session(&state, session_id);
                             if let Ok(mut launches) = state.plugin_launches.lock() {
                                 launches.remove(session_id);
@@ -2449,7 +2506,17 @@ pub fn run() {
                 }
                 tauri::WindowEvent::Focused(false) => {
                     if let Some(state) = window.app_handle().try_state::<AppState>() {
-                        if state.preferences.read().unwrap().hide_on_blur {
+                        let hide_on_blur = state
+                            .preferences
+                            .read()
+                            .map(|preferences| preferences.hide_on_blur)
+                            .unwrap_or(false);
+                        let should_hide = state
+                            .plugin_sessions
+                            .lock()
+                            .map(|sessions| should_hide_launcher_on_blur(hide_on_blur, &sessions))
+                            .unwrap_or(false);
+                        if should_hide {
                             let _ = window.emit("launcher-hidden", ());
                             let _ = window.hide();
                         }
@@ -2523,6 +2590,147 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Qtools 无法启动");
     app.run(|_, _| {});
+}
+
+#[cfg(test)]
+mod launcher_visibility_tests {
+    use super::{launcher_is_always_on_top, plugin, should_hide_launcher_on_blur};
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    fn embedded_session() -> plugin::Session {
+        plugin::Session {
+            plugin_id: "dev.example.tool".into(),
+            command_id: "convert".into(),
+            granted_permissions: HashSet::new(),
+            requests: VecDeque::new(),
+            last_request_id: 0,
+            ready: false,
+            owner_label: "main".into(),
+            view_state: None,
+            pending_transfer: None,
+            transfer_generation: 0,
+        }
+    }
+
+    #[test]
+    fn blur_without_embedded_sessions_respects_preference_and_ignores_other_windows() {
+        let mut sessions = HashMap::new();
+        assert!(launcher_is_always_on_top(&sessions));
+        assert!(should_hide_launcher_on_blur(true, &sessions));
+        assert!(!should_hide_launcher_on_blur(false, &sessions));
+
+        for owner in ["plugin-detached", "settings", "another-main"] {
+            let mut session = embedded_session();
+            session.owner_label = owner.into();
+            sessions.insert(owner.into(), session);
+        }
+        assert!(launcher_is_always_on_top(&sessions));
+        assert!(should_hide_launcher_on_blur(true, &sessions));
+        assert!(!should_hide_launcher_on_blur(false, &sessions));
+    }
+
+    #[test]
+    fn embedded_startup_and_ready_views_stay_visible_until_the_session_ends() {
+        let mut sessions = HashMap::from([("tool".into(), embedded_session())]);
+        assert!(!launcher_is_always_on_top(&sessions));
+        assert!(!should_hide_launcher_on_blur(true, &sessions));
+
+        sessions
+            .get_mut("tool")
+            .unwrap()
+            .mark_ready("main")
+            .unwrap();
+        assert!(!launcher_is_always_on_top(&sessions));
+        assert!(!should_hide_launcher_on_blur(true, &sessions));
+        assert!(!should_hide_launcher_on_blur(false, &sessions));
+
+        sessions.remove("tool");
+        assert!(launcher_is_always_on_top(&sessions));
+        assert!(should_hide_launcher_on_blur(true, &sessions));
+        assert!(!should_hide_launcher_on_blur(false, &sessions));
+    }
+
+    #[test]
+    fn detaching_keeps_the_embedded_view_visible_until_ownership_commits() {
+        let mut sessions = HashMap::from([("tool".into(), embedded_session())]);
+        let session = sessions.get_mut("tool").unwrap();
+        session.mark_ready("main").unwrap();
+        let generation = session
+            .begin_transfer("main", "plugin-tool".into(), None)
+            .unwrap();
+        assert!(!launcher_is_always_on_top(&sessions));
+        assert!(!should_hide_launcher_on_blur(true, &sessions));
+
+        sessions
+            .get_mut("tool")
+            .unwrap()
+            .cancel_transfer(generation)
+            .unwrap();
+        assert!(!launcher_is_always_on_top(&sessions));
+        assert!(!should_hide_launcher_on_blur(true, &sessions));
+
+        let session = sessions.get_mut("tool").unwrap();
+        session
+            .begin_transfer("main", "plugin-tool".into(), None)
+            .unwrap();
+        session.mark_ready("plugin-tool").unwrap();
+        assert!(launcher_is_always_on_top(&sessions));
+        assert!(should_hide_launcher_on_blur(true, &sessions));
+        assert!(!should_hide_launcher_on_blur(false, &sessions));
+    }
+
+    #[test]
+    fn attaching_a_detached_session_protects_the_launcher_only_after_ownership_commits() {
+        let mut session = embedded_session();
+        session.owner_label = "plugin-tool".into();
+        session.mark_ready("plugin-tool").unwrap();
+        let mut sessions = HashMap::from([("tool".into(), session)]);
+        let generation = sessions
+            .get_mut("tool")
+            .unwrap()
+            .begin_transfer("plugin-tool", "main".into(), None)
+            .unwrap();
+        assert!(launcher_is_always_on_top(&sessions));
+        assert!(should_hide_launcher_on_blur(true, &sessions));
+
+        sessions
+            .get_mut("tool")
+            .unwrap()
+            .cancel_transfer(generation)
+            .unwrap();
+        assert!(launcher_is_always_on_top(&sessions));
+        assert!(should_hide_launcher_on_blur(true, &sessions));
+
+        let session = sessions.get_mut("tool").unwrap();
+        session
+            .begin_transfer("plugin-tool", "main".into(), None)
+            .unwrap();
+        session.mark_ready("main").unwrap();
+        assert!(!launcher_is_always_on_top(&sessions));
+        assert!(!should_hide_launcher_on_blur(true, &sessions));
+    }
+
+    #[test]
+    fn ending_or_revoking_another_session_cannot_pin_an_embedded_tool() {
+        let first = embedded_session();
+        let mut second = embedded_session();
+        second.plugin_id = "dev.example.another-tool".into();
+        let mut detached = embedded_session();
+        detached.owner_label = "plugin-detached".into();
+        let mut sessions = HashMap::from([
+            ("first".into(), first),
+            ("second".into(), second),
+            ("detached".into(), detached),
+        ]);
+        sessions.remove("detached");
+        assert!(!launcher_is_always_on_top(&sessions));
+        sessions.retain(|_, session| session.plugin_id != "dev.example.tool");
+        assert!(!launcher_is_always_on_top(&sessions));
+        assert!(!should_hide_launcher_on_blur(true, &sessions));
+        sessions.remove("second");
+        assert!(launcher_is_always_on_top(&sessions));
+        assert!(should_hide_launcher_on_blur(true, &sessions));
+    }
 }
 
 #[cfg(test)]

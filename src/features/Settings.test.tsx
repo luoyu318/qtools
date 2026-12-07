@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingsView } from './Settings';
 import type { Bootstrap, Entry, InspectedPlugin, PluginDescriptor, ShortcutDropItem, ShortcutDropResult } from '../types';
 
 const api = vi.hoisted(() => ({
+  desktop: true,
   request: vi.fn(),
   subscribe: vi.fn(),
   listen: vi.fn(),
@@ -18,7 +20,7 @@ const api = vi.hoisted(() => ({
   onResized: vi.fn(),
 }));
 vi.mock('../services/api', () => ({
-  desktop: true,
+  get desktop() { return api.desktop; },
   request: api.request,
   subscribe: api.subscribe,
   iconUrl: (path: string) => path,
@@ -37,6 +39,7 @@ const bootstrap: Bootstrap = {
   status: { scanning: false, count: 0, updatedAt: null, error: null, shortcutError: null },
   version: 'test',
 };
+const settingsStyles = readFileSync('src/styles.css', 'utf8');
 const candidate = (key: string, status: ShortcutDropItem['status'] = 'ready'): ShortcutDropItem => ({
   key, sourcePath: `C:\\Tools\\${key}.exe`, status,
   input: { title: key, kind: 'file', target: `C:\\Tools\\${key}.exe`, aliases: [] },
@@ -55,6 +58,7 @@ describe('Settings shortcut drag integration', () => {
   let entries: Entry[];
   let inspected: ShortcutDropItem[];
   let saved: ShortcutDropResult[];
+  let stylesheet: HTMLStyleElement | undefined;
   const notify = vi.fn();
   const onBack = vi.fn();
   const button = (text: string, scope: ParentNode = container) =>
@@ -134,6 +138,71 @@ describe('Settings shortcut drag integration', () => {
     expect(shell.querySelector(':scope > .settings-layout > .settings-main')).not.toBeNull();
   });
 
+  it.each([true, false])('keeps the search title and description outside its content scrollport in desktop mode: %s', async desktop => {
+    api.desktop = desktop;
+    stylesheet = document.createElement('style');
+    stylesheet.textContent = settingsStyles;
+    document.head.append(stylesheet);
+    container.classList.toggle('browser-preview', !desktop);
+    entries = [entryFor(candidate('search-layout'))];
+    await render();
+    await click(button('搜索'));
+
+    const main = container.querySelector<HTMLElement>('.search-settings-main')!;
+    const heading = main.querySelector(':scope > .settings-heading')!;
+    const workspace = main.querySelector<HTMLElement>(':scope > .search-settings-workspace')!;
+    expect(heading.querySelector('h1')?.textContent).toBe('搜索');
+    expect(heading.querySelector('p')?.textContent).toBe('管理应用、搜索别名和可见性。');
+    expect(workspace.querySelector('.settings-heading')).toBeNull();
+    expect(workspace.querySelector('.index-summary')).not.toBeNull();
+    expect(workspace.querySelector('[aria-label="搜索文件名"]')).not.toBeNull();
+    expect(workspace.querySelector('[aria-label="拼音与首字母匹配"]')).not.toBeNull();
+    expect(workspace.querySelector('[aria-label="筛选应用或别名"]')).not.toBeNull();
+    expect(workspace.querySelector('.entry-row')).not.toBeNull();
+    expect(Boolean(workspace.querySelector('.notice'))).toBe(!desktop);
+
+    const mainStyle = getComputedStyle(main);
+    expect(mainStyle.display).toBe('flex');
+    expect(mainStyle.flexDirection).toBe('column');
+    expect(mainStyle.overflow).toBe('hidden');
+    expect(mainStyle.minHeight).toBe('0');
+    expect(mainStyle.marginTop).toBe(desktop ? '44px' : '0px');
+    expect(mainStyle.paddingTop).toBe(desktop ? '8px' : '31px');
+    expect(getComputedStyle(heading).flexShrink).toBe('0');
+    expect(getComputedStyle(workspace).overflow).toBe('auto');
+    expect(getComputedStyle(workspace).minHeight).toBe('0');
+    expect(getComputedStyle(workspace).scrollbarGutter).toBe('stable');
+
+    workspace.scrollTop = 300;
+    expect(main.scrollTop).toBe(0);
+    expect(heading.parentElement).toBe(main);
+    await click(button('通用'));
+    expect(container.querySelector('.search-settings-main')).toBeNull();
+    expect(container.querySelector('.search-settings-workspace')).toBeNull();
+    expect(getComputedStyle(container.querySelector('.settings-main')!).overflow).toBe('auto');
+  });
+
+  it('preserves search title dragging and keeps alias dialogs outside the scrollport', async () => {
+    entries = [entryFor(candidate('aliases'))];
+    await render();
+    await click(button('搜索'));
+    const heading = container.querySelector('.search-settings-main > .settings-heading')!;
+    const workspace = container.querySelector('.search-settings-workspace')!;
+    await act(async () => {
+      heading.querySelector('h1')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 }));
+      workspace.querySelector('.index-summary strong')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 }));
+      button('返回搜索', heading).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 }));
+    });
+    expect(api.startDragging).toHaveBeenCalledTimes(1);
+    await click(button('别名', workspace));
+    expect(container.querySelector('.settings-shell > .dialog-backdrop [role="dialog"] h2')?.textContent).toBe('编辑别名 · aliases');
+    expect(workspace.querySelector('[role="dialog"]')).toBeNull();
+    await escape();
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(api.close).not.toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+  });
+
   it('starts dragging from the right pane top strip on a single press', async () => {
     await render();
     const dragRegion = container.querySelector('.settings-drag-region')!;
@@ -156,6 +225,8 @@ describe('Settings shortcut drag integration', () => {
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('devicePixelRatio', 2);
+    api.desktop = true;
+    stylesheet = undefined;
     api.request.mockReset(); api.subscribe.mockReset(); api.listen.mockReset();
     api.close.mockReset().mockResolvedValue(undefined);
     api.startDragging.mockReset().mockResolvedValue(undefined);
@@ -183,7 +254,7 @@ describe('Settings shortcut drag integration', () => {
   });
   afterEach(async () => {
     await act(async () => { root.unmount(); });
-    container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals();
+    container.remove(); stylesheet?.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals();
   });
 
   it('only subscribes to native drops on the shortcuts page and disposes listeners when leaving it', async () => {
