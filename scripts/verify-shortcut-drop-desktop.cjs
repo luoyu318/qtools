@@ -6,6 +6,7 @@ const path = require('node:path');
 const net = require('node:net');
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
+const { searchLauncher } = require('./desktop-search.cjs');
 
 const workspace = path.resolve(__dirname, '..');
 const executable = process.env.QTOOLS_TEST_EXE || path.join(workspace, 'src-tauri/target/debug/qtools.exe');
@@ -207,7 +208,8 @@ async function main() {
     const launched = JSON.parse(fs.readFileSync(fixture.launchMarker, 'utf8').replace(/^\uFEFF/, ''));
     assert.equal(launched.argument, 'with argument 中文');
     assert.equal(launched.cwd.toLowerCase(), fixture.folder.toLowerCase());
-    const search = await mainPage.invoke('search', { query: '常用 文档', requestId: 123 });
+    await mainPage.invoke('show_main');
+    const search = await searchLauncher(mainPage, '常用 文档');
     assert.ok(search.items.some(entry => entry.target.path === fixture.text));
     console.log('PASS: searchable shortcuts and LNK launch retain arguments and working directory.');
 

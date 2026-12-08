@@ -147,17 +147,20 @@ async function main() {
       } catch (error) { database.exec('ROLLBACK'); throw error; }
     };
     const names = () => page.evaluate('[...document.querySelectorAll(".app-name")].map(item=>item.textContent)');
-    let sequence = 500;
-    const backend = async () => (await page.invoke('search', { query: '', requestId: ++sequence })).items.map(item => item.title);
+    const titlesById = new Map(entries.map(entry => [entry.id, entry.title]));
+    // Read this already isolated database while a plugin or hidden launcher is
+    // active. Starting a probe search would invalidate the real UI's session.
+    const usage = () => database.prepare('SELECT id,last_used,count FROM usage ORDER BY last_used DESC').all();
+    const persistedHistory = () => usage().filter(item => titlesById.has(item.id)).map(item => titlesById.get(item.id));
     const refreshSeededHistory = async expected => {
       await page.invoke('show_main');
       await query(page, 'qtools-history-seed-refresh'); await query(page, '');
       await waitFor(async () => JSON.stringify(await names()) === JSON.stringify(expected), 'Seeded history was not displayed');
     };
     const check = async (name, run) => {
-      try { await run(); checks.push({ name, passed: true, ui: await names(), backend: await backend() }); console.log('PASS: ' + name); }
+      try { await run(); checks.push({ name, passed: true, ui: await names(), persistedUsage: usage() }); console.log('PASS: ' + name); }
       catch (error) {
-        const failure = { name, passed: false, error: error.message, ui: await names(), backend: await backend() }; checks.push(failure);
+        const failure = { name, passed: false, error: error.message, ui: await names(), persistedUsage: usage() }; checks.push(failure);
         console.error('FAIL: ' + JSON.stringify(failure));
       }
     };
@@ -167,7 +170,7 @@ async function main() {
       await refreshSeededHistory([appA.title, appB.title]);
       await click(page, '.app-card[aria-label^=' + quote(appB.title + '，') + ']');
       await waitFor(() => fs.existsSync(fixtures[1].marker), 'Controlled Windows shortcut did not execute');
-      await waitFor(async () => (await backend())[0] === appB.title, 'Successful launch did not update usage');
+      await waitFor(() => persistedHistory()[0] === appB.title, 'Successful launch did not update usage');
       await page.invoke('show_main');
       await waitFor(async () => (await names())[0] === appB.title, 'Launched app did not move to the front', 3500);
     });
@@ -176,7 +179,7 @@ async function main() {
       await refreshSeededHistory([appA.title, plugin.title]);
       await click(page, '.app-card[aria-label^=' + quote(plugin.title + '，') + ']');
       await waitFor(() => page.evaluate('!!document.querySelector(".plugin-view")'), 'Fixture plugin did not open');
-      await waitFor(async () => (await backend())[0] === plugin.title, 'Plugin activation did not update usage');
+      await waitFor(() => persistedHistory()[0] === plugin.title, 'Plugin activation did not update usage');
       await click(page, '[aria-label="返回搜索"]');
       await waitFor(() => page.evaluate('!!document.querySelector(".search-input")'), 'Plugin did not return to search');
       assert.equal(await page.evaluate('document.querySelector(".search-input").value'), '');
@@ -189,7 +192,7 @@ async function main() {
       // Mutate only this isolated database, deliberately without an event, to
       // verify the launcher-shown contract independently of event delivery.
       seed([[appB, Date.now()], [appA, time + 2]]);
-      assert.equal((await backend())[0], appB.title);
+      assert.equal(persistedHistory()[0], appB.title);
       await page.invoke('show_main');
       await waitFor(async () => (await names())[0] === appB.title, 'Showing launcher retained cached history', 3500);
     });

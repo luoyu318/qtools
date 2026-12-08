@@ -135,8 +135,18 @@ pub struct SearchResponse {
     pub request_id: u64,
     pub items: Vec<Entry>,
     pub files: Vec<Entry>,
+    pub files_pending: bool,
     pub file_search_status: FileSearchStatus,
     pub status: IndexStatus,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSearchResponse {
+    pub session_id: u64,
+    pub request_id: u64,
+    pub files: Vec<Entry>,
+    pub file_search_status: FileSearchStatus,
 }
 
 #[derive(Clone, Serialize)]

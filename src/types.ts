@@ -51,7 +51,8 @@ export interface Bootstrap {
   mainWindowSizeSaved?: boolean;
 }
 export interface FileSearchStatus { state: 'idle' | 'ready' | 'indexing' | 'ipc-unavailable' | 'unavailable' | 'unsupported' | 'error' | 'disabled'; message: string | null }
-export interface SearchResponse { requestId: number; items: Entry[]; files: Entry[]; fileSearchStatus: FileSearchStatus; status: IndexStatus }
+export interface SearchResponse { requestId: number; items: Entry[]; files: Entry[]; filesPending: boolean; fileSearchStatus: FileSearchStatus; status: IndexStatus }
+export interface FileSearchResponse { sessionId: number; requestId: number; files: Entry[]; fileSearchStatus: FileSearchStatus }
 export interface ShortcutInput { id?: string; title: string; kind: 'file' | 'directory' | 'url'; target: string; aliases: string[] }
 export interface ShortcutDropItem {
   key: string;

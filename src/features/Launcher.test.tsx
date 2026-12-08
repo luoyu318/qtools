@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
+import { act, StrictMode } from 'react';
 import { readFileSync } from 'node:fs';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Launcher } from './Launcher';
-import type { Bootstrap, Entry, PluginLaunch, SearchResponse } from '../types';
+import type { Bootstrap, Entry, FileSearchResponse, PluginLaunch, SearchResponse } from '../types';
 
 const launcherStyles = readFileSync('src/styles.css', 'utf8');
 
@@ -15,11 +15,13 @@ const api = vi.hoisted(() => ({
   existingPluginWindow: false,
   fileSearchMessage: null as string | null,
   fileResults: [] as Entry[],
+  sessionId: 0,
 }));
 
 vi.mock('../services/api', () => ({
   desktop: true,
   request: api.request,
+  searchFilesChannel: (callback: (response: FileSearchResponse) => void) => ({ onmessage: callback }),
   errorText: (error: unknown) => error instanceof Error ? error.message : String(error),
   subscribe: async (name: string, callback: (payload: unknown) => void) => {
     api.listeners.set(name, callback);
@@ -56,8 +58,9 @@ const pluginLaunch: PluginLaunch = {
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>(complete => { resolve = complete; });
-  return { promise, resolve };
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((complete, fail) => { resolve = complete; reject = fail; });
+  return { promise, resolve, reject };
 }
 
 describe('Launcher context', () => {
@@ -101,12 +104,20 @@ describe('Launcher context', () => {
     api.existingPluginWindow = false;
     api.fileSearchMessage = null;
     api.fileResults = [];
+    api.sessionId = 0;
     notify.mockReset();
     pluginResult = [];
     searchResults = [];
     api.request.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
       switch (command) {
-        case 'search': return { requestId: args.requestId, items: searchResults, files: api.fileResults, fileSearchStatus: { state: api.fileSearchMessage ? 'ipc-unavailable' : 'ready', message: api.fileSearchMessage }, status: bootstrap.status };
+        case 'start_search_session': return ++api.sessionId;
+        case 'search': {
+          const fileSearchStatus = { state: api.fileSearchMessage ? 'ipc-unavailable' as const : 'ready' as const, message: api.fileSearchMessage };
+          const filesPending = Boolean(String(args.query ?? '').trim());
+          const batch: FileSearchResponse = { sessionId: Number(args.sessionId), requestId: Number(args.requestId), files: api.fileResults, fileSearchStatus };
+          if (filesPending) queueMicrotask(() => (args.onFiles as { onmessage: (response: FileSearchResponse) => void }).onmessage(batch));
+          return { requestId: args.requestId, items: searchResults, files: [], filesPending, fileSearchStatus, status: bootstrap.status };
+        }
         case 'check_everything': return { state: api.fileSearchMessage ? 'ipc-unavailable' : 'ready', message: api.fileSearchMessage };
         case 'open_everything_download': return null;
         case 'match_plugin_context': return pluginResult;
@@ -179,6 +190,26 @@ describe('Launcher context', () => {
   };
   const emit = async (name: string, payload: unknown) => {
     await act(async () => { api.listeners.get(name)?.(payload); });
+  };
+  const lastSearch = () => [...api.request.mock.calls].reverse().find(([command]) => command === 'search')?.[1] as Record<string, unknown>;
+  const sendFiles = async (args: Record<string, unknown>, files: Entry[], overrides: Partial<FileSearchResponse> = {}) => {
+    await act(async () => {
+      (args.onFiles as { onmessage: (response: FileSearchResponse) => void }).onmessage({
+        sessionId: Number(args.sessionId), requestId: Number(args.requestId), files,
+        fileSearchStatus: { state: 'ready', message: null }, ...overrides,
+      });
+    });
+  };
+  const expectFileExecution = (id: string) => {
+    const args = [...api.request.mock.calls].reverse().find(([command, input]) => command === 'search' && Boolean(String(input?.query ?? '').trim()))?.[1];
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id, searchSessionId: args?.sessionId, searchRequestId: args?.requestId });
+  };
+  const holdFileResponses = () => {
+    const originalRequest = api.request.getMockImplementation()!;
+    api.request.mockImplementation((command: string, args: Record<string, unknown> = {}) => command === 'search' && args.query
+      ? Promise.resolve({ requestId: Number(args.requestId), items: searchResults, files: [], filesPending: true,
+        fileSearchStatus: { state: 'idle', message: null }, status: bootstrap.status } satisfies SearchResponse)
+      : originalRequest(command, args));
   };
   const prepareHistory = (initialWidth: number, count = 40) => {
     let width = initialWidth;
@@ -299,7 +330,7 @@ describe('Launcher context', () => {
         return previousSearch.promise;
       }
       return {
-        requestId: args.requestId, items: [otherApp, appEntry], files: [],
+        requestId: args.requestId, items: [otherApp, appEntry], files: [], filesPending: false,
         fileSearchStatus: { state: 'disabled', message: null }, status: bootstrap.status,
       };
     });
@@ -310,7 +341,7 @@ describe('Launcher context', () => {
     expect(names()).toEqual([otherApp.title, appEntry.title]);
 
     await act(async () => { previousSearch.resolve({
-      requestId: previousRequestId!, items: [appEntry, otherApp], files: [],
+      requestId: previousRequestId!, items: [appEntry, otherApp], files: [], filesPending: false,
       fileSearchStatus: { state: 'disabled', message: null }, status: bootstrap.status,
     }); });
     await settle();
@@ -386,7 +417,7 @@ describe('Launcher context', () => {
     expect(document.activeElement).toBe(search());
     expect(api.request.mock.calls.some(([command]) => command === 'execute_entry')).toBe(false);
     await press(key);
-    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: directoryEntry.id });
+    expectFileExecution(directoryEntry.id);
   });
 
   it.each(['Enter', ' '])('keeps recognized processing plugin hover separate from keyboard selection and opens it with %j', async key => {
@@ -428,7 +459,7 @@ describe('Launcher context', () => {
     const fileRow = [...container.querySelectorAll<HTMLButtonElement>('.file-result-row')].find(element => element.textContent?.includes('notes.txt'));
     expect(fileRow).toBeDefined();
     await act(async () => { fileRow!.click(); });
-    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: fileEntry.id });
+    expectFileExecution(fileEntry.id);
   });
 
   it('explains when Everything is not running', async () => {
@@ -461,7 +492,7 @@ describe('Launcher context', () => {
     await act(async () => { search().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); });
     expect(container.querySelector('.file-result-row')?.classList.contains('selected')).toBe(true);
     await act(async () => { search().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
-    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: fileEntry.id });
+    expectFileExecution(fileEntry.id);
   });
 
   it.each(['clear', 'disable'])('cannot execute an old file after its section is hidden by %s', async action => {
@@ -537,7 +568,7 @@ describe('Launcher context', () => {
     expect(container.querySelector('.file-result-row.selected .file-result-name')?.textContent).toBe('notes-39.txt');
     expect(list.scrollTop).toBeGreaterThanOrEqual(40 * 52 - 104);
     await act(async () => { search().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
-    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: 'everything:39' });
+    expectFileExecution('everything:39');
   });
 
   it('fits the file list within the monitor height cap without using the current window height', async () => {
@@ -570,6 +601,296 @@ describe('Launcher context', () => {
     expect(searches[0][1]).toMatchObject({ query: 'notes' });
   });
 
+  it('allows app execution while the current file provider is still pending', async () => {
+    searchResults = [appEntry];
+    await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
+    holdFileResponses();
+    await changeSearch('editor');
+    await settle();
+
+    expect(container.querySelector('#search-results')?.getAttribute('aria-busy')).toBe('true');
+    expect(container.querySelector<HTMLButtonElement>('.app-card')?.disabled).toBe(false);
+    expect(container.querySelector('.file-result-row')).toBeNull();
+    await clickEntry(appEntry.title);
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: appEntry.id });
+  });
+
+  it('keeps the previous file list mounted until the next file batch arrives', async () => {
+    api.fileResults = [fileEntry];
+    await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
+    await changeSearch('notes');
+    await settle();
+    const previousList = container.querySelector('.file-result-list');
+    expect(previousList).not.toBeNull();
+
+    holdFileResponses();
+    await changeSearch('projects');
+    await settle();
+
+    expect(container.querySelector('.file-result-list')).toBe(previousList);
+    expect(container.querySelector('.file-result-name')?.textContent).toBe(fileEntry.title);
+    expect(container.querySelector<HTMLButtonElement>('.file-result-row')?.disabled).toBe(true);
+    expect(container.querySelector('#search-results')?.getAttribute('aria-busy')).toBe('true');
+
+    const current = lastSearch();
+    await sendFiles(current, [directoryEntry]);
+    expect(container.querySelector('.file-result-list')).toBe(previousList);
+    expect(container.querySelector('.file-result-name')?.textContent).toBe(directoryEntry.title);
+    expect(container.querySelector<HTMLButtonElement>('.file-result-row')?.disabled).toBe(false);
+    expect(container.querySelector('#search-results')?.getAttribute('aria-busy')).toBe('false');
+  });
+
+  it('shows a stable loading state while a new file query has no previous rows', async () => {
+    await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
+    holdFileResponses();
+    await changeSearch('projects');
+    await settle();
+    await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 130)); });
+
+    expect(container.querySelector('.file-search-section')).not.toBeNull();
+    expect(container.querySelector('.file-search-section')?.getAttribute('aria-busy')).toBe('true');
+    expect(container.querySelector('.file-search-inline-state')?.textContent).toContain('正在搜索文件');
+    expect(container.querySelector('.file-result-list')).toBeNull();
+  });
+
+  it('buffers a file reply arriving before its app response and publishes one coherent result batch', async () => {
+    await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
+    const pending = deferred<SearchResponse>();
+    const originalRequest = api.request.getMockImplementation()!;
+    api.request.mockImplementation((command: string, args?: Record<string, unknown>) => command === 'search'
+      ? pending.promise : originalRequest(command, args));
+    await changeSearch('notes');
+    await settle();
+    const args = lastSearch();
+    await sendFiles(args, [fileEntry]);
+    expect(container.querySelector('.file-result-row')).toBeNull();
+    expect(container.querySelector('#search-results')?.getAttribute('aria-busy')).toBe('true');
+
+    await act(async () => { pending.resolve({ requestId: Number(args.requestId), items: [appEntry], files: [], filesPending: true,
+      fileSearchStatus: { state: 'idle', message: null }, status: bootstrap.status }); });
+    expect(container.querySelector('.app-name')?.textContent).toBe(appEntry.title);
+    expect(container.querySelector<HTMLButtonElement>('.file-result-row')?.disabled).toBe(false);
+    expect(container.querySelector('#search-results')?.getAttribute('aria-busy')).toBe('false');
+    await press('ArrowDown');
+    await press('Enter');
+    expectFileExecution(fileEntry.id);
+  });
+
+  it('preserves the selected app by stable ID when file results append', async () => {
+    searchResults = [appEntry, { ...appEntry, id: 'app:other', title: 'Other editor' }];
+    await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
+    holdFileResponses();
+    await changeSearch('editor');
+    await settle();
+    await press('ArrowRight');
+    expect(container.querySelector('.app-card.selected .app-name')?.textContent).toBe('Other editor');
+    await sendFiles(lastSearch(), [directoryEntry, fileEntry]);
+    expect(container.querySelector('.app-card.selected .app-name')?.textContent).toBe('Other editor');
+    expect(container.querySelector('.file-result-row.selected')).toBeNull();
+    await press('Enter');
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: 'app:other' });
+  });
+
+  it('ignores file replies for stale requests or a different search session', async () => {
+    searchResults = [appEntry];
+    await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
+    holdFileResponses();
+    await changeSearch('notes');
+    await settle();
+    const previous = lastSearch();
+    await changeSearch('projects');
+    await settle();
+    const current = lastSearch();
+    await sendFiles(previous, [fileEntry]);
+    await sendFiles(current, [fileEntry], { sessionId: Number(current.sessionId) + 1 });
+    await sendFiles(current, [fileEntry], { requestId: Number(current.requestId) - 1 });
+    expect(container.querySelector('.file-result-row')).toBeNull();
+    expect(container.querySelector('#search-results')?.getAttribute('aria-busy')).toBe('true');
+    await sendFiles(current, [directoryEntry]);
+    expect(container.querySelector('.file-result-name')?.textContent).toBe(directoryEntry.title);
+    expect(container.querySelector('#search-results')?.getAttribute('aria-busy')).toBe('false');
+  });
+
+  it.each(['clear', 'disable'])('ignores a pending file reply after %s and cancels exactly its submitted request', async action => {
+    await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
+    holdFileResponses();
+    await changeSearch('notes');
+    await settle();
+    const pending = lastSearch();
+    api.request.mockClear();
+    if (action === 'clear') await changeSearch('');
+    else await emit('preferences-changed', { ...bootstrap.preferences, fileSearchEnabled: false });
+    await sendFiles(pending, [fileEntry], { fileSearchStatus: { state: 'error', message: 'obsolete failure' } });
+    await settle();
+    expect(api.request).toHaveBeenCalledWith('cancel_search', { sessionId: pending.sessionId, requestId: pending.requestId });
+    expect(container.querySelector('.file-result-row')).toBeNull();
+    expect(container.querySelector('.file-search-status')?.textContent ?? '').not.toContain('obsolete failure');
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('cancels submitted work on unmount and ignores both late file callbacks and late app failures', async () => {
+    await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
+    const pending = deferred<SearchResponse>();
+    const originalRequest = api.request.getMockImplementation()!;
+    api.request.mockImplementation((command: string, args?: Record<string, unknown>) => command === 'search'
+      ? pending.promise : originalRequest(command, args));
+    await changeSearch('notes');
+    await settle();
+    const args = lastSearch();
+    api.request.mockClear();
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    await sendFiles(args, [fileEntry]);
+    await act(async () => { pending.reject(new Error('obsolete app failure')); });
+    expect(api.request).toHaveBeenCalledWith('cancel_search', { sessionId: args.sessionId, requestId: args.requestId });
+    expect(api.request.mock.calls.filter(([command]) => command === 'cancel_search')).toHaveLength(1);
+    expect(notify).not.toHaveBeenCalled();
+    expect(container.textContent).toBe('');
+  });
+
+  it('does not submit or cancel a query whose debounce timer never fired', async () => {
+    await mount();
+    api.request.mockClear();
+    await changeSearch('n');
+    api.request.mockClear();
+    await changeSearch('no');
+    await changeSearch('notes');
+    expect(api.request.mock.calls.some(([command]) => command === 'search' || command === 'cancel_search')).toBe(false);
+    await settle();
+    expect(api.request.mock.calls.filter(([command]) => command === 'search')).toHaveLength(1);
+    expect(api.request.mock.calls.some(([command]) => command === 'cancel_search')).toBe(false);
+  });
+
+  it('keeps the file execution token valid until execute_entry resolves, then clears and cancels', async () => {
+    api.fileResults = [fileEntry];
+    await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
+    await changeSearch('notes');
+    await settle();
+    const args = lastSearch();
+    const execution = deferred<null>();
+    const originalRequest = api.request.getMockImplementation()!;
+    api.request.mockImplementation((command: string, input?: Record<string, unknown>) => command === 'execute_entry'
+      ? execution.promise : originalRequest(command, input));
+    api.request.mockClear();
+    await act(async () => { container.querySelector<HTMLButtonElement>('.file-result-row')!.click(); });
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: fileEntry.id, searchSessionId: args.sessionId, searchRequestId: args.requestId });
+    expect(search().value).toBe('notes');
+    expect(api.request.mock.calls.some(([command]) => command === 'cancel_search')).toBe(false);
+    await act(async () => { execution.resolve(null); });
+    expect(search().value).toBe('');
+    expect(api.request).toHaveBeenCalledWith('cancel_search', { sessionId: args.sessionId, requestId: args.requestId });
+  });
+
+  it('ignores a superseded app failure without clearing current results or reporting an error', async () => {
+    await mount();
+    const old = deferred<SearchResponse>();
+    const originalRequest = api.request.getMockImplementation()!;
+    api.request.mockImplementation((command: string, args?: Record<string, unknown>) => command === 'search' && args?.query === 'old'
+      ? old.promise : originalRequest(command, args));
+    await changeSearch('old');
+    await settle();
+    searchResults = [appEntry];
+    await changeSearch('editor');
+    await settle();
+    await act(async () => { old.reject(new Error('obsolete app failure')); });
+    expect(container.querySelector('.app-name')?.textContent).toBe(appEntry.title);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('initializes one search session when StrictMode replays effects', async () => {
+    await act(async () => { root.render(<StrictMode><Launcher bootstrap={bootstrap} notify={notify} onPreviewSettings={() => {}} /></StrictMode>); });
+    await settle();
+    expect(api.request.mock.calls.filter(([command]) => command === 'start_search_session')).toHaveLength(1);
+    expect(api.request.mock.calls.filter(([command]) => command === 'search')).toHaveLength(1);
+    expect(lastSearch().sessionId).toBe(1);
+  });
+
+  it('ignores initialization from an unmounted launcher when a new session has already started', async () => {
+    const previous = deferred<number>();
+    const originalRequest = api.request.getMockImplementation()!;
+    api.request.mockImplementation((command: string, args?: Record<string, unknown>) => command === 'start_search_session'
+      ? previous.promise : originalRequest(command, args));
+    await act(async () => { root.render(<Launcher bootstrap={bootstrap} notify={notify} onPreviewSettings={() => {}} />); });
+    await act(async () => { root.unmount(); });
+    root = createRoot(container);
+    api.request.mockImplementation((command: string, args?: Record<string, unknown>) => command === 'start_search_session'
+      ? Promise.resolve(2) : originalRequest(command, args));
+    await mount();
+    expect(lastSearch().sessionId).toBe(2);
+    api.request.mockClear();
+    await act(async () => { previous.resolve(1); });
+    await settle();
+    expect(api.request.mock.calls.some(([command]) => command === 'search' || command === 'cancel_search')).toBe(false);
+  });
+
+  it('reports a search-session initialization failure without leaving the launcher busy', async () => {
+    const originalRequest = api.request.getMockImplementation()!;
+    api.request.mockImplementation((command: string, args?: Record<string, unknown>) => command === 'start_search_session'
+      ? Promise.reject(new Error('session unavailable')) : originalRequest(command, args));
+    await mount();
+    expect(notify).toHaveBeenCalledWith('session unavailable');
+    expect(container.querySelector('#search-results')?.getAttribute('aria-busy')).toBe('false');
+    expect(api.request.mock.calls.some(([command]) => command === 'search')).toBe(false);
+    await changeSearch('after failure');
+    expect(container.querySelector('#search-results')?.getAttribute('aria-busy')).toBe('false');
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a final file-provider error while keeping current app results executable', async () => {
+    searchResults = [appEntry];
+    await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
+    holdFileResponses();
+    await changeSearch('editor');
+    await settle();
+    await sendFiles(lastSearch(), [], { fileSearchStatus: { state: 'ipc-unavailable', message: 'Everything stopped' } });
+    expect(container.querySelector('.file-search-status')?.textContent).toContain('Everything stopped');
+    expect(container.querySelector('#search-results')?.getAttribute('aria-busy')).toBe('false');
+    expect(container.querySelector<HTMLButtonElement>('.app-card')?.disabled).toBe(false);
+  });
+
+  it('ignores a file callback after its current app response failed and reports that failure once', async () => {
+    await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
+    const pending = deferred<SearchResponse>();
+    const originalRequest = api.request.getMockImplementation()!;
+    api.request.mockImplementation((command: string, args?: Record<string, unknown>) => command === 'search'
+      ? pending.promise : originalRequest(command, args));
+    await changeSearch('notes');
+    await settle();
+    const args = lastSearch();
+    await act(async () => { pending.reject(new Error('current app failure')); });
+    await sendFiles(args, [fileEntry]);
+    expect(container.querySelector('.app-card,.file-result-row')).toBeNull();
+    expect(container.querySelector('#search-results')?.getAttribute('aria-busy')).toBe('false');
+    expect(notify).toHaveBeenCalledExactlyOnceWith('current app failure');
+    expect(api.request).toHaveBeenCalledWith('cancel_search', { sessionId: args.sessionId, requestId: args.requestId });
+  });
+
+  it('does not search behind an active plugin or recognized context and refreshes on return', async () => {
+    searchResults = [plugin];
+    await mount();
+    await changeSearch('base64');
+    await settle();
+    await clickEntry(plugin.title);
+    api.request.mockClear();
+    await emit('entries-changed', null);
+    await settle();
+    expect(api.request.mock.calls.some(([command]) => command === 'search')).toBe(false);
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+    await settle();
+    expect(api.request).toHaveBeenCalledWith('search', expect.objectContaining({ query: '' }));
+
+    pluginResult = [plugin];
+    await paste('recognized input');
+    api.request.mockClear();
+    await changeSearch('filter');
+    await emit('entries-changed', null);
+    await settle();
+    expect(api.request.mock.calls.some(([command]) => command === 'search')).toBe(false);
+    await press('Escape');
+    await settle();
+    expect(api.request).toHaveBeenCalledWith('search', expect.objectContaining({ query: 'filter' }));
+  });
+
   it('limits files to forty results without loading further pages', async () => {
     api.fileResults = Array.from({ length: 100 }, (_, index): Entry => ({
       id: `everything:file-${index}`, title: `file-${index}.txt`, subtitle: 'C:\\Files', kind: 'file', source: 'everything',
@@ -589,7 +910,7 @@ describe('Launcher context', () => {
     expect([...container.querySelectorAll('.file-result-name')].at(-1)?.textContent).toBe('file-39.txt');
   });
 
-  it('hides each result section when it has no corresponding matches', async () => {
+  it('keeps an empty file-search message visible until the next search state replaces it', async () => {
     api.fileResults = [fileEntry];
     await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
     await changeSearch('notes');
@@ -603,13 +924,25 @@ describe('Launcher context', () => {
     await changeSearch('editor');
     await settle();
     expect(container.querySelector('.result-group')).not.toBeNull();
-    expect(container.querySelector('.file-search-section')).toBeNull();
+    expect(container.querySelector('.file-search-section')).not.toBeNull();
+    expect(container.querySelector('.file-search-inline-state')?.textContent).toContain('没有找到匹配文件');
+    await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 180)); });
+    expect(container.querySelector('.file-search-section')).not.toBeNull();
+    expect(container.querySelector('.file-search-inline-state')?.textContent).toContain('没有找到匹配文件');
 
     searchResults = [];
     await changeSearch('missing');
     await settle();
-    expect(container.querySelector('.result-group,.file-search-section,.empty-state')).toBeNull();
-    expect(container.querySelector('#search-results')?.textContent).toBe('');
+    expect(container.querySelector('.file-search-inline-state')?.textContent).toContain('没有找到匹配文件');
+    await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 180)); });
+    expect(container.querySelector('.result-group,.empty-state')).toBeNull();
+    expect(container.querySelector('.file-search-section')).not.toBeNull();
+    expect(container.querySelector('.file-search-inline-state')?.textContent).toContain('没有找到匹配文件');
+
+    await changeSearch('next');
+    expect(container.querySelector('.file-search-section')).not.toBeNull();
+    expect(container.querySelector('.file-search-inline-state')?.textContent).toContain('正在搜索文件');
+    expect(container.querySelector('.file-search-inline-state')?.textContent).not.toContain('没有找到匹配文件');
   });
 
   it('highlights matching keywords in file names, directory names and paths', async () => {

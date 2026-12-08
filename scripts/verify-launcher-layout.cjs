@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const { observeLauncherSearch, searchLauncher } = require('./desktop-search.cjs');
 
 const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 async function waitFor(check, message, diagnose, timeout = 20000) {
@@ -51,6 +52,9 @@ async function verifyLauncherInteractions(page, { pass, waitForUi, readState }) 
   const fixtureKey = '__qtoolsLauncherInteractionFixture';
   const probeId = 'qtools-verification-nonexistent-execution-guard-probe';
   const preferences = (await page.invoke('bootstrap')).preferences;
+  // Keep this observer below the narrowly scoped response fixture so it sees
+  // the real native searches while that fixture can still synthesize a row.
+  await observeLauncherSearch(page);
   let fixtureInstalled = false;
   let restorePreferences = false;
   let failure;
@@ -128,13 +132,27 @@ async function verifyLauncherInteractions(page, { pass, waitForUi, readState }) 
     await page.evaluate(`(() => {
       if (window.${fixtureKey}) throw new Error('Launcher interaction fixture already installed');
       const native = window.__TAURI_INTERNALS__, original = window.fetch;
+      const ipc = window.chrome?.webview;
+      const originalPostMessage = ipc?.postMessage;
       if (typeof native?.invoke !== 'function' || typeof native?.convertFileSrc !== 'function') throw new Error('Native Tauri IPC unavailable');
+      if (typeof originalPostMessage !== 'function') throw new Error('Native WebView2 IPC unavailable');
       const executeUrl = native.convertFileSrc('execute_entry', 'ipc');
       const searchUrl = native.convertFileSrc('search', 'ipc');
-      const state = { calls: [], errors: [], search: null, restore: () => {
+      const state = { calls: [], errors: [], search: null, fixtureToken: null, restore: () => {
+        if (window.fetch !== fixtureFetch || ipc.postMessage !== fixturePostMessage) throw new Error('Restore outer transport hooks before the launcher fixture');
         if (!Reflect.set(window, 'fetch', original) || window.fetch !== original) throw new Error('Could not restore launcher IPC fetch');
+        if (!Reflect.set(ipc, 'postMessage', originalPostMessage) || ipc.postMessage !== originalPostMessage) throw new Error('Could not restore launcher IPC postMessage');
         delete window.${fixtureKey}; return window.fetch === original;
       } };
+      const fixtureResponse = args => {
+        state.fixtureToken = { searchSessionId: args.sessionId, searchRequestId: args.requestId };
+        // This renderer-only fallback never transfers its Channel to Rust.
+        // End that callback explicitly, just as dropping a native Channel does.
+        if (!/^__CHANNEL__:\\d+$/.test(args.onFiles)) throw new Error('Fixture search is missing its native Channel');
+        const callback = Number(args.onFiles.slice('__CHANNEL__:'.length));
+        queueMicrotask(() => native.runCallback(callback, { end: true, index: 0 }));
+        return { ...state.search.response, requestId: args.requestId, filesPending: false };
+      };
       const fixtureFetch = async function(input, options) {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url;
         if (url !== executeUrl && (url !== searchUrl || !state.search)) return original.apply(this, arguments);
@@ -145,12 +163,36 @@ async function verifyLauncherInteractions(page, { pass, waitForUi, readState }) 
           const headers = new Headers(options?.headers);
           if (options?.method !== 'POST' || !headers.has('Tauri-Callback') || !headers.has('Tauri-Error')) throw new Error('Unsupported launcher IPC fetch shape');
           const args = JSON.parse(options.body);
-          if (url === executeUrl) { state.calls.push({ command: 'execute_entry', id: args.id }); return reply(null); }
+          if (url === executeUrl) { state.calls.push({ command: 'execute_entry', ...args }); return reply(null); }
           if (args.query !== state.search.query) return original.apply(this, arguments);
-          return reply({ ...state.search.response, requestId: args.requestId });
+          return reply(fixtureResponse(args));
         } catch (error) { state.errors.push(error.message); return reply(error.message, false); }
       };
+      const fixturePostMessage = function(raw) {
+        // An unrecognized fallback shape must never launch a native target.
+        let message;
+        try { message = JSON.parse(raw); }
+        catch (error) { state.errors.push(error.message); throw error; }
+        if (message.cmd !== 'execute_entry' && (message.cmd !== 'search' || !state.search || message.payload?.query !== state.search.query)) {
+          return originalPostMessage.apply(this, arguments);
+        }
+        try {
+          if (!Number.isSafeInteger(message.callback) || !Number.isSafeInteger(message.error)) throw new Error('Unsupported launcher IPC postMessage shape');
+          const result = message.cmd === 'execute_entry'
+            ? (state.calls.push({ command: 'execute_entry', ...message.payload }), null)
+            : fixtureResponse(message.payload);
+          queueMicrotask(() => native.runCallback(message.callback, result));
+        } catch (error) {
+          state.errors.push(error.message);
+          if (Number.isSafeInteger(message.error)) queueMicrotask(() => native.runCallback(message.error, error.message));
+          else throw error;
+        }
+      };
       if (!Reflect.set(window, 'fetch', fixtureFetch) || window.fetch !== fixtureFetch) throw new Error('Could not guard launcher execution IPC');
+      if (!Reflect.set(ipc, 'postMessage', fixturePostMessage) || ipc.postMessage !== fixturePostMessage) {
+        Reflect.set(window, 'fetch', original);
+        throw new Error('Could not guard launcher fallback execution IPC');
+      }
       window.${fixtureKey} = state;
     })()`);
     fixtureInstalled = true;
@@ -159,7 +201,7 @@ async function verifyLauncherInteractions(page, { pass, waitForUi, readState }) 
     assert.deepEqual(await calls(), [{ command: 'execute_entry', id: probeId }], 'Execution guard did not observe native invoke transport');
     await clearCalls();
 
-    const history = (await page.invoke('search', { query: '', requestId: 2147483000 })).items.filter(entry => entry.source !== 'everything');
+    const history = (await searchLauncher(page, '')).items.filter(entry => entry.source !== 'everything');
     assert.ok(history.length >= 3, 'Interaction verification requires three real history applications');
     assert.equal(await selectedIndex(), 0, 'History interaction verification must start at the first result');
     await key(page, 'ArrowRight', 'ArrowRight', 39);
@@ -205,7 +247,7 @@ async function verifyLauncherInteractions(page, { pass, waitForUi, readState }) 
       restorePreferences = true;
       await page.invoke('save_preferences', { preferences: { ...preferences, fileSearchEnabled: true } });
     }
-    const nativeFiles = await page.invoke('search', { query: 'qtools', requestId: 2147483001 });
+    let nativeFiles = await searchLauncher(page, 'qtools');
     let fileQuery = 'qtools', fileResponse = nativeFiles;
     const realFiles = nativeFiles.files.filter(entry => entry.source === 'everything' && ['file', 'directory'].includes(entry.kind));
     const usesFileFixture = realFiles.length < 2;
@@ -222,8 +264,17 @@ async function verifyLauncherInteractions(page, { pass, waitForUi, readState }) 
       };
       await page.evaluate(`window.${fixtureKey}.search = ${JSON.stringify({ query: fileQuery, response: fileResponse })}`);
     }
-    await replaceQuery(page, fileQuery);
-    await waitForResults(fileQuery);
+    if (usesFileFixture) {
+      // The fixture wrapper intentionally answers search without reaching the
+      // native observer. Drive the same real renderer path and wait for its
+      // app response/UI state directly; fixtureToken captures the exact token
+      // emitted by that request.
+      await replaceQuery(page, fileQuery);
+      await waitForResults(fileQuery);
+    } else {
+      nativeFiles = await searchLauncher(page, fileQuery);
+      fileResponse = nativeFiles;
+    }
     await waitForUi(() => page.evaluate('document.querySelectorAll(".file-result-row").length >= 2'), 'File hover verification needs two rendered file rows');
     const appCount = await page.evaluate('document.querySelectorAll(".app-card").length');
     for (let step = 0; step <= appCount + 1; step++) {
@@ -238,7 +289,12 @@ async function verifyLauncherInteractions(page, { pass, waitForUi, readState }) 
     await clearCalls();
     await key(page, 'Enter', 'Enter', 13);
     await waitForUi(async () => (await calls()).length === 1, 'Enter did not dispatch the selected file');
-    assert.deepEqual(await calls(), [{ command: 'execute_entry', id: fileResponse.files[0].id }], 'File Enter activation used the hovered file instead of keyboard selection');
+    const fileToken = usesFileFixture ? await page.evaluate(`window.${fixtureKey}.fixtureToken`)
+      : { searchSessionId: nativeFiles.sessionId, searchRequestId: nativeFiles.requestId };
+    assert.ok(Number.isSafeInteger(fileToken?.searchSessionId) && Number.isSafeInteger(fileToken?.searchRequestId),
+      'File execution verification needs the current renderer session and request token');
+    assert.deepEqual(await calls(), [{ command: 'execute_entry', id: fileResponse.files[0].id, ...fileToken }],
+      'File Enter must dispatch the keyboard-selected file with its current search token');
     assert.deepEqual(await page.evaluate(`window.${fixtureKey}.errors`), [], 'Launcher IPC fixture reported errors');
     pass((usesFileFixture ? 'Deterministic search-response renderer fixture (Everything returned fewer than two files)' : 'Real Everything file results')
       + ': pointer hover preserves file keyboard selection with a lighter background; arrows and Enter target the selected file (execution IPC safely guarded)');

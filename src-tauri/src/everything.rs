@@ -59,14 +59,39 @@ fn search_steps(query: &str) -> Vec<SearchStep> {
     steps
 }
 
+#[cfg(test)]
 fn ranked_results(
     query: &str,
     mut fetch: impl FnMut(&SearchStep) -> Result<Vec<Entry>, FileSearchStatus>,
 ) -> Result<Vec<Entry>, FileSearchStatus> {
+    ranked_results_cancellable(query, &|| true, |step| Some(fetch(step)))
+        .expect("an uncancellable search remains current")
+}
+
+fn ranked_results_cancellable(
+    query: &str,
+    is_current: &dyn Fn() -> bool,
+    mut fetch: impl FnMut(&SearchStep) -> Option<Result<Vec<Entry>, FileSearchStatus>>,
+) -> Option<Result<Vec<Entry>, FileSearchStatus>> {
     let mut entries = Vec::new();
     let mut known = HashSet::new();
     for step in search_steps(query) {
-        for entry in fetch(&step)? {
+        if !is_current() {
+            return None;
+        }
+        let fetched = fetch(&step)?;
+        // A failed old request must not replace the current request's status.
+        if !is_current() {
+            return None;
+        }
+        let candidates = match fetched {
+            Ok(candidates) => candidates,
+            Err(status) => return Some(Err(status)),
+        };
+        for entry in candidates {
+            if !is_current() {
+                return None;
+            }
             if known.insert(entry.id.clone()) {
                 entries.push(entry);
             }
@@ -77,6 +102,17 @@ fn ranked_results(
             break;
         }
     }
+    if !is_current() {
+        return None;
+    }
+    sort_results(query, &mut entries);
+    if !is_current() {
+        return None;
+    }
+    Some(Ok(entries))
+}
+
+fn sort_results(query: &str, entries: &mut Vec<Entry>) {
     let query = query.trim().to_lowercase();
     let terms: Vec<&str> = query.split_whitespace().collect();
     entries.sort_by_cached_key(|entry| {
@@ -108,7 +144,6 @@ fn ranked_results(
         (relevance, position, name_length, path_length, name, path)
     });
     entries.truncate(MAX_RESULTS);
-    Ok(entries)
 }
 
 pub struct EverythingSearch {
@@ -128,41 +163,37 @@ impl EverythingSearch {
         }
     }
 
+    #[cfg(test)]
     pub fn search(
         &mut self,
         query: &str,
         resource_dir: Option<&Path>,
     ) -> (Vec<Entry>, FileSearchStatus) {
-        if query.trim().is_empty() {
-            return (Vec::new(), FileSearchStatus::new("idle", None));
-        }
+        self.with_session(resource_dir, |session| {
+            session
+                .search_cancellable(query, &|| true)
+                .expect("an uncancellable search remains current")
+        })
+    }
 
-        #[cfg(windows)]
-        {
-            if self.sdk.is_none() && !self.load_attempted {
-                self.load_attempted = true;
-                self.sdk = windows::Sdk::load(resource_dir);
-            }
-            let Some(sdk) = self.sdk.as_mut() else {
-                return (
-                    Vec::new(),
-                    FileSearchStatus::new(
-                        "unavailable",
-                        Some("文件搜索组件未加载，请重新安装 Qtools。"),
-                    ),
-                );
-            };
-            return sdk.search(query);
-        }
-
+    // A drain owns one session on its worker. Keeping the reply window alive
+    // lets a newer query replace obsolete work in Everything itself.
+    pub fn with_session<R>(
+        &mut self,
+        resource_dir: Option<&Path>,
+        action: impl FnOnce(&mut EverythingSession<'_>) -> R,
+    ) -> R {
         #[cfg(not(windows))]
-        {
-            let _ = resource_dir;
-            (
-                Vec::new(),
-                FileSearchStatus::new("unsupported", Some("文件搜索目前仅支持 Windows。")),
-            )
-        }
+        let _ = resource_dir;
+        action(&mut EverythingSession {
+            owner: self,
+            #[cfg(windows)]
+            resource_dir: resource_dir.map(Path::to_path_buf),
+            #[cfg(windows)]
+            reply: None,
+            #[cfg(windows)]
+            reply_attempted: false,
+        })
     }
 
     pub fn check(&mut self, resource_dir: Option<&Path>) -> FileSearchStatus {
@@ -184,6 +215,76 @@ impl EverythingSearch {
         {
             let _ = resource_dir;
             FileSearchStatus::new("unsupported", Some("文件搜索目前仅支持 Windows。"))
+        }
+    }
+}
+
+pub struct EverythingSession<'a> {
+    owner: &'a mut EverythingSearch,
+    #[cfg(windows)]
+    resource_dir: Option<PathBuf>,
+    #[cfg(windows)]
+    reply: Option<windows::ReplyWindow>,
+    #[cfg(windows)]
+    reply_attempted: bool,
+}
+
+impl EverythingSession<'_> {
+    // None means the request is obsolete. No result or error from it should be
+    // published. The SDK's synchronous fallback also checks phase boundaries.
+    pub fn search_cancellable(
+        &mut self,
+        query: &str,
+        is_current: &dyn Fn() -> bool,
+    ) -> Option<(Vec<Entry>, FileSearchStatus)> {
+        if !is_current() {
+            return None;
+        }
+        if query.trim().is_empty() {
+            return Some((Vec::new(), FileSearchStatus::new("idle", None)));
+        }
+
+        #[cfg(windows)]
+        {
+            if self.owner.sdk.is_none() && !self.owner.load_attempted {
+                self.owner.load_attempted = true;
+                self.owner.sdk = windows::Sdk::load(self.resource_dir.as_deref());
+            }
+            if !is_current() {
+                return None;
+            }
+            let Some(sdk) = self.owner.sdk.as_mut() else {
+                return Some((
+                    Vec::new(),
+                    FileSearchStatus::new(
+                        "unavailable",
+                        Some("文件搜索组件未加载，请重新安装 Qtools。"),
+                    ),
+                ));
+            };
+            if !self.reply_attempted {
+                self.reply_attempted = true;
+                self.reply = sdk.reply_window();
+            }
+            sdk.search_cancellable(query, self.reply.as_mut(), is_current)
+        }
+
+        #[cfg(not(windows))]
+        {
+            let _ = &self.owner;
+            Some((
+                Vec::new(),
+                FileSearchStatus::new("unsupported", Some("文件搜索目前仅支持 Windows。")),
+            ))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for EverythingSession<'_> {
+    fn drop(&mut self) {
+        if let (Some(reply), Some(sdk)) = (self.reply.as_mut(), self.owner.sdk.as_mut()) {
+            sdk.finish_session(reply);
         }
     }
 }
@@ -225,206 +326,8 @@ fn entry_from_path(path: &str, is_directory: bool) -> Option<Entry> {
 }
 
 #[cfg(windows)]
-mod windows {
-    use super::*;
-    use std::{ffi::c_void, mem::transmute_copy, os::windows::ffi::OsStrExt};
-
-    type Module = *mut c_void;
-    type SetSearch = unsafe extern "system" fn(*const u16);
-    type SetMax = unsafe extern "system" fn(u32);
-    type SetRequestFlags = unsafe extern "system" fn(u32);
-    type SetMatchPath = unsafe extern "system" fn(i32);
-    type SetSort = unsafe extern "system" fn(u32);
-    type Query = unsafe extern "system" fn(i32) -> i32;
-    type GetNumResults = unsafe extern "system" fn() -> u32;
-    type GetFullPath = unsafe extern "system" fn(u32, *mut u16, u32) -> u32;
-    type IsFolder = unsafe extern "system" fn(u32) -> i32;
-    type IsDbLoaded = unsafe extern "system" fn() -> i32;
-    type GetLastError = unsafe extern "system" fn() -> u32;
-    type Reset = unsafe extern "system" fn();
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn LoadLibraryW(name: *const u16) -> Module;
-        fn GetProcAddress(module: Module, name: *const u8) -> *mut c_void;
-        fn FreeLibrary(module: Module) -> i32;
-    }
-
-    pub struct Sdk {
-        module: Module,
-        set_search: SetSearch,
-        set_max: SetMax,
-        set_request_flags: SetRequestFlags,
-        set_match_path: SetMatchPath,
-        set_sort: SetSort,
-        query: Query,
-        get_num_results: GetNumResults,
-        get_full_path: GetFullPath,
-        is_folder: IsFolder,
-        is_db_loaded: IsDbLoaded,
-        get_last_error: GetLastError,
-        reset: Reset,
-    }
-
-    // The SDK is only accessed while AppState's mutex is held; moving its
-    // module handle to another worker thread is safe, concurrent calls are not.
-    unsafe impl Send for Sdk {}
-
-    impl Sdk {
-        pub fn load(resource_dir: Option<&Path>) -> Option<Self> {
-            let mut candidates = Vec::new();
-            if let Some(directory) = resource_dir {
-                candidates.push(directory.join("Everything64.dll"));
-            }
-            if let Ok(executable) = std::env::current_exe() {
-                if let Some(directory) = executable.parent() {
-                    candidates.push(directory.join("Everything64.dll"));
-                }
-            }
-            candidates.push(
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("vendor/everything-sdk/Everything64.dll"),
-            );
-            candidates.dedup();
-
-            for candidate in candidates {
-                if let Some(sdk) = unsafe { Self::load_from(&candidate) } {
-                    return Some(sdk);
-                }
-            }
-            None
-        }
-
-        unsafe fn load_from(path: &Path) -> Option<Self> {
-            if !path.is_file() {
-                return None;
-            }
-            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            let module = LoadLibraryW(wide.as_ptr());
-            if module.is_null() {
-                return None;
-            }
-            macro_rules! load_function {
-                ($name:literal, $kind:ty) => {{
-                    let address = GetProcAddress(module, concat!($name, "\0").as_ptr());
-                    if address.is_null() {
-                        let _ = FreeLibrary(module);
-                        return None;
-                    }
-                    transmute_copy::<*mut c_void, $kind>(&address)
-                }};
-            }
-            Some(Self {
-                module,
-                set_search: load_function!("Everything_SetSearchW", SetSearch),
-                set_max: load_function!("Everything_SetMax", SetMax),
-                set_request_flags: load_function!("Everything_SetRequestFlags", SetRequestFlags),
-                set_match_path: load_function!("Everything_SetMatchPath", SetMatchPath),
-                set_sort: load_function!("Everything_SetSort", SetSort),
-                query: load_function!("Everything_QueryW", Query),
-                get_num_results: load_function!("Everything_GetNumResults", GetNumResults),
-                get_full_path: load_function!("Everything_GetResultFullPathNameW", GetFullPath),
-                is_folder: load_function!("Everything_IsFolderResult", IsFolder),
-                is_db_loaded: load_function!("Everything_IsDBLoaded", IsDbLoaded),
-                get_last_error: load_function!("Everything_GetLastError", GetLastError),
-                reset: load_function!("Everything_Reset", Reset),
-            })
-        }
-
-        pub fn search(&mut self, query: &str) -> (Vec<Entry>, FileSearchStatus) {
-            unsafe {
-                (self.reset)();
-                let status = self.check_loaded_status();
-                if status.state != "ready" {
-                    return (Vec::new(), status);
-                }
-            }
-            match ranked_results(query, |step| self.query_candidates(step)) {
-                Ok(entries) => (entries, FileSearchStatus::new("ready", None)),
-                Err(status) => (Vec::new(), status),
-            }
-        }
-
-        fn query_candidates(&mut self, step: &SearchStep) -> Result<Vec<Entry>, FileSearchStatus> {
-            unsafe {
-                (self.reset)();
-                let search: Vec<u16> = step.query.encode_utf16().chain(Some(0)).collect();
-                (self.set_search)(search.as_ptr());
-                (self.set_max)(MAX_CANDIDATES);
-                // Request names and paths only; file contents are never read by Qtools.
-                (self.set_request_flags)(0x0000_0001 | 0x0000_0002);
-                (self.set_match_path)(i32::from(step.match_path));
-                (self.set_sort)(1); // name ascending
-                if (self.query)(1) == 0 {
-                    return match (self.get_last_error)() {
-                        2 => Err(FileSearchStatus::new(
-                                "ipc-unavailable",
-                                Some("无法连接 Everything。请确认标准版 Everything 正在后台运行并已启用 IPC；Lite 版不支持 SDK 搜索。"),
-                            )),
-                        _ => Err(FileSearchStatus::new(
-                                "error",
-                                Some("Everything 查询失败，请检查其后台客户端。"),
-                            )),
-                    };
-                }
-
-                let count = (self.get_num_results)().min(MAX_CANDIDATES);
-                let mut entries = Vec::with_capacity(count as usize);
-                let mut buffer = vec![0u16; 32_768];
-                for index in 0..count {
-                    let length =
-                        (self.get_full_path)(index, buffer.as_mut_ptr(), buffer.len() as u32)
-                            .min(buffer.len() as u32) as usize;
-                    if length == 0 {
-                        continue;
-                    }
-                    let path = String::from_utf16_lossy(&buffer[..length]);
-                    if let Some(entry) = entry_from_path(&path, (self.is_folder)(index) != 0) {
-                        entries.push(entry);
-                    }
-                }
-                Ok(entries)
-            }
-        }
-
-        pub fn check(&mut self) -> FileSearchStatus {
-            unsafe {
-                (self.reset)();
-                self.check_loaded_status()
-            }
-        }
-
-        fn check_loaded_status(&self) -> FileSearchStatus {
-            unsafe {
-                if (self.is_db_loaded)() != 0 {
-                    return FileSearchStatus::new("ready", None);
-                }
-                match (self.get_last_error)() {
-                    0 => FileSearchStatus::new(
-                        "indexing",
-                        Some("Everything 正在建立文件索引，请稍候。"),
-                    ),
-                    2 => FileSearchStatus::new(
-                        "ipc-unavailable",
-                        Some("无法连接 Everything。请确认标准版或 Portable 版正在后台运行并已启用 IPC；Lite 版不支持 SDK 搜索。"),
-                    ),
-                    _ => FileSearchStatus::new(
-                        "error",
-                        Some("无法连接 Everything，请检查其是否正常运行。"),
-                    ),
-                }
-            }
-        }
-    }
-
-    impl Drop for Sdk {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = FreeLibrary(self.module);
-            }
-        }
-    }
-}
+#[path = "everything/windows.rs"]
+mod windows;
 
 #[cfg(test)]
 mod tests {
@@ -573,11 +476,100 @@ mod tests {
     }
 
     #[test]
+    fn obsolete_request_does_not_start_a_query_phase() {
+        let result = ranked_results_cancellable("hosts", &|| false, |_| {
+            panic!("an obsolete request must not query Everything")
+        });
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn superseded_phase_stops_before_fallback_or_publishing_partial_results() {
+        let current = std::cell::Cell::new(true);
+        let mut phases = 0;
+        let result = ranked_results_cancellable("hosts", &|| current.get(), |_| {
+            phases += 1;
+            current.set(false);
+            Some(Ok(vec![result(
+                "hosts",
+                "C:\\Windows\\System32\\drivers\\etc",
+            )]))
+        });
+        assert!(result.is_none());
+        assert_eq!(phases, 1);
+    }
+
+    #[test]
+    fn errors_from_a_superseded_query_do_not_replace_the_current_status() {
+        let current = std::cell::Cell::new(true);
+        let result = ranked_results_cancellable("hosts", &|| current.get(), |_| {
+            current.set(false);
+            Some(Err(FileSearchStatus::new(
+                "ipc-unavailable",
+                Some("offline"),
+            )))
+        });
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn cancellable_search_preserves_phase_union_deduplication_and_top_40_order() {
+        let mut phases = Vec::new();
+        let exact = result("hosts", "C:\\Files");
+        let extension = result("hosts.txt", "C:\\Files");
+        let ranked = ranked_results_cancellable("hosts", &|| true, |step| {
+            phases.push(step.query.clone());
+            Some(Ok(match step.query.as_str() {
+                "wfn:\"hosts\"" => vec![exact.clone()],
+                "wfn:\"hosts.*\"" => vec![extension.clone(), exact.clone()],
+                "startwith:\"hosts\"" => (0..MAX_CANDIDATES)
+                    .rev()
+                    .map(|index| result(&format!("hosts-{index:03}"), "C:\\Files"))
+                    .collect(),
+                _ => panic!("the bounded filename phases already supply 40 results"),
+            }))
+        })
+        .unwrap()
+        .unwrap();
+        let expected: Vec<String> = std::iter::once(exact.id)
+            .chain(std::iter::once(extension.id))
+            .chain(
+                (0..MAX_RESULTS - 2)
+                    .map(|index| result(&format!("hosts-{index:03}"), "C:\\Files").id),
+            )
+            .collect();
+        assert_eq!(
+            ranked.iter().map(|entry| &entry.id).collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            phases,
+            ["wfn:\"hosts\"", "wfn:\"hosts.*\"", "startwith:\"hosts\""]
+        );
+    }
+
+    #[test]
     fn empty_query_does_not_load_or_query_everything() {
         let mut search = EverythingSearch::new();
         let (entries, status) = search.search("  ", None);
         assert!(entries.is_empty());
         assert_eq!(status.state, "idle");
+    }
+
+    #[test]
+    fn empty_session_query_remains_lazy_and_obsolete_empty_query_is_suppressed() {
+        let mut search = EverythingSearch::new();
+        search.with_session(None, |session| {
+            assert!(session.search_cancellable("  ", &|| false).is_none());
+            let (entries, status) = session.search_cancellable("  ", &|| true).unwrap();
+            assert!(entries.is_empty());
+            assert_eq!(status.state, "idle");
+        });
+        #[cfg(windows)]
+        {
+            assert!(search.sdk.is_none());
+            assert!(!search.load_attempted);
+        }
     }
 
     #[test]

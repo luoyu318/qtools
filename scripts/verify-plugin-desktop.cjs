@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
+const { searchLauncher } = require('./desktop-search.cjs');
 
 const workspace = path.resolve(__dirname, '..');
 const executable = process.env.QTOOLS_TEST_EXE || path.join(workspace, 'src-tauri/target/debug/qtools.exe');
@@ -828,7 +829,8 @@ async function verifyPluginIcons(mainPage, connections) {
     const listed = (await mainPage.invoke('list_plugins')).find(plugin => plugin.id === pluginId);
     assert.ok(listed, 'Installed icon fixture missing from plugin list');
     assert.equal(installed.icon ?? null, listed.icon ?? null, 'Installation result and installed metadata must use the same image');
-    const indexed = (await mainPage.invoke('search', { query: keyword, requestId: 901 })).items.find(entry => entry.target.pluginId === pluginId);
+    await mainPage.invoke('show_main');
+    const indexed = (await searchLauncher(mainPage, keyword)).items.find(entry => entry.target.pluginId === pluginId);
     assert.ok(indexed, 'Installed icon fixture missing from search index');
     assert.equal(indexed.icon ?? null, listed.icon ?? null, 'Search entries must retain the installed plugin icon');
     return listed.icon ?? null;

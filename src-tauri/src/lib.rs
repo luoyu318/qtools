@@ -9,15 +9,17 @@ mod plugin_platform;
 mod plugin_repository;
 mod repository_commands;
 mod search;
+mod search_dispatch;
 mod shortcut_drop;
 mod storage;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use model::*;
 use search::IndexedEntry;
+use search_dispatch::{SearchDispatch, SearchTicket};
 use shortcut_drop::ShortcutInput;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::HashSet,
     fs,
     io::{BufRead, BufReader, Cursor, Write},
     net::{TcpListener, TcpStream},
@@ -29,7 +31,8 @@ use std::{
     time::Duration,
 };
 use tauri::{
-    Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    ipc::Channel, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -37,7 +40,8 @@ struct AppState {
     database: Mutex<storage::Database>,
     entries: RwLock<Vec<IndexedEntry>>,
     file_search: Mutex<everything::EverythingSearch>,
-    file_entries: Mutex<RecentFileEntries>,
+    file_entries: Mutex<VisibleFileEntries>,
+    search_dispatch: SearchDispatch<FileSearchWork>,
     preferences: RwLock<Preferences>,
     status: Mutex<IndexStatus>,
     executing: AtomicBool,
@@ -58,52 +62,95 @@ struct AppState {
 }
 
 const APP_SEARCH_RESULT_LIMIT: usize = 7;
-const RECENT_FILE_QUERY_BATCHES: usize = 12;
-
 #[derive(Default)]
-struct RecentFileEntries {
-    batches: VecDeque<Vec<Entry>>,
+struct VisibleFileEntries {
+    ticket: Option<SearchTicket>,
+    entries: Vec<Entry>,
 }
 
-impl RecentFileEntries {
-    fn remember(&mut self, entries: &[Entry]) {
-        if entries.is_empty() {
-            return;
+impl VisibleFileEntries {
+    fn replace(&mut self, ticket: SearchTicket, entries: &[Entry]) {
+        self.ticket = Some(ticket);
+        self.entries.clear();
+        self.entries
+            .extend(entries.iter().take(everything::MAX_RESULTS).cloned());
+    }
+
+    fn get(&self, ticket: SearchTicket, id: &str) -> Option<&Entry> {
+        if self.ticket != Some(ticket) {
+            return None;
         }
-
-        // Responses may finish out of order while an earlier batch is still visible.
-        self.batches.push_front(
-            entries
-                .iter()
-                .take(everything::MAX_RESULTS)
-                .cloned()
-                .collect(),
-        );
-        self.batches.truncate(RECENT_FILE_QUERY_BATCHES);
-    }
-
-    fn get(&self, id: &str) -> Option<&Entry> {
-        self.batches.iter().flatten().find(|entry| entry.id == id)
+        self.entries.iter().find(|entry| entry.id == id)
     }
 }
 
-fn search_files(
-    app: &tauri::AppHandle,
-    state: &AppState,
-    query: &str,
-) -> Result<(Vec<Entry>, FileSearchStatus), String> {
-    if !state.preferences.read().map_err(error)?.file_search_enabled {
-        return Ok((Vec::new(), FileSearchStatus::new("disabled", None)));
-    }
+struct FileSearchWork {
+    query: String,
+    on_files: Channel<FileSearchResponse>,
+}
 
+fn publish_file_search(
+    state: &AppState,
+    ticket: SearchTicket,
+    on_files: &Channel<FileSearchResponse>,
+    mut files: Vec<Entry>,
+    mut file_search_status: FileSearchStatus,
+) {
+    state.search_dispatch.commit(ticket, || {
+        match state.file_entries.lock() {
+            Ok(mut cache) => cache.replace(ticket, &files),
+            Err(_) => {
+                files.clear();
+                file_search_status =
+                    FileSearchStatus::new("error", Some("文件搜索结果暂时无法读取"));
+            }
+        }
+        // Holding the dispatch fence also orders publication against a new
+        // query. Frontend tokens handle messages already in the IPC queue.
+        let _ = on_files.send(FileSearchResponse {
+            session_id: ticket.session_id,
+            request_id: ticket.request_id,
+            files,
+            file_search_status,
+        });
+    });
+}
+
+fn drain_file_search(app: tauri::AppHandle) {
+    let state = app.state::<AppState>();
     let resource_dir = app.path().resource_dir().ok();
-    let (files, status) = state
-        .file_search
-        .lock()
-        .map_err(error)?
-        .search(query, resource_dir.as_deref());
-    state.file_entries.lock().map_err(error)?.remember(&files);
-    Ok((files, status))
+    loop {
+        match state.file_search.lock() {
+            Ok(mut engine) => {
+                engine.with_session(resource_dir.as_deref(), |session| {
+                    while let Some((ticket, work)) = state.search_dispatch.take_next() {
+                        if let Some((files, status)) = session
+                            .search_cancellable(&work.query, &|| {
+                                state.search_dispatch.is_current(ticket)
+                            })
+                        {
+                            publish_file_search(&state, ticket, &work.on_files, files, status);
+                        }
+                    }
+                });
+            }
+            Err(_) => {
+                while let Some((ticket, work)) = state.search_dispatch.take_next() {
+                    publish_file_search(
+                        &state,
+                        ticket,
+                        &work.on_files,
+                        Vec::new(),
+                        FileSearchStatus::new("error", Some("文件搜索暂时不可用，请重启 Qtools")),
+                    );
+                }
+            }
+        }
+        // Teardown must finish before another worker can acquire ownership.
+        if !state.search_dispatch.finish_or_continue() {
+            break;
+        }
+    }
 }
 
 fn error(value: impl std::fmt::Display) -> String {
@@ -801,22 +848,58 @@ fn read_clipboard(window: WebviewWindow) -> Result<Option<String>, String> {
     platform::clipboard_text()
 }
 #[tauri::command]
+fn start_search_session(window: WebviewWindow, state: State<AppState>) -> Result<u64, String> {
+    host(&window)?;
+    Ok(state.search_dispatch.start_session())
+}
+#[tauri::command]
+fn cancel_search(
+    window: WebviewWindow,
+    state: State<AppState>,
+    session_id: u64,
+    request_id: u64,
+) -> Result<(), String> {
+    host(&window)?;
+    state.search_dispatch.cancel(session_id, request_id);
+    Ok(())
+}
+#[tauri::command]
 async fn search(
     app: tauri::AppHandle,
     window: WebviewWindow,
     query: String,
     request_id: u64,
+    session_id: u64,
+    on_files: Channel<FileSearchResponse>,
 ) -> Result<SearchResponse, String> {
     host(&window)?;
     if query.len() > 1024 {
         return Err("搜索词过长".into());
     }
+    let ticket = app
+        .state::<AppState>()
+        .search_dispatch
+        .begin(session_id, request_id)
+        .ok_or("搜索请求已过期")?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let usage = state.database.lock().map_err(error)?.usage()?;
-        let pinyin = state.preferences.read().map_err(error)?.pinyin;
+        if !state.search_dispatch.is_current(ticket) {
+            return Err("搜索请求已过期".into());
+        }
+        let preferences = state.preferences.read().map_err(error)?.clone();
+        let usage = {
+            let database = state.database.lock().map_err(error)?;
+            if !state.search_dispatch.is_current(ticket) {
+                return Err("搜索请求已过期".into());
+            }
+            database.usage()?
+        };
+        let entries = state.entries.read().map_err(error)?;
+        if !state.search_dispatch.is_current(ticket) {
+            return Err("搜索请求已过期".into());
+        }
         let items = search::search(
-            &state.entries.read().map_err(error)?,
+            &entries,
             &usage,
             &query,
             // The launcher fits recent entries into two rows at its current
@@ -826,14 +909,36 @@ async fn search(
             } else {
                 APP_SEARCH_RESULT_LIMIT
             },
-            pinyin,
+            preferences.pinyin,
         );
-        let (files, file_search_status) = search_files(&app, &state, &query)?;
+        drop(entries);
+        if !state.search_dispatch.is_current(ticket) {
+            return Err("搜索请求已过期".into());
+        }
+        // Empty/history and application queries never wait for the SDK mutex.
+        let files_pending = preferences.file_search_enabled && !query.trim().is_empty();
+        let file_search_status = FileSearchStatus::new(
+            if preferences.file_search_enabled {
+                "idle"
+            } else {
+                "disabled"
+            },
+            None,
+        );
         let status = state.status.lock().map_err(error)?.clone();
+        if files_pending
+            && state
+                .search_dispatch
+                .enqueue(ticket, FileSearchWork { query, on_files })
+        {
+            let handle = app.clone();
+            tauri::async_runtime::spawn_blocking(move || drain_file_search(handle));
+        }
         Ok(SearchResponse {
             request_id,
             items,
-            files,
+            files: Vec::new(),
+            files_pending,
             file_search_status,
             status,
         })
@@ -843,21 +948,26 @@ async fn search(
 }
 
 #[tauri::command]
-fn check_everything(
+async fn check_everything(
     app: tauri::AppHandle,
     window: WebviewWindow,
-    state: State<AppState>,
 ) -> Result<FileSearchStatus, String> {
     host(&window)?;
-    if !state.preferences.read().map_err(error)?.file_search_enabled {
-        return Ok(FileSearchStatus::new("disabled", None));
-    }
-    let resource_dir = app.path().resource_dir().ok();
-    Ok(state
-        .file_search
-        .lock()
-        .map_err(error)?
-        .check(resource_dir.as_deref()))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if !state.preferences.read().map_err(error)?.file_search_enabled {
+            return Ok(FileSearchStatus::new("disabled", None));
+        }
+        let resource_dir = app.path().resource_dir().ok();
+        let status = state
+            .file_search
+            .lock()
+            .map_err(error)?
+            .check(resource_dir.as_deref());
+        Ok(status)
+    })
+    .await
+    .map_err(error)?
 }
 
 #[tauri::command]
@@ -873,7 +983,13 @@ fn open_everything_download(window: WebviewWindow) -> Result<(), String> {
     }
 }
 #[tauri::command]
-fn execute_entry(app: tauri::AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
+fn execute_entry(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    id: String,
+    search_session_id: Option<u64>,
+    search_request_id: Option<u64>,
+) -> Result<(), String> {
     host(&window)?;
     let state = app.state::<AppState>();
     let entry = state
@@ -884,13 +1000,22 @@ fn execute_entry(app: tauri::AppHandle, window: WebviewWindow, id: String) -> Re
         .find(|entry| entry.entry.id == id && !entry.entry.hidden)
         .map(|entry| entry.entry.clone())
         .or_else(|| {
-            state
-                .file_entries
-                .lock()
-                .ok()?
-                .get(&id)
-                .filter(|entry| entry.source == "everything")
-                .cloned()
+            if !state.preferences.read().ok()?.file_search_enabled {
+                return None;
+            }
+            state.search_dispatch.with_current(
+                search_session_id?,
+                search_request_id?,
+                |ticket| {
+                    state
+                        .file_entries
+                        .lock()
+                        .ok()?
+                        .get(ticket, &id)
+                        .filter(|entry| entry.source == "everything")
+                        .cloned()
+                },
+            )?
         })
         .ok_or("入口已失效，请重新搜索")?;
     if app
@@ -1831,6 +1956,8 @@ fn save_preferences(
     }
     let state = app.state::<AppState>();
     let mut current = state.preferences.write().map_err(error)?;
+    let search_changed = current.file_search_enabled != preferences.file_search_enabled
+        || current.pinyin != preferences.pinyin;
     let changed_key = current.hotkey != preferences.hotkey;
     let shortcut: Shortcut = preferences
         .hotkey
@@ -1870,6 +1997,9 @@ fn save_preferences(
         state.status.lock().map_err(error)?.shortcut_error = None;
     }
     *current = preferences.clone();
+    if search_changed {
+        state.search_dispatch.cancel_current();
+    }
     drop(current);
     let _ = app.emit("preferences-changed", &preferences);
     Ok(preferences)
@@ -2278,7 +2408,8 @@ pub fn run() {
                 database: Mutex::new(database),
                 entries: RwLock::new(entries.into_iter().map(IndexedEntry::new).collect()),
                 file_search: Mutex::new(everything::EverythingSearch::new()),
-                file_entries: Mutex::new(RecentFileEntries::default()),
+                file_entries: Mutex::new(VisibleFileEntries::default()),
+                search_dispatch: SearchDispatch::new(),
                 preferences: RwLock::new(preferences.clone()),
                 status: Mutex::new(IndexStatus {
                     count,
@@ -2535,6 +2666,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             read_clipboard,
+            start_search_session,
+            cancel_search,
             search,
             check_everything,
             open_everything_download,
@@ -2741,8 +2874,10 @@ mod launcher_visibility_tests {
 }
 
 #[cfg(test)]
-mod recent_file_entries_tests {
-    use super::{everything, Entry, LaunchTarget, RecentFileEntries, RECENT_FILE_QUERY_BATCHES};
+mod visible_file_entries_tests {
+    use super::{
+        everything, Entry, LaunchTarget, SearchDispatch, SearchTicket, VisibleFileEntries,
+    };
 
     fn file_entry(id: &str) -> Entry {
         Entry {
@@ -2761,56 +2896,84 @@ mod recent_file_entries_tests {
     }
 
     #[test]
-    fn visible_results_survive_outdated_and_empty_responses() {
-        let mut cache = RecentFileEntries::default();
-        cache.remember(&[file_entry("visible-result")]);
-        cache.remember(&[file_entry("outdated-result")]);
-        cache.remember(&[]);
-
-        assert!(cache.get("visible-result").is_some());
-        assert!(cache.get("outdated-result").is_some());
-        assert_eq!(cache.batches.len(), 2);
+    fn stale_completion_cannot_replace_the_visible_executable_batch() {
+        let dispatch = SearchDispatch::<()>::new();
+        let session = dispatch.start_session();
+        let old = dispatch.begin(session, 1).unwrap();
+        let current = dispatch.begin(session, 2).unwrap();
+        let mut cache = VisibleFileEntries::default();
+        dispatch.commit(current, || cache.replace(current, &[file_entry("visible")]));
+        assert!(dispatch
+            .commit(old, || cache.replace(old, &[file_entry("obsolete")]))
+            .is_none());
+        assert!(cache.get(current, "visible").is_some());
+        assert!(cache.get(old, "obsolete").is_none());
     }
 
     #[test]
     fn most_recent_copy_of_a_result_is_used() {
-        let mut cache = RecentFileEntries::default();
+        let mut cache = VisibleFileEntries::default();
+        let old = SearchTicket {
+            session_id: 1,
+            request_id: 1,
+            generation: 1,
+        };
+        let current = SearchTicket {
+            request_id: 2,
+            generation: 2,
+            ..old
+        };
         let original = file_entry("shared-result");
-        cache.remember(&[original.clone()]);
+        cache.replace(old, &[original.clone()]);
         let mut updated = original;
         updated.title = "renamed.txt".into();
-        cache.remember(&[updated]);
+        cache.replace(current, &[updated]);
 
-        assert_eq!(cache.get("shared-result").unwrap().title, "renamed.txt");
+        assert!(cache.get(old, "shared-result").is_none());
+        assert_eq!(
+            cache.get(current, "shared-result").unwrap().title,
+            "renamed.txt"
+        );
     }
 
     #[test]
-    fn oldest_batch_is_evicted_when_the_cache_is_full() {
-        let mut cache = RecentFileEntries::default();
-        for batch in 0..=RECENT_FILE_QUERY_BATCHES {
-            cache.remember(&[file_entry(&format!("result-{batch}"))]);
-        }
-
-        assert_eq!(cache.batches.len(), RECENT_FILE_QUERY_BATCHES);
-        assert!(cache.get("result-0").is_none());
-        assert!(cache.get("result-1").is_some());
-        assert!(cache
-            .get(&format!("result-{RECENT_FILE_QUERY_BATCHES}"))
+    fn empty_current_results_remove_old_files_and_cancellation_prevents_execution() {
+        let dispatch = SearchDispatch::<()>::new();
+        let session = dispatch.start_session();
+        let ticket = dispatch.begin(session, 1).unwrap();
+        let mut cache = VisibleFileEntries::default();
+        cache.replace(ticket, &[file_entry("visible")]);
+        assert!(dispatch
+            .with_current(session, 1, |current| cache.get(current, "visible"))
+            .flatten()
             .is_some());
+        dispatch.cancel(session, 1);
+        assert!(dispatch
+            .with_current(session, 1, |current| cache.get(current, "visible"))
+            .is_none());
+        let next = dispatch.begin(session, 2).unwrap();
+        cache.replace(next, &[]);
+        assert!(cache.entries.is_empty());
+        assert!(cache.get(ticket, "visible").is_none());
     }
 
     #[test]
     fn each_cached_batch_obeys_the_display_result_limit() {
-        let mut cache = RecentFileEntries::default();
+        let mut cache = VisibleFileEntries::default();
+        let ticket = SearchTicket {
+            session_id: 1,
+            request_id: 1,
+            generation: 1,
+        };
         let entries: Vec<_> = (0..everything::MAX_RESULTS + 5)
             .map(|index| file_entry(&format!("result-{index}")))
             .collect();
-        cache.remember(&entries);
+        cache.replace(ticket, &entries);
 
-        assert_eq!(cache.batches[0].len(), everything::MAX_RESULTS);
-        assert!(cache.get("result-0").is_some());
+        assert_eq!(cache.entries.len(), everything::MAX_RESULTS);
+        assert!(cache.get(ticket, "result-0").is_some());
         assert!(cache
-            .get(&format!("result-{}", everything::MAX_RESULTS))
+            .get(ticket, &format!("result-{}", everything::MAX_RESULTS))
             .is_none());
     }
 }

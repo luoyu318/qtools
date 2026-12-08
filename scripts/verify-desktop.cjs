@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
+const { searchLauncher } = require('./desktop-search.cjs');
 
 const workspace = path.resolve(__dirname, '..');
 const executable = path.join(workspace, 'src-tauri/target/debug/qtools.exe');
@@ -111,16 +112,17 @@ async function main() {
 
     const fixtureShortcut = path.join(runDirectory, 'Qtools launch test.lnk');
     await mainPage.invoke('save_shortcut', { input: { title: 'Qtools smoke launch', kind: 'file', target: fixtureShortcut, aliases: ['qtoolssmoke'] } });
-    let results = await mainPage.invoke('search', { query: 'qtoolssmoke', requestId: 1 });
+    let results = await searchLauncher(mainPage, 'qtoolssmoke');
     assert.equal(results.items.length, 1);
     const fixtureId = results.items[0].id;
     await mainPage.invoke('execute_entry', { id: fixtureId });
     await waitFor(() => fs.existsSync(path.join(runDirectory, 'launch-result.txt')), 'Real shortcut launch did not preserve command arguments');
     assert.equal(fs.readFileSync(path.join(runDirectory, 'launch-result.txt'), 'utf8').toLowerCase(), runDirectory.toLowerCase());
-    results = await mainPage.invoke('search', { query: '', requestId: 2 });
+    await mainPage.invoke('show_main');
+    results = await searchLauncher(mainPage, '');
     assert.equal(results.items[0].id, fixtureId);
     await mainPage.invoke('set_entry_state', { id: fixtureId, hidden: true, aliases: ['qtoolssmoke'] });
-    assert.equal((await mainPage.invoke('search', { query: 'qtoolssmoke', requestId: 3 })).items.length, 0);
+    assert.equal((await searchLauncher(mainPage, 'qtoolssmoke')).items.length, 0);
     await mainPage.invoke('set_entry_state', { id: fixtureId, hidden: false, aliases: ['qtoolssmoke'] });
     console.log('PASS: real Windows shortcut execution, arguments, working directory, history and hidden entries.');
 
@@ -154,9 +156,9 @@ async function main() {
     mainPage = await pageMatching(target => !target.url.includes('?')); connections.push(mainPage);
     await waitFor(() => mainPage.evaluate('!!document.querySelector(".search-input")'), 'Restart did not load');
     assert.equal((await mainPage.invoke('bootstrap')).preferences.theme, 'dark');
-    assert.ok((await mainPage.invoke('search', { query: '', requestId: 4 })).items.some(item => item.id === fixtureId));
+    assert.ok((await searchLauncher(mainPage, '')).items.some(item => item.id === fixtureId));
     await mainPage.invoke('clear_history');
-    assert.equal((await mainPage.invoke('search', { query: '', requestId: 5 })).items.length, 0);
+    assert.equal((await searchLauncher(mainPage, '')).items.length, 0);
     console.log('PASS: preferences, shortcut entries and scoped history survive restart.');
     await mainPage.invoke('quit').catch(() => {});
     console.log('Desktop verification passed. Screenshots: ' + artifacts);

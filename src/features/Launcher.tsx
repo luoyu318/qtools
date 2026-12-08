@@ -5,9 +5,9 @@ import { AppIcon } from '../components/AppIcon';
 import { BrandLogo } from '../components/BrandLogo';
 import { SearchHighlight } from '../components/SearchHighlight';
 import { PluginView } from './PluginView';
-import { desktop, errorText, request } from '../services/api';
+import { desktop, errorText, request, searchFilesChannel } from '../services/api';
 import { useEvent } from '../hooks';
-import type { Bootstrap, Entry, FileSearchStatus, IndexStatus, PluginLaunch, PluginTextContext, Preferences, SearchResponse } from '../types';
+import type { Bootstrap, Entry, FileSearchResponse, FileSearchStatus, IndexStatus, PluginLaunch, PluginTextContext, Preferences, SearchResponse } from '../types';
 
 const SEARCH_DEBOUNCE_MS = 110;
 const FILE_ROW_HEIGHT = 52;
@@ -23,6 +23,7 @@ function availableScreenHeight() {
 type ContextMatch =
   | { kind: 'text'; value: string; items: Entry[]; source: PluginTextContext['source']; mimeType: string }
   | { kind: 'image'; value: string; name: string; size: number };
+type SearchToken = { sessionId: number; requestId: number };
 
 function readImage(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -46,6 +47,11 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   const [executing, setExecuting] = useState(false);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [filesPending, setFilesPending] = useState(false);
+  const [searchSessionId, setSearchSessionId] = useState<number | null>(null);
+  const [searchSessionFailed, setSearchSessionFailed] = useState(false);
+  const [fileResultToken, setFileResultToken] = useState<SearchToken | null>(null);
+  const [fileSearchEmpty, setFileSearchEmpty] = useState(false);
   const [screenHeight, setScreenHeight] = useState(availableScreenHeight);
   const [historyColumns, setHistoryColumns] = useState(1);
   const autoResizeEnabled = useRef(!desktop || !bootstrap.mainWindowSizeSaved);
@@ -56,6 +62,8 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   const panel = useRef<HTMLElement>(null);
   const fileList = useRef<HTMLUListElement>(null);
   const requestId = useRef(0);
+  const searchSession = useRef<Promise<number> | null>(null);
+  const selectedEntryId = useRef<string | undefined>(undefined);
   const fileCheckStarted = useRef(false);
   const composing = useRef(false);
   const compositionEnded = useRef(-Infinity);
@@ -73,14 +81,24 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       fileItems: shownItems.filter(entry => entry.source === 'everything' && (entry.kind === 'file' || entry.kind === 'directory')).slice(0, FILE_RESULT_LIMIT),
     };
   }, [items, matchedContext]);
+  // Keep the last rendered file batch available while the next async provider
+  // request is pending. Those rows stay fenced by their old request token and
+  // are therefore visible but cannot be activated as results for the new query.
+  const fileItemsRef = useRef<Entry[]>([]);
+  useLayoutEffect(() => { fileItemsRef.current = fileItems; }, [fileItems]);
   const showHistory = !matchedContext && !query.trim();
   const appItems = useMemo(() => showHistory ? allAppItems.slice(0, historyColumns * HISTORY_ROWS) : allAppItems,
     [allAppItems, showHistory, historyColumns]);
-  const showFileSection = !matchedContext && fileSearchEnabled && Boolean(query.trim()) && fileItems.length > 0;
+  const searchPending = !matchedContext && (loading || resultQuery !== query);
+  const showFileSection = !matchedContext && fileSearchEnabled && Boolean(query.trim())
+    && (fileItems.length > 0 || filesPending || fileSearchEmpty || searchPending);
   const showFileStatus = !matchedContext && fileSearchEnabled && Boolean(query.trim()) && Boolean(fileSearchStatus.message);
   const visibleFiles = useMemo(() => showFileSection ? fileItems : [], [showFileSection, fileItems]);
   const navigableItems = useMemo(() => [...appItems, ...visibleFiles], [appItems, visibleFiles]);
-  const searchPending = !matchedContext && (loading || resultQuery !== query);
+  const fileSearchPending = !matchedContext && fileSearchEnabled && Boolean(query.trim())
+    && (filesPending || searchPending);
+  const fileResultsCurrent = fileResultToken?.sessionId === searchSessionId && fileResultToken?.requestId === requestId.current;
+  selectedEntryId.current = navigableItems[selected]?.id;
   // Match the backend's 70% work-area cap without depending on the current
   // window height; doing so would prevent the launcher growing with its results.
   const fileListMaxHeight = Math.max(FILE_ROW_HEIGHT, Math.min(FILE_LIST_MAX_HEIGHT,
@@ -113,26 +131,116 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
     setSelected(current => Math.max(0, Math.min(current, navigableItems.length - 1)));
   }, [navigableItems.length]);
   useEffect(() => {
+    let current = true;
+    // Reuse the same initialization when StrictMode replays mount effects.
+    searchSession.current ??= request<number>('start_search_session');
+    void searchSession.current.then(id => {
+      if (current) setSearchSessionId(id);
+    }).catch(error => {
+      if (current) { notify(errorText(error)); setSearchSessionFailed(true); }
+    });
+    return () => { current = false; };
+  }, [notify]);
+  useEffect(() => {
     const id = ++requestId.current;
+    const activeFileQuery = !pluginLaunch && !matchedContext && !searchSessionFailed
+      && fileSearchEnabled && Boolean(query.trim());
+    setFileSearchEmpty(false);
+    setFilesPending(activeFileQuery);
+    if (pluginLaunch || matchedContext) {
+      setLoading(false); setFilesPending(false);
+      return;
+    }
+    if (searchSessionFailed) {
+      setItems([]); setFileResultToken(null); setResultQuery(query); setLoading(false); setFilesPending(false);
+      return;
+    }
     setLoading(true);
+    if (searchSessionId === null) return;
+    const token: SearchToken = { sessionId: searchSessionId, requestId: id };
+    let current = true;
+    let submitted = false;
+    let cancelled = false;
+    let appsReceived = false;
+    let appsFailed = false;
+    let appResults: Entry[] = [];
+    let earlyFiles: FileSearchResponse | null = null;
+    const isCurrent = () => current && id === requestId.current;
+    const showEmptyFileState = () => {
+      setFileSearchEmpty(true);
+    };
+    const cancel = () => {
+      if (!submitted || cancelled) return;
+      cancelled = true;
+      void request('cancel_search', token).catch(console.error);
+    };
+    const replaceResults = (results: Entry[], hasFiles: boolean, preserveSelection = true) => {
+      const selectedId = preserveSelection ? selectedEntryId.current : undefined;
+      setItems(results);
+      setFileResultToken(hasFiles ? token : null);
+      setSelected(previous => {
+        const preserved = selectedId ? results.findIndex(entry => entry.id === selectedId) : -1;
+        return preserved >= 0 ? preserved : Math.max(0, Math.min(previous, results.length - 1));
+      });
+    };
+    const receiveFiles = (response: FileSearchResponse) => {
+      if (!isCurrent() || appsFailed || !fileSearchEnabled || !query.trim()
+        || response.sessionId !== token.sessionId || response.requestId !== id) return;
+      if (!appsReceived) { earlyFiles = response; return; }
+      const files = response.files.slice(0, FILE_RESULT_LIMIT);
+      replaceResults([...appResults, ...files], files.length > 0);
+      setFileSearchStatus(response.fileSearchStatus);
+      setFilesPending(false);
+      if (files.length > 0 || response.fileSearchStatus.message) setFileSearchEmpty(false);
+      else showEmptyFileState();
+    };
     if (fileList.current) fileList.current.scrollTop = 0;
     const timer = window.setTimeout(() => {
-      request<SearchResponse>('search', { query, requestId: id }).then(response => {
-        if (id !== requestId.current) return;
-        const results = [...response.items, ...(fileSearchEnabled ? (response.files ?? []).slice(0, FILE_RESULT_LIMIT) : [])];
-        setItems(results); setResultQuery(query); setSelected(previous => Math.max(0, Math.min(previous, results.length - 1)));
+      submitted = true;
+      const onFiles = searchFilesChannel(receiveFiles);
+      request<SearchResponse>('search', { query, ...token, onFiles }).then(response => {
+        if (!isCurrent() || response.requestId !== id) return;
+        appsReceived = true;
+        appResults = response.items;
+        const batch = earlyFiles;
+        earlyFiles = null;
+        const files = fileSearchEnabled && query.trim() ? (batch?.files ?? response.files ?? []).slice(0, FILE_RESULT_LIMIT) : [];
+        const keepPreviousFiles = fileSearchEnabled && Boolean(query.trim()) && response.filesPending && !batch;
+        if (keepPreviousFiles && fileItemsRef.current.length > 0) {
+          // The app response arrives before the file Channel. Keeping the old
+          // rows mounted avoids a visible collapse/rebuild of the file section.
+          // Do not update fileResultToken: the old rows remain non-actionable.
+          setItems([...appResults, ...fileItemsRef.current]);
+        } else {
+          replaceResults([...appResults, ...files], files.length > 0, false);
+        }
+        setResultQuery(query);
         // An empty-query response reports `idle`; keep the independent startup
         // check result instead of letting that response overwrite `ready` or an
         // actionable connection error.
-        if (response.fileSearchStatus && query.trim()) setFileSearchStatus(response.fileSearchStatus);
+        const nextFileSearchStatus = batch?.fileSearchStatus ?? response.fileSearchStatus;
+        if (query.trim()) setFileSearchStatus(nextFileSearchStatus);
+        setFilesPending(Boolean(fileSearchEnabled && query.trim() && response.filesPending && !batch));
+        const fileBatchComplete = Boolean(batch) || !response.filesPending;
+        if (fileSearchEnabled && query.trim() && !files.length && fileBatchComplete && !nextFileSearchStatus.message) {
+          showEmptyFileState();
+        } else if (files.length || nextFileSearchStatus.message || !fileBatchComplete) {
+          setFileSearchEmpty(false);
+        }
         setStatus(response.status); setLoading(false);
-      }).catch(error => { if (id === requestId.current) { notify(errorText(error)); setItems([]); setResultQuery(query); setLoading(false); } });
+      }).catch(error => {
+        if (!isCurrent()) return;
+        appsFailed = true; earlyFiles = null; cancel();
+        notify(errorText(error)); setItems([]); setFileResultToken(null); setResultQuery(query); setLoading(false); setFilesPending(false);
+      });
     }, query.trim() ? SEARCH_DEBOUNCE_MS : 0);
     return () => {
+      current = false;
       window.clearTimeout(timer);
       if (requestId.current === id) requestId.current++;
+      cancel();
     };
-  }, [query, revision, bootstrap.preferences.pinyin, fileSearchEnabled, notify]);
+  }, [query, revision, bootstrap.preferences.pinyin, fileSearchEnabled, notify, searchSessionId, searchSessionFailed, Boolean(pluginLaunch), Boolean(matchedContext)]);
   useEffect(() => {
     const update = () => setScreenHeight(availableScreenHeight());
     update();
@@ -176,6 +284,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   }, [Boolean(pluginLaunch)]);
   const open = useCallback(async (entry: Entry) => {
     if (executeLock.current || searchPending) return;
+    if (entry.source === 'everything' && (!fileResultsCurrent || !visibleFiles.some(file => file.id === entry.id))) return;
     autoResizeEnabled.current = true;
     executeLock.current = true; setExecuting(true);
     try {
@@ -200,12 +309,14 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
         setPluginLaunch(launch);
         setQuery(''); setMatchedContext(null); setSelected(0);
       } else {
+        await request('execute_entry', entry.source === 'everything' && fileResultToken
+          ? { id: entry.id, searchSessionId: fileResultToken.sessionId, searchRequestId: fileResultToken.requestId }
+          : { id: entry.id });
         setQuery(''); setMatchedContext(null); setSelected(0);
-        await request('execute_entry', { id: entry.id });
       }
     } catch (error) { notify(errorText(error)); }
     finally { executeLock.current = false; setExecuting(false); }
-  }, [matchedContext, notify, query, searchPending]);
+  }, [matchedContext, notify, query, searchPending, fileResultsCurrent, visibleFiles, fileResultToken]);
   const matchPastedText = useCallback(async (text: string, preventDefault: () => void, isCurrent: () => boolean = () => true, source: PluginTextContext['source'] = 'paste', mimeType = 'text/plain') => {
     if (!text.trim()) return false;
     autoResizeEnabled.current = true;
@@ -415,7 +526,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
         <button className="icon-button header-settings" aria-label="打开设置" title="设置" onClick={() => void settings()}><BrandLogo /></button>
       </header>
       {matchedContext?.kind === 'image' && <div className="image-context"><img src={matchedContext.value} alt="待处理图片" /><div><strong>{matchedContext.name}</strong><span>{(matchedContext.size / 1024).toFixed(0)} KB · 图片已载入超级面板</span><a className="button small" href={matchedContext.value} download={matchedContext.name || 'qtools-image.png'}>保存图片副本</a></div></div>}
-      <div id="search-results" className="search-results" aria-busy={searchPending}>
+      <div id="search-results" className="search-results" aria-busy={searchPending || (!matchedContext && filesPending)}>
       {appItems.length > 0 && <section className="result-group" aria-label="应用结果">
         <ul className={`app-grid${showHistory ? ' is-history' : ''}`} ref={grid} style={showHistory ? { gridTemplateColumns: `repeat(${historyColumns}, 90px)` } : undefined} aria-label={matchedContext ? '匹配到的插件' : query.trim() ? '应用搜索结果' : '历史记录'}>
           {appItems.map((entry, index) => <li key={entry.id} data-index={index} aria-current={selected === index}>
@@ -433,20 +544,22 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
             <button type="button" className="file-search-action" onClick={() => void request('open_everything_download').catch(error => notify(errorText(error)))}><Download size={12} />下载 Everything</button>
           </>}
         </div>}
-      {showFileSection && <section className="file-search-section" aria-label="文件搜索结果">
-        <ul className="file-result-list" ref={fileList} style={{ maxHeight: fileListMaxHeight }} aria-label="文件和目录">
+      {showFileSection && <section className={`file-search-section${fileSearchPending ? ' is-pending' : ''}${fileSearchEmpty ? ' is-empty' : ''}`} aria-label="文件搜索结果" aria-busy={fileSearchPending}>
+        {fileSearchPending && <div className={`file-search-inline-state${fileItems.length ? ' overlay' : ''}`} role="status"><LoaderCircle className="spin" size={14} /><span>正在搜索文件…</span></div>}
+        {fileSearchEmpty && !fileSearchPending && <div className="file-search-inline-state empty" role="status"><span>没有找到匹配文件</span></div>}
+        {fileItems.length > 0 && <ul className="file-result-list" ref={fileList} style={{ maxHeight: fileListMaxHeight }} aria-label="文件和目录">
           {fileItems.map((entry, index) => {
             const itemIndex = appItems.length + index;
             const extension = entry.kind === 'directory' ? '目录' : entry.title.lastIndexOf('.') > 0 ? entry.title.slice(entry.title.lastIndexOf('.') + 1).toUpperCase() : '文件';
             return <li key={entry.id} data-index={itemIndex} aria-current={selected === itemIndex}>
-              <button type="button" className={`file-result-row ${selected === itemIndex ? 'selected' : ''}`} title={`${entry.title} · ${entry.subtitle}`} onClick={() => void open(entry)} disabled={executing || searchPending} aria-label={`${entry.kind === 'directory' ? '目录' : '文件'}：${entry.title}，${entry.subtitle}`}>
+              <button type="button" className={`file-result-row ${selected === itemIndex ? 'selected' : ''}`} title={`${entry.title} · ${entry.subtitle}`} onClick={() => void open(entry)} disabled={executing || searchPending || !fileResultsCurrent} aria-label={`${entry.kind === 'directory' ? '目录' : '文件'}：${entry.title}，${entry.subtitle}`}>
                 <AppIcon entry={entry} />
                 <span className="file-result-copy"><span className="file-result-name"><SearchHighlight text={entry.title} query={resultQuery} /></span><span className="file-result-path"><SearchHighlight text={entry.subtitle} query={resultQuery} /></span></span>
                 <span className="file-result-type">{extension}</span>
               </button>
             </li>;
           })}
-        </ul>
+        </ul>}
       </section>}
       </div>
       {(status.error || status.shortcutError) && <button className="index-warning" onClick={() => void settings()}><AlertCircle size={14} /><span>{status.error || status.shortcutError}</span><ArrowUpRight size={13} /></button>}

@@ -1,6 +1,6 @@
-import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
+import { Channel, convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { Bootstrap, Entry, IndexStatus, Preferences, SearchResponse } from '../types';
+import type { Bootstrap, Entry, FileSearchResponse, IndexStatus, Preferences, SearchResponse } from '../types';
 import { imageDataUrl } from './icon-source';
 
 export const desktop = isTauri();
@@ -16,6 +16,7 @@ const previewEntries: Entry[] = [
 const defaultPrefs: Preferences = { hotkey: 'Alt+Space', theme: 'system', skin: 'classic', accentColor: '#695CDB', hideOnBlur: true, autostart: false, pinyin: true, fileSearchEnabled: false, screen: 'mouse' };
 let previewPrefs = defaultPrefs;
 let previewRecent: string[] = [];
+let previewSearchSession = 0;
 try {
   previewPrefs = { ...defaultPrefs, ...JSON.parse(localStorage.getItem('qtools.preview.preferences') || '{}') };
   const history: unknown = JSON.parse(localStorage.getItem('qtools.preview.history') || '[]');
@@ -26,6 +27,10 @@ const callbacks = new Map<string, Set<(payload: unknown) => void>>();
 function previewEmit(event: string, payload: unknown) { callbacks.get(event)?.forEach(callback => callback(payload)); }
 function store(key: string, value: unknown) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Preview storage is optional. */ } }
 
+export function searchFilesChannel(callback: (response: FileSearchResponse) => void) {
+  return desktop ? new Channel<FileSearchResponse>(callback) : { onmessage: callback };
+}
+
 export async function request<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   if (desktop) return invoke<T>(command, args);
   let result: unknown;
@@ -34,6 +39,8 @@ export async function request<T>(command: string, args: Record<string, unknown> 
     case 'list_plugins': case 'list_plugin_repositories': result = []; break;
     case 'list_plugin_sources': result = {}; break;
     case 'match_plugin_context': result = []; break;
+    case 'start_search_session': result = ++previewSearchSession; break;
+    case 'cancel_search': result = null; break;
     case 'inspect_plugin': case 'install_plugin': case 'set_plugin_enabled': case 'set_plugin_permissions':
     case 'uninstall_plugin': case 'start_plugin_session': case 'plugin_session_ready': case 'plugin_request':
     case 'refresh_plugin_repository': case 'remove_plugin_repository': case 'inspect_repository_plugin':
@@ -43,7 +50,7 @@ export async function request<T>(command: string, args: Record<string, unknown> 
       const query = String(args.query || '').trim().toLowerCase();
       const items = query ? previewEntries.filter(entry => !entry.hidden && [entry.title, ...entry.aliases].some(name => name.toLowerCase().includes(query)))
         : previewRecent.map(id => previewEntries.find(entry => entry.id === id)).filter((entry): entry is Entry => Boolean(entry && !entry.hidden));
-      result = { requestId: args.requestId, items, files: [], fileSearchStatus: previewPrefs.fileSearchEnabled
+      result = { requestId: args.requestId, items, files: [], filesPending: false, fileSearchStatus: previewPrefs.fileSearchEnabled
         ? { state: 'unsupported', message: '文件搜索目前仅支持 Windows 桌面版。' }
         : { state: 'disabled', message: null }, status: previewStatus } as SearchResponse;
       break;
