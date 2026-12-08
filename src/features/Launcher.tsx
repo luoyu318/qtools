@@ -254,7 +254,10 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
     fileCheckStarted.current = false;
   });
   useEvent('entries-changed', () => setRevision(value => value + 1));
-  useEvent('launcher-shown', () => { focus(); applyClipboard(); setScreenHeight(availableScreenHeight()); });
+  useEvent('launcher-shown', () => {
+    setRevision(value => value + 1);
+    focus(); applyClipboard(); setScreenHeight(availableScreenHeight());
+  });
   useEvent<string>('plugin-detached', sessionId => {
     setPluginLaunch(current => current?.activation.sessionId === sessionId ? null : current);
   });

@@ -105,17 +105,14 @@ pub fn search(
         })
         .collect();
     matches.sort_by(|a, b| {
-        a.1.cmp(&b.1)
-            .then_with(|| {
-                if query.is_empty() {
-                    b.2.last_used.cmp(&a.2.last_used)
-                } else {
-                    b.2.count
-                        .cmp(&a.2.count)
-                        .then(b.2.last_used.cmp(&a.2.last_used))
-                }
-            })
-            .then(a.0.entry.id.cmp(&b.0.entry.id))
+        if query.is_empty() {
+            b.2.last_used.cmp(&a.2.last_used)
+        } else {
+            a.1.cmp(&b.1)
+                .then(b.2.last_used.cmp(&a.2.last_used))
+                .then(b.2.count.cmp(&a.2.count))
+                .then(a.0.entry.id.cmp(&b.0.entry.id))
+        }
     });
     matches
         .into_iter()
@@ -228,6 +225,116 @@ mod tests {
             ]
         );
         assert!(search(&indexed, &HashMap::new(), "", 20, true).is_empty());
+    }
+
+    #[test]
+    fn home_equal_times_keep_input_order_regardless_of_count_or_id() {
+        let indexed: Vec<_> = ["app:z-first", "app:a-second", "app:recent"]
+            .into_iter()
+            .map(|id| IndexedEntry::new(entry(id, "应用", "app", &[])))
+            .collect();
+        let usage = HashMap::from([
+            (
+                "app:z-first".into(),
+                Usage {
+                    last_used: 10,
+                    count: 1,
+                },
+            ),
+            (
+                "app:a-second".into(),
+                Usage {
+                    last_used: 10,
+                    count: 100,
+                },
+            ),
+            (
+                "app:recent".into(),
+                Usage {
+                    last_used: 20,
+                    count: 1,
+                },
+            ),
+        ]);
+
+        for query in ["", " \u{3000} "] {
+            let result = search(&indexed, &usage, query, 20, true);
+            assert_eq!(
+                result
+                    .iter()
+                    .map(|entry| entry.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["app:recent", "app:z-first", "app:a-second"]
+            );
+        }
+    }
+
+    #[test]
+    fn search_prefers_recent_use_within_the_same_match_tier() {
+        let candidates = [
+            ("app:contains", "Visual Studio Code", 40, 10_000),
+            ("app:frequent", "Code Editor", 20, 1_000),
+            ("app:unused", "Code New", 0, 0),
+            ("app:recent", "Code Studio", 30, 1),
+            ("app:exact", "Code", 10, 1),
+        ];
+        let indexed: Vec<_> = candidates
+            .iter()
+            .map(|&(id, title, _, _)| IndexedEntry::new(entry(id, title, "app", &[])))
+            .collect();
+        let usage = candidates
+            .into_iter()
+            .filter(|&(_, _, last_used, _)| last_used > 0)
+            .map(|(id, _, last_used, count)| (id.into(), Usage { last_used, count }))
+            .collect();
+
+        for query in ["code", " ＣＯＤＥ "] {
+            let result = search(&indexed, &usage, query, 20, true);
+            assert_eq!(
+                result
+                    .iter()
+                    .map(|entry| entry.id.as_str())
+                    .collect::<Vec<_>>(),
+                vec![
+                    "app:exact",
+                    "app:recent",
+                    "app:frequent",
+                    "app:unused",
+                    "app:contains"
+                ]
+            );
+            assert_eq!(search(&indexed, &usage, query, 2, true)[1].id, "app:recent");
+        }
+    }
+
+    #[test]
+    fn search_equal_times_use_frequency_then_id() {
+        let candidates = [("app:z", 10), ("app:frequent", 100), ("app:a", 10)];
+        let indexed: Vec<_> = candidates
+            .iter()
+            .map(|&(id, _)| IndexedEntry::new(entry(id, "Code", "app", &[])))
+            .collect();
+        let usage = candidates
+            .into_iter()
+            .map(|(id, count)| {
+                (
+                    id.into(),
+                    Usage {
+                        last_used: 20,
+                        count,
+                    },
+                )
+            })
+            .collect();
+
+        let result = search(&indexed, &usage, "code", 20, true);
+        assert_eq!(
+            result
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["app:frequent", "app:a", "app:z"]
+        );
     }
 
     #[test]

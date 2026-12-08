@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Launcher } from './Launcher';
-import type { Bootstrap, Entry, PluginLaunch } from '../types';
+import type { Bootstrap, Entry, PluginLaunch, SearchResponse } from '../types';
 
 const launcherStyles = readFileSync('src/styles.css', 'utf8');
 
@@ -251,6 +251,72 @@ describe('Launcher context', () => {
     await settle();
     expect(container.querySelector('.app-grid.is-history')).toBeNull();
     expect(container.querySelectorAll('.app-card')).toHaveLength(30);
+  });
+
+  it('refreshes history when shown after opening an app without a change event', async () => {
+    const otherApp = { ...appEntry, id: 'app:other', title: 'Other editor' };
+    searchResults = [appEntry, otherApp];
+    await mount();
+    await clickEntry(otherApp.title);
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: otherApp.id });
+
+    searchResults = [otherApp, appEntry];
+    api.request.mockClear();
+    await showLauncher();
+
+    expect([...container.querySelectorAll('.app-name')].map(item => item.textContent)).toEqual([otherApp.title, appEntry.title]);
+    expect(search().value).toBe('');
+    expect(api.request).toHaveBeenCalledWith('search', expect.objectContaining({ query: '' }));
+  });
+
+  it('refreshes the current search on show without changing its query', async () => {
+    const otherApp = { ...appEntry, id: 'app:other', title: 'Other editor' };
+    searchResults = [appEntry, otherApp];
+    await mount();
+    await changeSearch('editor');
+    await settle();
+
+    searchResults = [otherApp, appEntry];
+    api.request.mockClear();
+    await showLauncher();
+
+    expect(search().value).toBe('editor');
+    expect([...container.querySelectorAll('.app-name')].map(item => item.textContent)).toEqual([otherApp.title, appEntry.title]);
+    expect(api.request).toHaveBeenCalledWith('search', expect.objectContaining({ query: 'editor' }));
+  });
+
+  it('ignores an older search response after refreshing the same query on show', async () => {
+    const otherApp = { ...appEntry, id: 'app:other', title: 'Other editor' };
+    searchResults = [appEntry, otherApp];
+    await mount();
+    const previousSearch = deferred<SearchResponse>();
+    const defaultRequest = api.request.getMockImplementation()!;
+    let previousRequestId: number | undefined;
+    api.request.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
+      if (command !== 'search') return defaultRequest(command, args);
+      if (previousRequestId === undefined) {
+        previousRequestId = Number(args.requestId);
+        return previousSearch.promise;
+      }
+      return {
+        requestId: args.requestId, items: [otherApp, appEntry], files: [],
+        fileSearchStatus: { state: 'disabled', message: null }, status: bootstrap.status,
+      };
+    });
+    await changeSearch('editor');
+    await settle();
+    await showLauncher();
+    const names = () => [...container.querySelectorAll('.app-name')].map(item => item.textContent);
+    expect(names()).toEqual([otherApp.title, appEntry.title]);
+
+    await act(async () => { previousSearch.resolve({
+      requestId: previousRequestId!, items: [appEntry, otherApp], files: [],
+      fileSearchStatus: { state: 'disabled', message: null }, status: bootstrap.status,
+    }); });
+    await settle();
+
+    expect(names()).toEqual([otherApp.title, appEntry.title]);
+    expect(search().value).toBe('editor');
   });
 
   it('keeps app pointer hover separate from keyboard selection and opens the keyboard choice with Enter', async () => {

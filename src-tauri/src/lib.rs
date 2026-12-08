@@ -1462,6 +1462,7 @@ fn start_plugin_session(
         .lock()
         .map_err(error)?
         .insert(session_id, launch.clone());
+    let _ = app.emit("entries-changed", ());
     Ok(launch)
 }
 
@@ -1509,11 +1510,17 @@ fn focus_plugin_window(
     let _ = existing.unminimize();
     plugin_platform::set_window_activity(&state, &label, false);
     existing.set_focus().map_err(error)?;
+    state
+        .database
+        .lock()
+        .map_err(error)?
+        .record_use(&format!("plugin:{plugin_id}/{command_id}"))?;
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.emit("launcher-hidden", ());
         plugin_platform::set_window_activity(&state, "main", true);
         let _ = main.hide();
     }
+    let _ = app.emit("entries-changed", ());
     Ok(true)
 }
 
