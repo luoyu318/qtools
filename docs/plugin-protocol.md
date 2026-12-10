@@ -73,6 +73,12 @@ Node 后台直接使用标准 `fs`、`fetch`/`net`、`child_process`、npm 生�
 
 UI 与 Node 共用 storage、clipboard、notifications、dialog、shell、文件/网络任务和诊断 API；完整签名以 SDK 类型为准。`qtools.capabilities()` 返回宿主支持的方法、能力摘要和限额。`permissions.query/request` 只作为旧客户端的兼容接口，不建立新的审批或阻断流程。
 
+`context.selectPaths` 为 v2/v3 插件提供原生路径选择，UI 和 Node 共用此路由。SDK 签名为 `qtools.context.selectPaths(options?, requestOptions?): Promise<string[] | null>`；`options` 的 `directory`、`multiple` 均为可选布尔值，默认 `false`，分别表示选择目录和允许多选。成功返回所选文件或目录的规范化真实绝对路径数组，单选结果长度为 1，用户取消返回 `null`；v1 返回 `E_UNSUPPORTED`。最多选择 64 项，同一会话同时只允许一个路径选择器。该方法列在 `plugin.capabilities.methods` 中，审计能力归为 `context.paths.selected`；声明此能力不授予或限制调用。宿主仍检查会话、选择结果与受控根目录及操作系统错误。
+
+路径选择不读取文件内容，不受文件上下文的 256 MiB 限制，不建立资源引用，也不触发 `host.context`。原有 `context.selectFiles` / `context.selectImage` 保持返回 `{kind,source,items}`，`items` 只有 `{ref,name,size,mimeType}`，不包含真实路径。UI 与 Node SDK 将 `context.selectPaths` 作为可取消任务发送，使用 `tasks.abort` 关联任务 ID，默认等待 5 分钟；用户关闭选择器返回 `null`，通过 `AbortSignal` 取消则按取消错误处理并丢弃后续结果，原生窗口可能仍需用户关闭。
+
+`context.saveFile` 的实际宿主结果为 `{ref,name,path}`：UI SDK 同步声明此结构，并可使用 `ref` 进行分块写入；Node SDK 提供 `{path,name}` 类型，供标准文件流与外部程序使用。`path` 是真实保存路径，取消返回 `null`。
+
 每次经过宿主 API 路由的调用会生成脱敏审计事件，包含能力、方法、来源、结果码、时间和计数。面板可以显示声明与实际宿主调用的差异。Node 直接使用 fs、网络库、原生模块或子进程的内部行为不经过宿主 API 路由，因此不能被该审计完整覆盖；日志不得记录文件/剪贴板正文、凭据、HTTP body 或完整环境变量。
 
 能力说明不会授予任意路径、任意公网或任意程序权限。宿主仍校验会话身份、受控数据根目录、参数、任务取消、资源引用、网络连接状态和操作系统返回的错误；原生程序和 Node 代码以当前用户身份运行。

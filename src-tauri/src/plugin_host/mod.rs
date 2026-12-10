@@ -1,9 +1,11 @@
 //! Host-owned plugin operations with informational capability disclosure.
 mod files;
 mod network;
+mod path_picker;
 mod process;
 mod save_picker;
 mod secrets;
+pub(crate) use path_picker::pick_native_paths;
 #[cfg(windows)]
 pub(crate) use process::Job;
 #[cfg(test)]
@@ -138,6 +140,7 @@ struct HostState {
     save_files: HashMap<String, save_picker::SaveFile>,
     save_transfers: HashMap<String, save_picker::SaveTransfer>,
     save_pickers: HashSet<String>,
+    path_pickers: HashSet<String>,
     watches: HashMap<String, files::Watch>,
     audit: VecDeque<Audit>,
     reports: VecDeque<RuntimeReport>,
@@ -283,6 +286,7 @@ impl PluginHost {
                     save_files: HashMap::new(),
                     save_transfers: HashMap::new(),
                     save_pickers: HashSet::new(),
+                    path_pickers: HashSet::new(),
                     watches: HashMap::new(),
                     audit: VecDeque::new(),
                     reports: VecDeque::new(),
@@ -766,6 +770,7 @@ impl PluginHost {
                 self.network_dispatch(identity, method, &params)
             }
             "process.execute" => self.execute(identity, &params),
+            "context.selectPaths" => self.select_paths(identity, &params),
             "context.saveFile" => self.save_file(identity, &params),
             "context.writeBegin" => self.save_write_begin(identity, &params),
             "context.writeChunk" => self.save_write_chunk(identity, &params),
@@ -790,6 +795,7 @@ pub(crate) fn capability_for_method(method: &str) -> Option<&'static str> {
             "context.files.selected"
         }
         "context.selectImage" => "context.image",
+        "context.selectPaths" => "context.paths.selected",
         "clipboard.readText" => "clipboard.readText",
         "clipboard.writeText" => "clipboard.writeText",
         "clipboard.readImage" => "clipboard.readImage",

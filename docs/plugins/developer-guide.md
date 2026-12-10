@@ -7,17 +7,20 @@
 从仓库源码生成本地 SDK/CLI 包，在空目录创建 hybrid 插件，并安装其开发工具和生产 SDK：
 
 ```powershell
+New-Item -ItemType Directory -Force .\releases\0.4.0\developer-tools | Out-Null
 npm pack --workspace @qtools/plugin-sdk --pack-destination .\releases\0.4.0\developer-tools
 npm pack --workspace qtools-plugin --pack-destination .\releases\0.4.0\developer-tools
 npm run plugin -- init ../my-plugin --id dev.example.my-plugin --template hybrid
-npm install --prefix ..\my-plugin --save .\releases\0.4.0\developer-tools\qtools-plugin-sdk-0.4.0.tgz
-npm install --prefix ..\my-plugin --save-dev .\releases\0.4.0\developer-tools\qtools-plugin-0.4.0.tgz
+$sdkPackage = (Resolve-Path .\releases\0.4.0\developer-tools\qtools-plugin-sdk-0.4.0.tgz).Path.Replace('\', '/')
+$cliPackage = (Resolve-Path .\releases\0.4.0\developer-tools\qtools-plugin-0.4.0.tgz).Path.Replace('\', '/')
+npm --prefix ..\my-plugin pkg set "dependencies.@qtools/plugin-sdk=file:$sdkPackage" "devDependencies.qtools-plugin=file:$cliPackage"
+npm install --prefix ..\my-plugin --ignore-scripts --no-audit --no-fund
 npm run plugin -- build ../my-plugin
 npm run plugin -- validate ../my-plugin
 npm run plugin -- pack ../my-plugin --out ../my-plugin.qplugin
 ```
 
-`--template ui` 创建 UI 插件，`hybrid` 创建 UI + Node，`node` 创建持久后台。init 只接受空目录；旧插件不重新 init。可用 `--manifest-version 2` 创建旧版 UI 结构，Node 模板需要 v3。CLI 和 SDK 可通过本地 npm pack 生成的 0.4.0 压缩包安装；不要假定它们已发布公共 npm registry。
+`--template ui` 创建 UI 插件，`hybrid` 创建 UI + Node，`node` 创建持久后台。init 只接受空目录；旧插件不重新 init。可用 `--manifest-version 2` 创建旧版 UI 结构，Node 模板需要 v3。CLI 和 SDK 可通过本地 npm pack 生成的 0.4.0 压缩包安装；同时指定两个本地依赖后再安装，避免 npm 提前从公共 registry 查找尚未发布的包。
 
 若希望在插件目录运行模板生成的 npm scripts，可切换到项目目录再执行：
 
@@ -103,7 +106,46 @@ const name = await qtools.dialog.prompt({ title: '文件名', defaultValue: 'rep
 
 这些是插件业务对话框。取消分别返回 false/null/null；它们不申请权限。超时、取消与会话结束后处理资源清理，不把取消 Promise 当成已完成系统操作的回滚。
 
-UI 保存接口返回 `{ref,name}`，使用 qtools.context.writeFile(ref, Uint8Array/ArrayBuffer/字节迭代器) 写入；它按 64 KiB 分块、最多 256 MiB，支持临时写入、版本冲突与取消清理。Node 保存接口返回真实 `{path,name}`，直接用 fs.createWriteStream 或外部程序写入，大文件不经过 UI base64 桥接。
+### 选择文件、目录与真实路径
+
+UI 和 Node 后台都可调用 `qtools.context.selectPaths(options?, requestOptions?)`，通过原生选择器获取规范化的真实绝对路径。`options` 支持两个可选布尔字段：`directory` 为 `true` 时选择目录，默认为选择已有文件；`multiple` 为 `true` 时允许多选，默认单选。成功返回 `string[]`，单选时为长度 1 的数组，用户取消返回 `null`。最多选择 64 项，同一会话同时只允许一个路径选择器。
+
+```js
+// UI 插件：先等待激活，检查宿主实现，再选择目录。
+async function chooseDirectory() {
+  await qtools.ready();
+  const capabilities = await qtools.capabilities();
+  if (!capabilities.methods.includes('context.selectPaths')) {
+    throw new Error('当前宿主不支持路径选择，请更新 Qtools。');
+  }
+  const paths = await qtools.context.selectPaths({ directory: true });
+  return paths?.[0] ?? null;
+}
+
+// 选择多个已有文件；省略 options 时选择单个文件。
+const files = await qtools.context.selectPaths({ multiple: true });
+```
+
+Node 后台取得路径后可直接使用标准文件 API：
+
+```js
+import { qtools } from '@qtools/plugin-sdk/node';
+import { readdir } from 'node:fs/promises';
+
+qtools.backend.handle('chooseDirectory', async () => {
+  const paths = await qtools.context.selectPaths({ directory: true });
+  if (!paths) return null;
+  return { path: paths[0], entries: await readdir(paths[0]) };
+});
+```
+
+该方法支持协议 v2/v3，Node 后台需要 v3；v1 不支持。插件声明可添加 `{"id":"context.paths.selected","reason":"选择处理目录和输入文件"}`，这只是用途说明，无需额外的权限申请。所选路径仍受宿主会话、受控目录校验和操作系统权限约束；取得路径不代表已完成后续读写操作。接口不读取文件内容，因此不受旧文件上下文的 256 MiB 大小限制。UI 与 Node SDK 均默认等待 5 分钟，可通过第二个参数的 `signal` 取消等待或用 `timeoutMs` 调整等待时间；取消会丢弃后续结果，但原生选择器可能仍需用户关闭。日志不要输出用户选择的完整路径。
+
+`selectPaths` 只返回路径，不创建资源引用，也不会发送 `host.context`。原有 `qtools.context.selectFiles({})` / `selectImage({})` 继续返回文件上下文，`items` 仅包含 `{ref,name,size,mimeType}`，不含真实路径，适合配合 `context.readFile/readChunks` 读取内容。
+
+### 保存文件
+
+UI 保存接口返回 `{ref,name,path}`，其中 `path` 是真实保存路径；使用 qtools.context.writeFile(ref, Uint8Array/ArrayBuffer/字节迭代器) 写入时按 64 KiB 分块、最多 256 MiB，支持临时写入、版本冲突与取消清理。Node 保存接口提供真实 `{path,name}`，直接用 fs.createWriteStream 或外部程序写入，大文件不经过 UI base64 桥接。用户取消保存选择器时，两端均返回 `null`。
 
 旧 UI 文件、网络、进程包装继续可用，但它们受单次消息、分块大小、可用资源和有限任务生命周期约束。需要完整 Node 行为、任意流或持久服务器时，在后台使用标准 Node API。permissions.query/request 只作为旧插件兼容接口，不弹出授权、不创建可阻断操作的 grant。
 
@@ -116,5 +158,14 @@ UI 保存接口返回 `{ref,name}`，使用 qtools.context.writeFile(ref, Uint8A
 UI 独立窗口迁移继续使用 qtools.state.register({version,snapshot,restore}) 保存有限 JSON。后台实例与 UI session 分离，不把活跃句柄、函数、凭据或秘密放入窗口快照。data.version 表达插件持久数据格式，兼容声明必须有真实迁移测试；插件版本与数据版本独立。
 
 验证顺序：业务测试、构建、只读 validate、pack、归档 validate、实际桌面安装与生命周期检查。Node 样例应覆盖 ESM/CJS、生产 npm 依赖、fs 流、大文件、子进程、更新卸载释放模块和异常退出。只有真实 Windows 宿主验证才能证明系统通知、原生选择器、后台运行和 UI 迁移可用；浏览器 mock 和 dev --once 不等价。
+
+在 Qtools 宿主源码仓库中，可运行路径选择专项验收：
+
+```powershell
+npm run desktop:build -- --debug --no-bundle
+node scripts/verify-plugin-path-picker-desktop.cjs
+```
+
+该脚本使用隔离的应用数据和 WebView 配置目录，安装使用当前 UI/Node SDK 的混合测试插件，通过 Windows 原生选择器验证文件单选、多选、目录选择、用户取消与 AbortSignal 后丢弃迟到结果。测试目录和 `test-artifacts/result.json` 的位置会输出到终端。
 
 dev 只监听回环地址，提供静态 UI/mock API 预览；Node 后台联调请安装生成包到 Qtools 并查看后台日志。日志中不要记录文件/剪贴板正文、凭据、HTTP 正文或完整环境变量。交付包含源码、README、归档位置、SHA-256、最低版本、能力说明、已执行验证和准确的未验证范围。

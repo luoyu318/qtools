@@ -1,4 +1,4 @@
-import type { Activation, Capabilities, Context, GrantSpec, RequestOptions, SaveFileOptions, SystemNotification, Qtools } from './sdk-api.js';
+import type { Activation, Capabilities, Context, GrantSpec, PathPickerOptions, RequestOptions, SaveFileOptions, SystemNotification, Qtools } from './sdk-api.js';
 
 /** Background startup has no UI command and follows the system theme. */
 export interface NodeActivation extends Omit<Activation, 'invocation' | 'theme'> {
@@ -43,6 +43,8 @@ export interface NodeQtools {
   notifications: { show(params: SystemNotification, options?: RequestOptions): Promise<void> };
   dialog: Qtools['dialog'];
   context: {
+    /** Returns absolute operating-system paths, or null when the picker is cancelled. */
+    selectPaths(options?: PathPickerOptions, requestOptions?: RequestOptions): Promise<string[] | null>;
     selectFiles(params?: Record<string, never>, options?: RequestOptions): Promise<Context | null>;
     selectImage(params?: Record<string, never>, options?: RequestOptions): Promise<Context | null>;
     /** Returns an operating-system path for Node fs/streams and external programs. */

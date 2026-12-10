@@ -19,7 +19,22 @@ main().catch(error => { console.error(error.code, error.message); });
 
 `qtools.notifications.show({ message, title? })` 发送系统通知；应用内提示仍使用 `qtools.ui.notify(message, title?)`。
 
-`qtools.dialog.confirm/select/prompt` 显示宿主对话框；取消分别返回 `false` 或 `null`，同一会话同时只允许一个对话框。UI 端的 `qtools.context.saveFile(options)` 返回不透明的 `{ ref, name }`，随后用 `qtools.context.writeFile(ref, bytesOrChunks)` 分块写入。保存引用绑定当前插件会话，用户取消返回 `null`；UI 写入最多 256 MiB，取消或错误会清理未提交的临时文件。
+`qtools.context.selectPaths(options?, requestOptions?)` 打开原生选择器，返回所选文件或目录的真实绝对路径数组；取消返回 `null`。浏览器 UI 与 Node 后台使用相同接口：
+
+```js
+const files = await qtools.context.selectPaths(); // 单个已有文件
+const manyFiles = await qtools.context.selectPaths({ multiple: true });
+const directories = await qtools.context.selectPaths({ directory: true, multiple: true });
+if (directories) {
+  const directory = directories[0]; // 可传给 Node 后台或后续文件操作
+}
+```
+
+`directory` 和 `multiple` 均默认为 `false`。该接口支持协议 v2/v3，Node 后台需要 v3；调用前可用 `(await qtools.capabilities()).methods.includes('context.selectPaths')` 检查宿主。清单中的能力 ID 为 `context.paths.selected`，仅说明用途，不额外申请授权。最多选择 64 项，同一会话同时只允许一个路径选择器。结果为规范化的绝对路径，仍受操作系统权限、宿主受控目录和会话校验；接口不读取文件内容、不受旧文件上下文的 256 MiB 限制，也不创建引用或产生 `host.context` 事件。UI 与 Node SDK 均默认等待 5 分钟，可在第二个参数传入 `signal` 或 `timeoutMs`；取消等待会丢弃后续结果，但原生窗口可能仍需用户关闭。
+
+`qtools.context.selectFiles({})` 与 `selectImage({})` 保留原来的文件上下文格式：`items` 中为 `{ ref, name, size, mimeType }`，不含 `path`。需要通过引用读取文件内容时使用这些接口，需要路径时使用 `selectPaths`。
+
+`qtools.dialog.confirm/select/prompt` 显示宿主对话框；取消分别返回 `false` 或 `null`，同一会话同时只允许一个对话框。UI 端的 `qtools.context.saveFile(options)` 返回 `{ ref, name, path }`，其中 `path` 是真实保存路径；可用 `qtools.context.writeFile(ref, bytesOrChunks)` 分块写入。保存引用绑定当前插件会话，用户取消返回 `null`；UI 分块写入最多 256 MiB，取消或错误会清理未提交的临时文件。
 
 Node 保存接口返回 `{ path, name }`，供 Node `fs`、流和外部程序使用，不经过 UI 分块桥接，因此不受上述 256 MiB 上限限制。直接文件写入的容量、权限、冲突和失败清理由插件及操作系统处理；宿主 RPC 的单条消息与生命周期约束仍然生效。
 

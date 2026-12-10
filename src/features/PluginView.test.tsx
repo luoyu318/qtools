@@ -342,6 +342,27 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(api.request.mock.calls.some(([command]) => command === 'select_plugin_context')).toBe(false);
   });
 
+  it.each([2, 3] as const)('forwards native path selections and cancellation without replacing resource context in v%s', async manifestVersion => {
+    const runtime = simulateRuntime();
+    await mount(false, false, {
+      ...launch, runtime: { ...launch.runtime, manifest: { ...launch.runtime.manifest, manifestVersion } },
+    });
+    await becomeReady();
+    const paths = ['D:\\用户 文件夹\\文件 example.txt', 'D:\\用户 文件夹\\other.bin'];
+    let result: string[] | null = paths;
+    api.request.mockImplementation(async (command: string) => command === 'plugin_request' ? result : undefined);
+    const params = { multiple: true, taskId: 'native-path-task' };
+    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '1', method: 'context.selectPaths', params }); });
+    expect(api.request).toHaveBeenCalledWith('plugin_request', {
+      sessionId: launch.activation.sessionId, requestId: '1', method: 'context.selectPaths', params,
+    });
+    expect(runtime.hostEvents).toContainEqual({ protocol: runtime.protocol, id: '1', ok: true, result: paths });
+    result = null;
+    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '2', method: 'context.selectPaths', params: {} }); });
+    expect(runtime.hostEvents).toContainEqual({ protocol: runtime.protocol, id: '2', ok: true, result: null });
+    expect(runtime.hostEvents.some(message => message.event === 'host.context')).toBe(false);
+  });
+
   it.each([false, true])('does not inject context controls for declared file and image permissions with detached=%s', async detached => {
     simulateRuntime();
     await mount(detached, false, {

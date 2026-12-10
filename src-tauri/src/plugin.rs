@@ -874,6 +874,7 @@ pub(crate) const V2_PERMISSIONS: &[&str] = &[
     "context.text",
     "context.image",
     "context.files.selected",
+    "context.paths.selected",
     "storage",
     "clipboard.readText",
     "clipboard.writeText",
@@ -1457,6 +1458,49 @@ mod tests {
         )
         .unwrap_err()
         .contains("manifestVersion"));
+    }
+
+    #[test]
+    fn path_selection_declarations_follow_manifest_protocol_versions() {
+        let declaration = serde_json::json!({
+            "id": "context.paths.selected",
+            "reason": "Choose input files and processing directories"
+        });
+        let validate = |manifest: &serde_json::Value| {
+            let manifest = manifest.to_string();
+            validate_package(
+                &package(&[
+                    ("manifest.json", manifest.as_bytes()),
+                    ("dist/index.html", b"<html></html>"),
+                ]),
+                "0.4.0",
+            )
+        };
+
+        let mut v2: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+        v2["manifestVersion"] = serde_json::json!(2);
+        v2["permissions"] = serde_json::json!([declaration.clone()]);
+        let validated = validate(&v2).unwrap();
+        assert_eq!(validated.manifest.manifest_version, 2);
+        assert_eq!(
+            validated.manifest.permissions[0].id,
+            "context.paths.selected"
+        );
+
+        let mut v3: serde_json::Value =
+            serde_json::from_str(&v3_manifest("dist/index.html", None)).unwrap();
+        v3["capabilities"] = serde_json::json!([declaration]);
+        let validated = validate(&v3).unwrap();
+        assert_eq!(validated.manifest.manifest_version, 3);
+        assert_eq!(
+            validated.manifest.capabilities[0].id,
+            "context.paths.selected"
+        );
+
+        v2["manifestVersion"] = serde_json::json!(1);
+        assert!(validate(&v2)
+            .unwrap_err()
+            .contains("context.paths.selected"));
     }
 
     #[test]

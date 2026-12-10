@@ -1,5 +1,5 @@
-//! User-selected output files. Neither a path nor a reusable directory grant
-//! crosses the plugin boundary.
+//! User-selected output files. Results include the selected path and a
+//! session-scoped reference for optional host-managed writes.
 use super::*;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use std::{fs::File, io::Write, path::Path};
@@ -192,7 +192,7 @@ fn session_active(state: &HostState, session_id: &str) -> Result<()> {
 }
 
 impl PluginHost {
-    /// Displays an OS save dialog and returns one opaque, session-scoped target.
+    /// Displays an OS save dialog and returns its path and a session-scoped target.
     /// It must run on a blocking worker, like the existing input file picker.
     pub fn save_file(&self, identity: &Identity, params: &Value) -> Result<Value> {
         let options = picker_options(params)?;

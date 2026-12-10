@@ -2,7 +2,7 @@
 export type {
   Protocol, Json, PermissionId, Lifetime, Permission, Command, Manifest, DataCompatibility,
   Scope, GrantSpec, Grant, ResourceRef, Context, TextContext, Activation,
-  HostEvents, ErrorCode, RequestOptions, Capabilities, FileStat, FileRead,
+  HostEvents, ErrorCode, RequestOptions, PathPickerOptions, Capabilities, FileStat, FileRead,
   Transfer, FileChunk, NetworkRequest, NetworkResponse, ProcessRequest, SystemNotification,
   SaveFileFilter, SaveFileOptions, SavedFile, ByteSource, PluginDialogOption,
   ProcessResult, StateAdapter, Qtools,

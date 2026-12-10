@@ -68,7 +68,7 @@ export interface ShortcutDropResult {
   entry: Entry | null;
   reason: string | null;
 }
-export type PluginPermissionId = 'context.text' | 'context.image' | 'context.files.selected' | 'clipboard.readText'
+export type PluginPermissionId = 'context.text' | 'context.image' | 'context.files.selected' | 'context.paths.selected' | 'clipboard.readText'
   | 'clipboard.readImage' | 'clipboard.writeText' | 'clipboard.writeImage' | 'storage' | 'ui.notify' | 'ui.dialog' | 'context.files.save' | 'notifications.system' | 'ui.resize' | 'shell.openUrl'
   | 'network.request' | 'network.private' | 'credentials.use' | 'fs.read' | 'fs.write' | 'fs.delete' | 'fs.watch' | 'fs.network' | 'process.execute';
 export interface PluginPermission { id: PluginPermissionId; reason: string }

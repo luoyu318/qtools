@@ -16,6 +16,10 @@ function createNodeClient(transport) {
     catch (error) { return Promise.reject(error); }
   };
   const call = method => (params = {}, options) => request(method, params, options);
+  const selectPaths = (params = {}, options = {}) => request('context.selectPaths', {
+    ...params,
+    taskId: params.taskId || globalThis.crypto?.randomUUID?.() || `sdk-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  }, { ...options, timeoutMs: options.timeoutMs ?? 300_000 });
   const qtools = {
     protocol: 'qtools.plugin/3',
     get activation() { return current().activation; },
@@ -56,6 +60,7 @@ function createNodeClient(transport) {
       prompt: call('dialog.prompt'),
     },
     context: {
+      selectPaths,
       selectFiles: call('context.selectFiles'),
       selectImage: call('context.selectImage'),
       saveFile: call('context.saveFile'),

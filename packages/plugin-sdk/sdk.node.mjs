@@ -74,6 +74,106 @@ test('host dialogs use v2 methods and cancellation aborts the exact pending dial
   f.qtools.dispose();
 });
 
+test('path picker returns real directory and file paths, and null when the user cancels', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  try {
+    const paths = ['D:\\工作目录\\项目 A', '\\\\server\\share\\目录'];
+    const directories = f.qtools.context.selectPaths({ directory: true, multiple: true });
+    await new Promise(resolve => setImmediate(resolve));
+    const directoryPicker = f.sent.at(-1);
+    assert.equal(directoryPicker.method, 'context.selectPaths');
+    assert.equal(directoryPicker.params.directory, true);
+    assert.equal(directoryPicker.params.multiple, true);
+    assert.equal(typeof directoryPicker.params.taskId, 'string');
+    assert.ok(directoryPicker.params.taskId);
+    f.receive({ id: directoryPicker.id, ok: true, result: paths });
+    assert.deepEqual(await directories, paths);
+
+    const files = f.qtools.context.selectPaths();
+    await new Promise(resolve => setImmediate(resolve));
+    const filePicker = f.sent.at(-1);
+    assert.deepEqual(Object.keys(filePicker.params), ['taskId']);
+    const filePaths = ['D:\\工作目录\\报告.txt'];
+    f.receive({ id: filePicker.id, ok: true, result: filePaths });
+    assert.deepEqual(await files, filePaths);
+
+    const cancelled = f.qtools.context.selectPaths({ directory: false, multiple: false });
+    await new Promise(resolve => setImmediate(resolve));
+    f.receive({ id: f.sent.at(-1).id, ok: true, result: null });
+    assert.equal(await cancelled, null);
+  } finally { f.qtools.dispose(); }
+});
+
+test('path picker waits five minutes by default and timeout aborts its host task', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(); f.offer(); f.activate();
+  try {
+    let settled = false;
+    const selecting = f.qtools.context.selectPaths({ directory: true });
+    const rejected = assert.rejects(selecting.finally(() => { settled = true; }), { code: 'E_TIMEOUT' });
+    await new Promise(resolve => setImmediate(resolve));
+    const picker = f.sent.at(-1);
+    t.mock.timers.tick(299_999);
+    await Promise.resolve();
+    assert.equal(settled, false);
+    assert.equal(f.sent.some(message => message.method === 'tasks.abort'), false);
+    t.mock.timers.tick(1);
+    await rejected;
+    assert.equal(f.sent.at(-1).method, 'tasks.abort');
+    assert.deepEqual(f.sent.at(-1).params, { taskId: picker.params.taskId });
+  } finally { f.qtools.dispose(); }
+});
+
+test('path picker cancellation aborts only its own task and preserves request callbacks', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  try {
+    const controller = new AbortController();
+    let cancelledRequestId;
+    const first = f.qtools.context.selectPaths({ directory: true }, {
+      signal: controller.signal,
+      onCancel: id => { cancelledRequestId = id; },
+    });
+    const rejected = assert.rejects(first, { code: 'E_CANCELLED' });
+    const second = f.qtools.context.selectPaths({ multiple: true });
+    await new Promise(resolve => setImmediate(resolve));
+    const [firstPicker, secondPicker] = f.sent.filter(message => message.method === 'context.selectPaths');
+    assert.notEqual(firstPicker.params.taskId, secondPicker.params.taskId);
+    controller.abort();
+    await rejected;
+    assert.equal(cancelledRequestId, firstPicker.id);
+    assert.deepEqual(f.sent.at(-1).params, { taskId: firstPicker.params.taskId });
+    assert.equal(f.sent.at(-1).method, 'tasks.abort');
+    f.receive({ id: firstPicker.id, ok: true, result: ['C:\\late.txt'] });
+    f.receive({ id: secondPicker.id, ok: true, result: ['C:\\selected.txt'] });
+    assert.deepEqual(await second, ['C:\\selected.txt']);
+    assert.equal(f.sent.filter(message => message.method === 'tasks.abort').length, 1);
+  } finally { f.qtools.dispose(); }
+});
+
+test('disposing a pending path picker sends its task abort before closing the channel', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  const selecting = f.qtools.context.selectPaths();
+  const rejected = assert.rejects(selecting, { code: 'E_CONTEXT_EXPIRED' });
+  await new Promise(resolve => setImmediate(resolve));
+  const picker = f.sent.at(-1);
+  f.qtools.dispose();
+  assert.equal(f.closed, true);
+  assert.equal(f.sent.at(-1).method, 'tasks.abort');
+  assert.deepEqual(f.sent.at(-1).params, { taskId: picker.params.taskId });
+  await rejected;
+});
+
+test('save picker preserves the real output path alongside its writable reference', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  try {
+    const selecting = f.qtools.context.saveFile({ suggestedName: 'report.txt' });
+    await new Promise(resolve => setImmediate(resolve));
+    const result = { ref: 'save-file-report', name: 'report.txt', path: 'D:\\工作目录\\report.txt' };
+    f.receive({ id: f.sent.at(-1).id, ok: true, result });
+    assert.deepEqual(await selecting, result);
+  } finally { f.qtools.dispose(); }
+});
+
 test('save picker is a cancellable task and output bytes are written through its opaque reference', async () => {
   const f = fixture(); f.offer(); f.activate();
   const controller = new AbortController();

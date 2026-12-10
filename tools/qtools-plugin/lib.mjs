@@ -9,7 +9,7 @@ export const HOST_VERSION = '0.4.0';
 export const NODE_VERSION = '24.13.0';
 export const LIMITS = Object.freeze({ package: 256 * 1024 * 1024, unpacked: 1024 * 1024 * 1024, file: 256 * 1024 * 1024, files: 32768, manifest: 128 * 1024 });
 export const V1_PERMISSIONS = Object.freeze(['context.text', 'clipboard.readText', 'storage', 'ui.notify', 'shell.openUrl']);
-export const V2_PERMISSIONS = Object.freeze([...V1_PERMISSIONS, 'context.image', 'context.files.selected', 'clipboard.readImage', 'clipboard.writeText', 'clipboard.writeImage', 'ui.dialog', 'context.files.save', 'notifications.system', 'ui.resize', 'network.request', 'network.private', 'credentials.use', 'fs.read', 'fs.write', 'fs.delete', 'fs.watch', 'fs.network', 'process.execute']);
+export const V2_PERMISSIONS = Object.freeze([...V1_PERMISSIONS, 'context.image', 'context.files.selected', 'context.paths.selected', 'clipboard.readImage', 'clipboard.writeText', 'clipboard.writeImage', 'ui.dialog', 'context.files.save', 'notifications.system', 'ui.resize', 'network.request', 'network.private', 'credentials.use', 'fs.read', 'fs.write', 'fs.delete', 'fs.watch', 'fs.network', 'process.execute']);
 const reserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const fail = message => { throw new Error(message); };
 const length = value => [...value].length;

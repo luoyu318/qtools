@@ -126,6 +126,7 @@ fn basic(permission: &str) -> bool {
         "context.text"
             | "context.image"
             | "context.files.selected"
+            | "context.paths.selected"
             | "storage"
             | "clipboard.readText"
             | "clipboard.writeText"
@@ -398,21 +399,7 @@ pub async fn pick_plugin_paths(
 }
 
 fn pick_paths(directory: bool, multiple: bool, image: bool) -> Vec<String> {
-    let mut picker = rfd::FileDialog::new().set_title(if directory {
-        "Qtools：选择目录"
-    } else {
-        "Qtools：选择文件"
-    });
-    if image {
-        picker = picker.add_filter("图片", &["png", "jpg", "jpeg", "webp", "bmp", "gif"]);
-    }
-    let paths = match (directory, multiple) {
-        (true, true) => picker.pick_folders().unwrap_or_default(),
-        (true, false) => picker.pick_folder().into_iter().collect(),
-        (false, true) => picker.pick_files().unwrap_or_default(),
-        (false, false) => picker.pick_file().into_iter().collect(),
-    };
-    paths
+    crate::plugin_host::pick_native_paths(directory, multiple, image)
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect()
@@ -940,6 +927,7 @@ async fn host_request_inner(
             "tasks.abort",
             "context.selectFiles",
             "context.selectImage",
+            "context.selectPaths",
             "context.readFile",
             "context.closeFile",
             "clipboard.readText",

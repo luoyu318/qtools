@@ -204,6 +204,7 @@
             "shell.openUrl",
             "context.image",
             "context.files.selected",
+            "context.paths.selected",
             "clipboard.readImage",
             "clipboard.writeText",
             "clipboard.writeImage",

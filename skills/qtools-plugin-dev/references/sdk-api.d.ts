@@ -1,6 +1,6 @@
 export type Protocol = 'qtools.plugin/1' | 'qtools.plugin/2' | 'qtools.plugin/3';
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-export type PermissionId = 'context.text' | 'context.image' | 'context.files.selected' | 'storage'
+export type PermissionId = 'context.text' | 'context.image' | 'context.files.selected' | 'context.paths.selected' | 'storage'
   | 'clipboard.readText' | 'clipboard.writeText' | 'clipboard.readImage' | 'clipboard.writeImage'
   | 'ui.notify' | 'ui.dialog' | 'context.files.save' | 'notifications.system' | 'ui.resize' | 'shell.openUrl' | 'network.request' | 'network.private'
   | 'credentials.use' | 'fs.read' | 'fs.write' | 'fs.delete' | 'fs.watch' | 'fs.network' | 'process.execute';
@@ -50,9 +50,11 @@ export interface NetworkResponse { status: number; headers: Record<string, strin
 export interface ProcessRequest { executable: string; args?: string[]; cwd?: string; timeoutMs?: number; input?: string; taskId?: string }
 export interface ProcessResult { exitCode: number | null; stdout: string; stderr: string; durationMs: number; trustedNative: true; descendantsMayContinue: false }
 export interface SystemNotification { title?: string; message: string }
+/** Defaults to selecting one existing file; cancellation returns null. */
+export interface PathPickerOptions { directory?: boolean; multiple?: boolean }
 export interface SaveFileFilter { name: string; extensions: string[] }
 export interface SaveFileOptions { suggestedName?: string; filters?: SaveFileFilter[] }
-export interface SavedFile { ref: string; name: string }
+export interface SavedFile { ref: string; name: string; path: string }
 export type ByteSource = Uint8Array | ArrayBuffer | Iterable<Uint8Array | ArrayBuffer> | AsyncIterable<Uint8Array | ArrayBuffer>;
 export interface PluginDialogOption { id: string; label: string }
 export interface StateAdapter<T extends Json = Json> { version: number; snapshot: () => T | Promise<T>; restore: (saved: T) => void | Promise<void> }
@@ -73,7 +75,7 @@ export interface Qtools {
     /** @deprecated Returns unrestricted compatibility state; no approval dialog or authorization record is created. */
     request(spec: GrantSpec, options?: RequestOptions): Promise<Grant>;
   };
-  context: { selectFiles: Call<Record<string, never>, Context | null>; selectImage: Call<Record<string, never>, Context | null>; readFile: Call<{ ref: string; offset?: number; length?: number }, { dataBase64: string; offset: number; nextOffset: number; eof: boolean; size: number }>; closeFile: Call<{ ref: string }, void>; readChunks(ref: string, options?: RequestOptions): AsyncGenerator<Uint8Array>; saveFile(options?: SaveFileOptions, requestOptions?: RequestOptions): Promise<SavedFile | null>; writeFile(ref: string, data: ByteSource, options?: RequestOptions): Promise<{ bytesWritten: number }> };
+  context: { selectPaths(options?: PathPickerOptions, requestOptions?: RequestOptions): Promise<string[] | null>; selectFiles: Call<Record<string, never>, Context | null>; selectImage: Call<Record<string, never>, Context | null>; readFile: Call<{ ref: string; offset?: number; length?: number }, { dataBase64: string; offset: number; nextOffset: number; eof: boolean; size: number }>; closeFile: Call<{ ref: string }, void>; readChunks(ref: string, options?: RequestOptions): AsyncGenerator<Uint8Array>; saveFile(options?: SaveFileOptions, requestOptions?: RequestOptions): Promise<SavedFile | null>; writeFile(ref: string, data: ByteSource, options?: RequestOptions): Promise<{ bytesWritten: number }> };
   storage: { get<T = Json>(key: string, options?: RequestOptions): Promise<T | null>; set(key: string, value: Json, options?: RequestOptions): Promise<void>; delete(key: string, options?: RequestOptions): Promise<void> };
   clipboard: { readText(options?: RequestOptions): Promise<string | null>; writeText(text: string, options?: RequestOptions): Promise<void>; readImage(options?: RequestOptions): Promise<Context | null>; writeImage(image: { dataBase64: string } | { ref: string }, options?: RequestOptions): Promise<void> };
   ui: { notify(message: string, title?: string, options?: RequestOptions): Promise<void>; resize: Call<{ width: number; height: number }, unknown> };

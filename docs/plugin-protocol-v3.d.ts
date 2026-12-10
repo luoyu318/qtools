@@ -1,5 +1,5 @@
 /** Qtools 0.4 plugin declarations. Capability metadata never blocks execution. */
-export type { Manifest, Activation, Context, RequestOptions, Qtools, Protocol } from '../packages/plugin-sdk/index.js';
+export type { Manifest, Activation, Context, RequestOptions, PathPickerOptions, Qtools, Protocol } from '../packages/plugin-sdk/index.js';
 import type { NodeActivation } from '../packages/plugin-sdk/node.js';
 export type { NodeQtools, NodeRuntime, NodeTransport, NodeActivation, BackendHandler } from '../packages/plugin-sdk/node.js';
 

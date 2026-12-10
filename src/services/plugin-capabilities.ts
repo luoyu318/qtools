@@ -2,6 +2,7 @@ import type { PluginPermission } from '../types';
 
 export const capabilityNames: Record<string, string> = {
   'context.text': '本次文本内容', 'context.image': '选择的图片', 'context.files.selected': '选择的文件',
+  'context.paths.selected': '选择文件或目录并获取路径',
   storage: '插件独立存储', 'clipboard.readText': '读取剪贴板文本', 'clipboard.writeText': '写入剪贴板文本',
   'clipboard.readImage': '读取剪贴板图片', 'clipboard.writeImage': '写入剪贴板图片',
   'ui.notify': '显示通知', 'ui.resize': '调整插件窗口', 'shell.openUrl': '打开网页',

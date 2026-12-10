@@ -36,6 +36,33 @@ test('Node host methods preserve payloads, request options and runtime metadata'
   assert.equal(await f.sdk.ready(), null);
 });
 
+test('Node path picker forwards options and returns real paths or null without reshaping', async () => {
+  const f = fixture();
+  const paths = ['D:\\工作目录\\报告.txt', '\\\\server\\share\\other.txt'];
+  const results = [paths, ['D:\\工作目录'], null];
+  f.transport.request = (method, params, options) => {
+    f.calls.push({ method, params, options });
+    return Promise.resolve(results.shift());
+  };
+  const controller = new AbortController();
+  const onCancel = () => {};
+  const options = { signal: controller.signal, timeoutMs: 120_000, onCancel };
+  assert.deepEqual(await f.sdk.context.selectPaths({ directory: false, multiple: true }, options), paths);
+  assert.equal(f.calls[0].method, 'context.selectPaths');
+  assert.equal(f.calls[0].params.directory, false);
+  assert.equal(f.calls[0].params.multiple, true);
+  assert.equal(typeof f.calls[0].params.taskId, 'string');
+  assert.ok(f.calls[0].params.taskId);
+  assert.deepEqual(f.calls[0].options, options);
+  assert.deepEqual(await f.sdk.context.selectPaths({ directory: true }), ['D:\\工作目录']);
+  assert.equal(f.calls[1].options.timeoutMs, 300_000);
+  assert.equal(f.calls[1].params.directory, true);
+  assert.equal(await f.sdk.context.selectPaths(), null);
+  assert.deepEqual(Object.keys(f.calls[2].params), ['taskId']);
+  assert.equal(f.calls[2].options.timeoutMs, 300_000);
+  assert.equal(new Set(f.calls.map(call => call.params.taskId)).size, 3);
+});
+
 test('backend handlers and lifecycle hooks can be registered and removed', async () => {
   const f = fixture();
   const remove = f.sdk.backend.handle('double', ({ value }) => value * 2);

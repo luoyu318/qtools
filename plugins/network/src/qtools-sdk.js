@@ -183,6 +183,10 @@
       ...opts,
       timeoutMs: opts.timeoutMs ?? 300_000,
     });
+    const selectPaths = (params = {}, opts = {}) => taskCall('context.selectPaths', 'tasks.abort')(params, {
+      ...opts,
+      timeoutMs: opts.timeoutMs ?? 300_000,
+    });
 
     async function writeContextFile(ref, data, writeOptions = {}) {
       if (typeof ref !== 'string' || !ref) throw error('E_INVALID_PARAMS', 'A saved file reference is required.');
@@ -383,7 +387,7 @@
       capabilities: opts => request('plugin.capabilities', {}, opts),
       backend: { invoke: (method, params = {}, opts) => request('backend.invoke', { method, params }, opts) },
       permissions: { query: opts => request('permissions.query', {}, opts), request: (spec, opts) => request('permissions.request', spec, { timeoutMs: 300_000, ...opts }) },
-      context: { selectFiles: call('context.selectFiles'), selectImage: call('context.selectImage'), readFile: call('context.readFile'), closeFile: call('context.closeFile'), readChunks: readContextChunks, saveFile, writeFile: writeContextFile },
+      context: { selectPaths, selectFiles: call('context.selectFiles'), selectImage: call('context.selectImage'), readFile: call('context.readFile'), closeFile: call('context.closeFile'), readChunks: readContextChunks, saveFile, writeFile: writeContextFile },
       storage: { get: (key, opts) => request('storage.get', { key }, opts), set: (key, value, opts) => request('storage.set', { key, value }, opts), delete: (key, opts) => request('storage.delete', { key }, opts) },
       clipboard: { readText: opts => request('clipboard.readText', {}, opts), writeText: (text, opts) => request('clipboard.writeText', { text }, opts), readImage: opts => request('clipboard.readImage', {}, opts), writeImage: (image, opts) => request('clipboard.writeImage', image, opts) },
       ui: { notify: (message, title, opts) => request('ui.notify', { message, ...(title ? { title } : {}) }, opts), resize: call('ui.resize') },

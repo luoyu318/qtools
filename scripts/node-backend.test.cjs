@@ -227,3 +227,50 @@ test('a host that closes before init still lets the bootstrap exit cleanly', asy
   assert.equal(f.frames.some(frame => frame.kind === 'ready'), false);
   assert.equal(f.stderr.includes('must-not-load'), false);
 });
+
+test('Node native path selection preserves file, directory and cancelled results over the real bootstrap', async t => {
+  const f = await backend(t, esmImport + `
+qtools.backend.handle('pick', params => qtools.context.selectPaths(params));
+`);
+  await f.ready();
+  for (const [options, paths] of [
+    [{}, ['D:\\用户 文件夹\\文件 example.txt']],
+    [{ directory: true, multiple: true }, ['D:\\用户 文件夹', 'D:\\另一目录']],
+    [{}, null],
+  ]) {
+    const pending = f.invoke('pick', options);
+    const request = await f.next(frame => frame.kind === 'host' && frame.method === 'context.selectPaths');
+    assert.deepEqual(request.params, { ...options, taskId: request.params.taskId });
+    assert.ok(request.params.taskId);
+    f.send({ kind: 'result', id: request.id, ok: true, result: paths });
+    assert.deepEqual((await pending).result, paths);
+  }
+});
+
+test('Node native path AbortSignal and timeout abort their host tasks and ignore late paths', async t => {
+  const f = await backend(t, esmImport + `
+qtools.backend.handle('timeout', async () => {
+  try { await qtools.context.selectPaths({}, { timeoutMs: 20 }); }
+  catch (error) { return error.code; }
+});
+qtools.backend.handle('abort', async () => {
+  const controller = new AbortController();
+  const pending = qtools.context.selectPaths({ directory: true }, { signal: controller.signal });
+  controller.abort();
+  try { await pending; } catch (error) { return error.code; }
+});
+qtools.backend.handle('usable', () => 'ready');
+`);
+  await f.ready();
+  const ids = new Set();
+  for (const [method, code] of [['timeout', 'E_TIMEOUT'], ['abort', 'E_CANCELLED']]) {
+    assert.equal((await f.invoke(method)).result, code);
+    const request = await f.next(frame => frame.kind === 'host' && frame.method === 'context.selectPaths');
+    const cancel = await f.next(frame => frame.kind === 'host' && frame.method === 'tasks.abort');
+    assert.deepEqual(cancel.params, { taskId: request.params.taskId });
+    assert.equal(ids.has(request.params.taskId), false);
+    ids.add(request.params.taskId);
+    f.send({ kind: 'result', id: request.id, ok: true, result: ['D:\\late-path'] });
+  }
+  assert.equal((await f.invoke('usable')).result, 'ready');
+});

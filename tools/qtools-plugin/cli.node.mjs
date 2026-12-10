@@ -107,6 +107,50 @@ test('v1 rejects v2 permission and context declarations; manifest contract rejec
   const incompatible = copy(); incompatible.engines.qtools = '>=9.0.0'; assert.throws(() => validateManifest(incompatible, files), /requires/);
 });
 
+test('path selection declarations survive v2 and v3 package validation and are rejected by v1', async t => {
+  const declaration = { id: 'context.paths.selected', reason: 'Choose input files and processing directories' };
+  for (const manifestVersion of [2, 3]) {
+    await t.test(`v${manifestVersion}`, async child => {
+      const root = await temporary(child);
+      await initProject(root, { id: `dev.example.paths-v${manifestVersion}`, manifestVersion });
+      const manifestPath = path.join(root, 'manifest.json');
+      const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+      const declarations = manifestVersion === 2 ? 'permissions' : 'capabilities';
+      manifest[declarations].push(declaration);
+      await fs.writeFile(manifestPath, JSON.stringify(manifest));
+
+      const packaged = await pack(root);
+      const archive = validateArchive(await fs.readFile(packaged.output));
+      assert.equal(archive.manifest.manifestVersion, manifestVersion);
+      assert.deepEqual(archive.manifest[declarations].find(item => item.id === declaration.id), declaration);
+      const validated = await execute(['validate', packaged.output]);
+      assert.equal(validated.code, 0, validated.stderr);
+    });
+  }
+
+  await t.test('v1 rejects the path selection permission', async child => {
+    const root = await temporary(child);
+    await initProject(root, { manifestVersion: 2 });
+    const manifestPath = path.join(root, 'manifest.json');
+    const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+    manifest.manifestVersion = 1;
+    manifest.permissions = [declaration];
+    delete manifest.data;
+    await fs.writeFile(manifestPath, JSON.stringify(manifest));
+
+    const bytes = createZip([
+      { path: 'manifest.json', data: Buffer.from(JSON.stringify(manifest)) },
+      { path: 'dist/index.html', data: Buffer.from('<html></html>') },
+    ]);
+    assert.throws(() => validateArchive(bytes), /Unsupported v1 permission: context\.paths\.selected/);
+    const archivePath = path.join(root, 'unsupported-v1.qplugin');
+    await fs.writeFile(archivePath, bytes);
+    const validated = await execute(['validate', archivePath]);
+    assert.equal(validated.code, 1);
+    assert.match(validated.stdout + validated.stderr, /Unsupported v1 permission: context\.paths\.selected/);
+  });
+});
+
 test('source symlinks and missing local resources cannot enter packages', async t => {
   const root = await temporary(t); await initProject(root);
   await fs.appendFile(path.join(root, 'src/index.html'), '<script src="./missing.js"></script>');
