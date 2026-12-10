@@ -2,9 +2,8 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PluginPermissionDialog } from './PluginPermissionDialog';
 import { PluginManager, pluginVersionOrder } from './PluginManager';
-import type { PluginDescriptor, PluginGrant } from '../types';
+import type { PluginDescriptor } from '../types';
 
 const api = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock('../services/api', () => ({
@@ -12,22 +11,18 @@ vi.mock('../services/api', () => ({
   subscribe: async () => () => {},
 }));
 
-describe('host plugin permission controls', () => {
+describe('host plugin capability disclosure and management', () => {
   let container: HTMLDivElement;
   let root: Root;
-  const approved = vi.fn();
-  const cancelled = vi.fn();
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     api.request.mockReset().mockResolvedValue(undefined);
-    approved.mockReset().mockResolvedValue(undefined); cancelled.mockReset();
     container = document.createElement('div'); document.body.append(container); root = createRoot(container);
   });
   afterEach(async () => {
     await act(async () => { root.unmount(); });
     container.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals();
   });
-  const submit = async () => { await act(async () => { container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); }); };
   const click = async (element: Element) => { await act(async () => { (element as HTMLElement).click(); }); };
   const button = (text: string) => [...container.querySelectorAll('button')].find(element => element.textContent?.trim() === text)!;
   const openPlugin = async (id: string, tab?: string) => {
@@ -85,66 +80,41 @@ describe('host plugin permission controls', () => {
     expect(container.textContent).toContain('从第一个小工具开始');
   });
 
-  it('keeps broad filesystem access off until the user explicitly selects it', async () => {
-    await act(async () => { root.render(<PluginPermissionDialog name="example" version="1.2.3" pluginId="dev.example.plugin" packageHash={'a'.repeat(64)} permission={{ id: 'fs.read', reason: '读取用户授权范围中的文件' }} session proposed={{ kind: 'all-user-accessible' }} onApprove={approved} onCancel={cancelled} />); });
-    expect(container.querySelector('[aria-label="插件身份"]')?.textContent).toContain('dev.example.plugin版本 1.2.3包 SHA-256：' + 'a'.repeat(64));
-    expect(container.querySelector<HTMLInputElement>('input[type=radio]')!.checked).toBe(true);
-    await submit();
-    expect(approved).not.toHaveBeenCalled();
-    expect(container.querySelector('[role=alert]')?.textContent).toContain('至少一个文件');
-    await click(container.querySelectorAll('input[type=radio]')[1]);
-    await submit();
-    expect(approved).toHaveBeenCalledWith({ permission: 'fs.read', lifetime: 'once', scope: { kind: 'all-user-accessible', includeRemovable: false } });
-  });
-
-  it('preserves commas inside native selected paths', async () => {
-    api.request.mockResolvedValue(['D:\\Reports, 2026\\input.txt']);
-    await act(async () => { root.render(<PluginPermissionDialog name="example" permission={{ id: 'fs.write', reason: '保存指定目录中的处理结果' }} onApprove={approved} onCancel={cancelled} />); });
-    await click(button('选择文件'));
-    await submit();
-    expect(approved).toHaveBeenCalledWith({ permission: 'fs.write', lifetime: 'persistent', scope: { kind: 'paths', paths: ['D:\\Reports, 2026\\input.txt'], recursive: false } });
-  });
-
-  it('requires explicit native trust and preserves exact JSON argument values', async () => {
-    api.request.mockResolvedValue({ executable: 'D:\\tool.exe', sha256: 'actual-host-hash', args: ['', ' spaced ', 'with,comma'], cwd: null });
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
-    await act(async () => { root.render(<PluginPermissionDialog name="example" permission={{ id: 'process.execute', reason: '调用本地工具进行数据转换' }} session proposed={{ executable: 'D:\\tool.exe', args: ['', ' spaced ', 'with,comma'], trusted: true }} onApprove={approved} onCancel={cancelled} />); });
-    expect(container.textContent).toContain('无法将原生程序隔离');
-    await submit();
-    expect(approved).not.toHaveBeenCalled();
-    await click(container.querySelector('input[type=checkbox]')!);
-    await submit();
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('actual-host-hash'));
-    expect(approved).toHaveBeenCalledWith({ permission: 'process.execute', lifetime: 'once', scope: { executable: 'D:\\tool.exe', sha256: 'actual-host-hash', args: ['', ' spaced ', 'with,comma'], trusted: true } });
-  });
-
-  it('keeps consent visible when grant persistence fails and restores focus on dismissal', async () => {
-    approved.mockRejectedValue(new Error('Permission store unavailable'));
-    const external = document.createElement('button'); document.body.append(external); external.focus();
-    await act(async () => { root.render(<PluginPermissionDialog name="example" permission={{ id: 'storage', reason: '保存插件专用的用户设置' }} onApprove={approved} onCancel={cancelled} />); });
-    await submit();
-    expect(container.querySelector('[role=dialog]')).not.toBeNull();
-    expect(container.querySelector('[role=alert]')?.textContent).toBe('Permission store unavailable');
-    await act(async () => { container.querySelector('[role=dialog]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
-    expect(cancelled).toHaveBeenCalledOnce();
-    await act(async () => { root.render(null); });
-    expect(document.activeElement).toBe(external); external.remove();
-  });
-
-  it('renders package-pinned grants and revokes the selected grant', async () => {
+  it('displays declared and undeclared usage without offering authorization controls', async () => {
     const plugin: PluginDescriptor = {
-      id: 'dev.example.plugin', manifestVersion: 2, version: '1.0.0', name: 'Example', description: '', publisher: '',
-      enabled: true, packageHash: 'new-package', commands: [], grantedPermissions: ['fs.read'],
-      permissions: [{ id: 'fs.read', reason: '读取用户授权的本地文件' }],
+      id: 'dev.example.plugin', manifestVersion: 3, version: '1.0.0', name: 'Example', description: '', publisher: '',
+      enabled: true, packageHash: 'new-package', commands: [], grantedPermissions: [], backend: 'backend.mjs',
+      permissions: [{ id: 'fs.read', reason: '读取本地文件' }],
+      capabilities: [{ id: 'network.request', reason: '联网查询' }, { id: 'fs.read', reason: '整理输入文件' }],
     };
-    const grant: PluginGrant = { grantId: 'grant-one', pluginId: plugin.id, packageHash: 'old-package', permission: 'fs.read', scope: { kind: 'paths', paths: ['D:\\example.txt'] }, lifetime: 'persistent', revision: 1, createdAt: Date.now() };
-    api.request.mockImplementation(async (method: string) => method === 'list_plugins' ? [plugin] : method === 'list_plugin_grants' ? [grant] : undefined);
+    api.request.mockImplementation(async (method: string) => {
+      if (method === 'list_plugins') return [plugin];
+      if (method === 'plugin_diagnostics') return {
+        capabilityMode: 'unrestricted',
+        capabilities: [
+          { permission: 'fs.read', declared: true, count: 2, lastUsedAt: 1796820000000, lastResult: 'OK' },
+          { permission: 'clipboard.readText', declared: false, count: 1, lastUsedAt: 1796820000001, lastResult: 'OK' },
+        ],
+        audit: [{ method: 'clipboard.readText', permission: 'clipboard.readText', declared: false, code: 'OK', source: 'node', time: 1796820000001 }],
+      };
+      return [];
+    });
     await act(async () => { root.render(<PluginManager notify={vi.fn()} />); });
-    await openPlugin(plugin.id, '权限与范围');
-    expect(container.textContent).toContain('插件已更新，需要重新授权');
-    expect(container.textContent).toContain('D:\\\\example.txt');
-    await click(button('撤销'));
-    expect(api.request).toHaveBeenCalledWith('revoke_plugin_grant', { grantId: 'grant-one' });
+    await openPlugin(plugin.id, '能力披露');
+    const declared = container.querySelector(`[aria-label="${plugin.name}能力声明"]`)!;
+    const observed = container.querySelector(`[aria-label="${plugin.name}宿主能力使用记录"]`)!;
+    expect(declared.querySelectorAll('.plugin-installed-permissions-row')).toHaveLength(2);
+    expect(declared.textContent).toContain('整理输入文件');
+    expect(declared.textContent).toContain('完整的本机 Node 执行能力');
+    expect(observed.textContent).toContain('2 次');
+    expect(observed.textContent).toContain('clipboard.readText');
+    expect(observed.textContent).toContain('未声明');
+    expect(observed.textContent).toContain('Node · OK');
+    expect(container.querySelector('[role="switch"]')).not.toBeNull();
+    expect(declared.querySelector('input, button, select')).toBeNull();
+    expect(api.request.mock.calls.some(([method]) => ['list_plugin_grants', 'grant_plugin_permission', 'set_plugin_permissions', 'revoke_plugin_grant'].includes(method))).toBe(false);
+    await click(button('刷新记录'));
+    expect(api.request.mock.calls.filter(([method]) => method === 'plugin_diagnostics')).toHaveLength(2);
   });
 
   it('cancels a real task by host identity and deletes saved credential metadata', async () => {
@@ -161,7 +131,7 @@ describe('host plugin permission controls', () => {
     expect(container.textContent).toContain('network.download');
     await click(button('取消任务'));
     expect(api.request).toHaveBeenCalledWith('cancel_plugin_task', { pluginId: plugin.id, taskId: 'task-one' });
-    await click(button('权限与范围'));
+    await click(button('能力披露'));
     await click(button('管理服务凭据'));
     expect(container.textContent).toContain('service-key');
     expect(container.textContent).toContain('https://example.com');

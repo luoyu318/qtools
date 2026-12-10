@@ -88,6 +88,19 @@ describe('Settings shortcut drag integration', () => {
     expect(labels).toContain('插件管理');
   });
 
+  it('opens the fixed Gitee project repository from the About page', async () => {
+    api.request.mockImplementation(async (command: string) => {
+      if (command === 'list_entries') return [];
+      if (command === 'open_project_repository') return undefined;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await render();
+    await click(button('数据与关于'));
+    expect(container.querySelector('.about-repository-link svg')).not.toBeNull();
+    await click(button('在 Gitee 查看'));
+    expect(api.request).toHaveBeenCalledWith('open_project_repository');
+  });
+
   it('keeps file name search off by default and saves the setting when enabled', async () => {
     await render();
     await click(button('搜索'));

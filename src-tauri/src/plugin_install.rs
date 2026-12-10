@@ -147,7 +147,8 @@ impl Install {
         let stage = root.join(&transaction.journal.stage);
         fs::create_dir(&stage).map_err(|e| e.to_string())?;
         let written = (|| {
-            for (relative, bytes) in &package.files {
+            for (relative, source) in &package.files {
+                plugin::validate_package_path(relative)?;
                 if Path::new(relative)
                     .components()
                     .any(|c| !matches!(c, Component::Normal(_)))
@@ -158,14 +159,22 @@ impl Install {
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
+                let metadata = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
+                if !metadata.is_file() || metadata.file_type().is_symlink() {
+                    return Err("插件解压资源不是普通文件。".to_string());
+                }
+                let mut source_file = fs::File::open(source).map_err(|e| e.to_string())?;
                 let mut file = fs::OpenOptions::new()
                     .create_new(true)
                     .write(true)
                     .open(target)
                     .map_err(|e| e.to_string())?;
-                file.write_all(bytes)
-                    .and_then(|_| file.sync_all())
-                    .map_err(|e| e.to_string())?;
+                let copied =
+                    std::io::copy(&mut source_file, &mut file).map_err(|e| e.to_string())?;
+                if copied != metadata.len() || copied > plugin::MAX_FILE_BYTES {
+                    return Err("插件解压资源大小异常。".to_string());
+                }
+                file.sync_all().map_err(|e| e.to_string())?;
                 drop(file);
             }
             fs::write(stage.join(".qtools-package-sha256"), &package.package_hash)
@@ -352,11 +361,35 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         let manifest: plugin::ManifestV1 = serde_json::from_str(r#"{"manifestVersion":2,"id":"dev.example.test","version":"1.0.0","name":"test","engines":{"qtools":"*"},"entry":"index.html","contributes":{"commands":[{"id":"test","title":"Test","keywords":["test"]}]}}"#).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("index.html"), b"new").unwrap();
+        fs::create_dir_all(directory.path().join("backend/node_modules/pkg")).unwrap();
+        fs::write(
+            directory.path().join("backend/index.mjs"),
+            b"export default 1",
+        )
+        .unwrap();
+        fs::write(
+            directory.path().join("backend/node_modules/pkg/index.js"),
+            b"module.exports = 1",
+        )
+        .unwrap();
         let package = plugin::ValidatedPackage {
             manifest,
             package_hash: "a".repeat(64),
-            files: HashMap::from([("index.html".into(), b"new".to_vec())]),
-            unpacked_bytes: 3,
+            files: HashMap::from([
+                ("index.html".into(), directory.path().join("index.html")),
+                (
+                    "backend/index.mjs".into(),
+                    directory.path().join("backend/index.mjs"),
+                ),
+                (
+                    "backend/node_modules/pkg/index.js".into(),
+                    directory.path().join("backend/node_modules/pkg/index.js"),
+                ),
+            ]),
+            unpacked_bytes: 3 + 16 + 19,
+            directory,
         };
         (
             root,
@@ -392,6 +425,18 @@ mod tests {
             fs::read_to_string(root.join(&package.manifest.id).join("index.html")).unwrap(),
             "new"
         );
+        assert_eq!(
+            fs::read_to_string(root.join(&package.manifest.id).join("backend/index.mjs")).unwrap(),
+            "export default 1"
+        );
+        assert_eq!(
+            fs::read_to_string(
+                root.join(&package.manifest.id)
+                    .join("backend/node_modules/pkg/index.js")
+            )
+            .unwrap(),
+            "module.exports = 1"
+        );
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();
     }
@@ -423,6 +468,19 @@ mod tests {
         package.manifest.version = "0.9.0".into();
         assert!(compare_version(installed.as_ref(), &package, false, true).is_err());
         assert!(compare_version(installed.as_ref(), &package, true, false).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn install_rejects_unsafe_file_map_paths_before_writing_outside_stage() {
+        let (root, _db, mut package) = fixture();
+        package.files.insert(
+            "../outside.txt".into(),
+            package.directory.path().join("index.html"),
+        );
+        assert!(Install::prepare(&package, &root, None).is_err());
+        assert!(!root.parent().unwrap().join("outside.txt").exists());
+        assert!(fs::read_dir(&root).unwrap().next().is_none());
         fs::remove_dir_all(root).unwrap();
     }
 

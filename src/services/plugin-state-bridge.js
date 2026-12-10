@@ -214,7 +214,7 @@
     if (event.source !== window.parent || !event.data || event.ports.length !== 1) return;
     if (event.data.type === 'qtools:init') {
       event.ports[0].addEventListener('message', message => {
-        if (!['qtools.plugin/1', 'qtools.plugin/2'].includes(message.data?.protocol) || message.data.event !== 'host.activate') return;
+        if (!['qtools.plugin/1', 'qtools.plugin/2', 'qtools.plugin/3'].includes(message.data?.protocol) || message.data.event !== 'host.activate') return;
         // A microtask checkpoint may run between separate event listeners. Wait
         // for the next task so every listener for this activation has finished.
         setTimeout(() => {

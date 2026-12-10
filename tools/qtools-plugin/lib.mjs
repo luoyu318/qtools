@@ -3,11 +3,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import semver from 'semver';
+import { spawn } from 'node:child_process';
 
-export const HOST_VERSION = '0.2.0';
-export const LIMITS = Object.freeze({ package: 25 * 1024 * 1024, unpacked: 20 * 1024 * 1024, file: 4 * 1024 * 1024, files: 256, manifest: 128 * 1024 });
+export const HOST_VERSION = '0.4.0';
+export const NODE_VERSION = '24.13.0';
+export const LIMITS = Object.freeze({ package: 256 * 1024 * 1024, unpacked: 1024 * 1024 * 1024, file: 256 * 1024 * 1024, files: 32768, manifest: 128 * 1024 });
 export const V1_PERMISSIONS = Object.freeze(['context.text', 'clipboard.readText', 'storage', 'ui.notify', 'shell.openUrl']);
-export const V2_PERMISSIONS = Object.freeze([...V1_PERMISSIONS, 'context.image', 'context.files.selected', 'clipboard.readImage', 'clipboard.writeText', 'clipboard.writeImage', 'ui.resize', 'network.request', 'network.private', 'credentials.use', 'fs.read', 'fs.write', 'fs.delete', 'fs.watch', 'fs.network', 'process.execute']);
+export const V2_PERMISSIONS = Object.freeze([...V1_PERMISSIONS, 'context.image', 'context.files.selected', 'clipboard.readImage', 'clipboard.writeText', 'clipboard.writeImage', 'ui.dialog', 'context.files.save', 'notifications.system', 'ui.resize', 'network.request', 'network.private', 'credentials.use', 'fs.read', 'fs.write', 'fs.delete', 'fs.watch', 'fs.network', 'process.execute']);
 const reserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const fail = message => { throw new Error(message); };
 const length = value => [...value].length;
@@ -22,19 +24,20 @@ const text = (value, max, label, min = 0) => {
 const unique = (values, label) => { if (new Set(values).size !== values.length) fail(`${label} contains duplicates.`); };
 
 export function packagePath(value) {
-  if (typeof value !== 'string' || !value || value.length > 240 || !/^[A-Za-z0-9._/-]+$/.test(value) || value.startsWith('/') || value.split('/').some(part => !part || part === '.' || part === '..' || /[. ]$/.test(part) || reserved.test(part))) fail(`Unsafe package path: ${String(value)}.`);
+  if (typeof value !== 'string' || !value || value.length > 240 || !/^[A-Za-z0-9_@.+~!$&'(),;=\[\]{}% -]+(?:\/[A-Za-z0-9_@.+~!$&'(),;=\[\]{}% -]+)*$/.test(value) || value.startsWith('/') || value.split('/').some(part => !part || part === '.' || part === '..' || /[. ]$/.test(part) || reserved.test(part))) fail(`Unsafe package path: ${String(value)}.`);
   return value;
 }
 
 export function validateManifest(manifest, fileNames, hostVersion = HOST_VERSION) {
-  fields(manifest, ['manifestVersion', 'id', 'version', 'name', 'description', 'publisher', 'engines', 'entry', 'icon', 'contributes', 'permissions', 'data'], 'manifest');
-  if (![1, 2].includes(manifest.manifestVersion)) fail('manifestVersion must be 1 or 2.');
+  const v3 = manifest?.manifestVersion === 3;
+  fields(manifest, ['manifestVersion', 'id', 'version', 'name', 'description', 'publisher', 'engines', 'entry', 'icon', 'contributes', 'permissions', 'data', ...(v3 ? ['backend', 'lifecycle', 'capabilities', 'resources'] : [])], 'manifest');
+  if (![1, 2, 3].includes(manifest.manifestVersion)) fail('manifestVersion must be 1, 2 or 3.');
   if (typeof manifest.id !== 'string' || manifest.id.length < 5 || manifest.id.length > 128 || !/^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+$/.test(manifest.id) || reserved.test(manifest.id)) fail('Plugin id must be a lower-case reverse-domain id.');
   if (typeof manifest.version !== 'string' || !semver.valid(manifest.version, { loose: false }) || manifest.version.startsWith('v') || manifest.version.length > 64) fail('version must be strict SemVer.');
   text(manifest.name, 64, 'name', 1);
   if (manifest.description !== undefined) text(manifest.description, 240, 'description');
   if (manifest.publisher !== undefined) text(manifest.publisher, 80, 'publisher');
-  fields(manifest.engines, ['qtools'], 'engines');
+  fields(manifest.engines, v3 ? ['qtools', 'node'] : ['qtools'], 'engines');
   text(manifest.engines.qtools, 128, 'engines.qtools', 1);
   // Rust semver accepts comma-separated comparisons and caret/tilde requirements.
   // Restrict unsupported npm-only OR, hyphen, and x ranges rather than accepting
@@ -45,12 +48,42 @@ export function validateManifest(manifest, fileNames, hostVersion = HOST_VERSION
   const nodeRange = comparisons.map(term => /^\d/.test(term) ? `^${term}` : term).join(' ');
   if (!semver.validRange(nodeRange)) fail('engines.qtools is not a valid SemVer requirement.');
   if (!semver.satisfies(hostVersion, nodeRange)) fail(`Plugin requires Qtools ${range}; validation host is ${hostVersion}.`);
-  packagePath(manifest.entry);
-  if (!manifest.entry.toLowerCase().endsWith('.html') || !fileNames.has(manifest.entry)) fail('entry must reference an existing package HTML file.');
+  if (!v3 || manifest.entry) {
+    packagePath(manifest.entry);
+    if (!manifest.entry.toLowerCase().endsWith('.html') || !fileNames.has(manifest.entry)) fail('entry must reference an existing package HTML file.');
+  }
+  if (v3) {
+    if (manifest.entry !== undefined && typeof manifest.entry !== 'string') fail('entry must be a string.');
+    if (manifest.backend !== undefined) {
+      packagePath(manifest.backend);
+      if (!/\.(?:mjs|cjs|js)$/.test(manifest.backend) || !fileNames.has(manifest.backend)) fail('backend must reference an existing .mjs, .cjs or .js package file.');
+    }
+    if (!manifest.entry && !manifest.backend) fail('Declare a UI entry or a Node backend.');
+    if (manifest.lifecycle !== undefined && !['on-demand', 'persistent'].includes(manifest.lifecycle)) fail('lifecycle must be on-demand or persistent.');
+    if (manifest.lifecycle === 'persistent' && !manifest.backend) fail('persistent lifecycle requires a backend.');
+    if (manifest.engines.node !== undefined) {
+      text(manifest.engines.node, 128, 'engines.node', 1);
+      const nodeRequirement = manifest.engines.node.split(',').map(term => term.trim()).join(' ');
+      if (!semver.validRange(nodeRequirement) || !semver.satisfies(NODE_VERSION, nodeRequirement)) fail('engines.node must support the bundled Node 24 runtime.');
+    }
+    if (manifest.resources !== undefined) {
+      if (!Array.isArray(manifest.resources) || manifest.resources.length > 64) fail('resources must contain up to 64 package paths.');
+      unique(manifest.resources, 'resources');
+      for (const resource of manifest.resources) packagePath(resource);
+    }
+    const capabilities = manifest.capabilities ?? [];
+    if (!Array.isArray(capabilities) || capabilities.length > 128) fail('Declare up to 128 capabilities.');
+    unique(capabilities.map(capability => capability?.id), 'capabilities');
+    for (const capability of capabilities) {
+      fields(capability, ['id', 'reason'], 'capability');
+      if (typeof capability.id !== 'string' || !/^[a-zA-Z][a-zA-Z0-9._-]{0,95}$/.test(capability.id)) fail('Invalid capability id.');
+      text(capability.reason, 200, `capability ${capability.id} reason`, 1);
+    }
+  }
   if (manifest.icon !== undefined && !fileNames.has(packagePath(manifest.icon))) fail('icon file is missing.');
   fields(manifest.contributes, ['commands'], 'contributes');
   const commands = manifest.contributes.commands;
-  if (!Array.isArray(commands) || !commands.length || commands.length > 32) fail('Declare 1–32 commands.');
+  if (!Array.isArray(commands) || (!v3 && !commands.length) || commands.length > 32) fail(v3 ? 'Declare 0–32 commands.' : 'Declare 1–32 commands.');
   const permissions = manifest.permissions ?? [];
   if (!Array.isArray(permissions) || permissions.length > (manifest.manifestVersion === 1 ? 16 : 32)) fail('Too many permissions.');
   unique(permissions.map(permission => permission?.id), 'permissions');
@@ -62,7 +95,7 @@ export function validateManifest(manifest, fileNames, hostVersion = HOST_VERSION
   }
   const declares = id => permissions.some(permission => permission.id === id);
   if (manifest.data !== undefined) {
-    if (manifest.manifestVersion !== 2 || !declares('storage')) fail('data requires manifest v2 and storage permission.');
+    if (manifest.manifestVersion === 1) fail('data requires manifest v2 or v3.');
     fields(manifest.data, ['version', 'compatibleVersions'], 'data');
     const validVersion = version => Number.isInteger(version) && version > 0 && version <= 2147483647;
     if (!validVersion(manifest.data.version)) fail('data.version must be a positive 32-bit integer.');
@@ -87,33 +120,83 @@ export function validateManifest(manifest, fileNames, hostVersion = HOST_VERSION
       if (!Array.isArray(extensions) || extensions.length > 24 || extensions.some(extension => typeof extension !== 'string' || extension.length > 16 || !/^\.[a-zA-Z0-9][a-zA-Z0-9._+-]*$/.test(extension))) fail('Invalid accepted file extensions.');
       unique(mimes, 'textMimeTypes'); unique(extensions, 'fileExtensions');
       if (accepts.image !== undefined && typeof accepts.image !== 'boolean') fail('accepts.image must be boolean.');
-      if (mimes.length && !declares('context.text')) fail('Accepted text requires context.text.');
       if (manifest.manifestVersion === 1 && (accepts.image || extensions.length)) fail('v1 supports text context only.');
-      if (accepts.image && !declares('context.image')) fail('Accepted image requires context.image.');
-      if (extensions.length && !declares('context.files.selected')) fail('Accepted files require context.files.selected.');
     }
   }
   return manifest;
 }
 
-async function walk(directory, prefix = '') {
+async function walk(directory, prefix = '', { dependency = false } = {}) {
   const result = [];
   for (const item of (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
+    if (dependency && ['node_modules', '.git'].includes(item.name)) continue;
     const relative = prefix ? `${prefix}/${item.name}` : item.name;
     const fullPath = path.join(directory, item.name);
     const metadata = await fs.lstat(fullPath);
     if (item.isSymbolicLink() || metadata.isSymbolicLink()) fail(`Symbolic links are not allowed: ${relative}.`);
     packagePath(relative);
-    if (item.isDirectory()) result.push(...await walk(fullPath, relative));
+    if (item.isDirectory()) result.push(...await walk(fullPath, relative, { dependency }));
     else if (item.isFile()) {
-      if (metadata.size > LIMITS.file) fail(`Package file exceeds 4 MiB: ${relative}.`);
+      if (metadata.size > LIMITS.file) fail(`Package file exceeds 256 MiB: ${relative}.`);
       result.push({ path: relative, data: await fs.readFile(fullPath) });
     } else fail(`Unsupported filesystem item: ${relative}.`);
   }
   return result;
 }
 
+async function productionDependencies(root) {
+  const packageFile = path.join(root, 'package.json');
+  const project = JSON.parse(await fs.readFile(packageFile, 'utf8').catch(error => { if (error.code === 'ENOENT') return '{}'; throw error; }));
+  const files = [];
+  const included = new Set();
+  const resolveDependency = async (from, name) => {
+    if (!/^(?:@[a-zA-Z0-9._-]+\/)?[a-zA-Z0-9._-]+$/.test(name)) fail(`Invalid dependency name: ${name}.`);
+    let directory = from;
+    while (true) {
+      const candidate = path.join(directory, 'node_modules', ...name.split('/'));
+      if (await fs.stat(path.join(candidate, 'package.json')).then(item => item.isFile()).catch(() => false)) return fs.realpath(candidate);
+      const parent = path.dirname(directory);
+      if (directory === parent) return null;
+      directory = parent;
+    }
+  };
+  const add = async (from, name, destination, optional, ancestors = new Set()) => {
+    const source = await resolveDependency(from, name);
+    if (!source) { if (optional) return; fail(`Production dependency ${name} is missing. Run npm ci on the build machine before packing.`); }
+    if (ancestors.has(source)) return;
+    const key = `${source}\0${destination}`;
+    if (included.has(key)) return;
+    included.add(key);
+    const metadata = JSON.parse(await fs.readFile(path.join(source, 'package.json'), 'utf8'));
+    // A workspace package link is materialized as ordinary archive files. Links
+    // inside packages remain rejected, so installations need no symlink support.
+    files.push(...await walk(source, destination, { dependency: true }));
+    const nextAncestors = new Set([...ancestors, source]);
+    const optionalNames = new Set(Object.keys(metadata.optionalDependencies ?? {}));
+    for (const dependency of Object.keys({ ...metadata.dependencies, ...metadata.optionalDependencies }).sort()) {
+      await add(source, dependency, `${destination}/node_modules/${dependency}`, optionalNames.has(dependency), nextAncestors);
+    }
+  };
+  const optionalNames = new Set(Object.keys(project.optionalDependencies ?? {}));
+  for (const name of Object.keys({ ...project.dependencies, ...project.optionalDependencies }).sort()) await add(root, name, `node_modules/${name}`, optionalNames.has(name));
+  return files;
+}
+
 export async function build(root) {
+  const projectPackage = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8').catch(error => { if (error.code === 'ENOENT') return '{}'; throw error; }));
+  // An explicit build command owns its output. Do not replace a framework build
+  // with the legacy static-file copier or recursively invoke this CLI.
+  const command = projectPackage.qtools?.build;
+  if (command !== undefined) {
+    if (typeof command !== 'string' || !command.trim()) fail('package.json qtools.build must be a command string.');
+    const child = spawn(command, { cwd: root, stdio: 'inherit', shell: true, windowsHide: true });
+    const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', value => resolve(value)); });
+    if (code !== 0) fail(`Plugin build failed with exit code ${code}.`);
+    return true;
+  }
+  // Framework projects opt out of the legacy copier simply by owning a build
+  // script. They can point qtools.build at that script to run it automatically.
+  if (projectPackage.scripts?.build && !/qtools-plugin(?:\.mjs)?["']?\s+build|bin[\\/]qtools-plugin\.mjs["']?\s+build/.test(projectPackage.scripts.build)) return false;
   const source = path.join(root, 'src');
   try { const sourceMetadata = await fs.lstat(source); if (sourceMetadata.isSymbolicLink() || !sourceMetadata.isDirectory()) fail('src must be a real directory, not a symbolic link.'); }
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
@@ -146,19 +229,40 @@ export async function readProject(root, { hostVersion = HOST_VERSION, buildSourc
   const files = [{ path: 'manifest.json', data: manifestData }];
   const readme = await fs.readFile(path.join(root, 'README.md')).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
   if (readme) files.push({ path: 'README.md', data: readme });
-  const dist = await walk(path.join(root, 'dist'), 'dist');
-  files.push(...dist);
+  const addPath = async relative => {
+    packagePath(relative);
+    let fullPath = root;
+    for (const part of relative.split('/')) {
+      fullPath = path.join(fullPath, part);
+      if ((await fs.lstat(fullPath)).isSymbolicLink()) fail(`Symbolic links are not allowed: ${relative}.`);
+    }
+    const metadata = await fs.lstat(fullPath);
+    if (metadata.isDirectory()) files.push(...await walk(fullPath, relative));
+    else if (metadata.isFile()) files.push({ path: relative, data: await fs.readFile(fullPath) });
+    else fail(`Unsupported package resource: ${relative}.`);
+  };
+  const includes = new Set();
+  if (await fs.stat(path.join(root, 'dist')).then(item => item.isDirectory()).catch(() => false)) includes.add('dist');
+  if (manifest.manifestVersion === 3) {
+    if (manifest.backend) includes.add(manifest.backend.split('/')[0]);
+    for (const resource of manifest.resources ?? []) includes.add(resource);
+    for (const filename of ['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'LICENSE', 'NOTICE']) {
+      if (await fs.stat(path.join(root, filename)).then(item => item.isFile()).catch(() => false)) includes.add(filename);
+    }
+  }
+  for (const relative of includes) if (![...includes].some(other => other !== relative && relative.startsWith(`${other}/`))) await addPath(relative);
+  if (manifest.manifestVersion === 3 && manifest.backend) files.push(...await productionDependencies(root));
   if (manifest.icon && !manifest.icon.startsWith('dist/')) {
     packagePath(manifest.icon);
     let current = root;
     for (const component of manifest.icon.split('/')) { current = path.join(current, component); if ((await fs.lstat(current)).isSymbolicLink()) fail('Icon path cannot contain symbolic links.'); }
-    files.push({ path: manifest.icon, data: await fs.readFile(current) });
+    if (!files.some(file => file.path === manifest.icon)) files.push({ path: manifest.icon, data: await fs.readFile(current) });
   }
   validateFiles(files);
   validateManifest(manifest, new Set(files.map(file => file.path)), hostVersion);
   // Validate local static references; remote scripts/styles bypass reproducible
   // packaging and are blocked by the host, so report them during development.
-  for (const file of files.filter(file => /\.html$/i.test(file.path))) {
+  for (const file of files.filter(file => /\.html$/i.test(file.path) && !file.path.startsWith('node_modules/'))) {
     const html = file.data.toString('utf8');
     for (const match of html.matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']/gi)) {
       const reference = match[1];
@@ -172,16 +276,16 @@ export async function readProject(root, { hostVersion = HOST_VERSION, buildSourc
 }
 
 function validateFiles(files) {
-  if (!files.length || files.length > LIMITS.files) fail('Package must contain 1–256 files.');
+  if (!files.length || files.length > LIMITS.files) fail('Package must contain 1–32768 files.');
   const seen = new Set(); let total = 0;
   for (const file of files) {
     packagePath(file.path);
     const folded = file.path.toLowerCase();
     if (seen.has(folded)) fail(`Duplicate/case-conflicting package path: ${file.path}.`);
     seen.add(folded);
-    if (file.data.length > LIMITS.file) fail(`Package file exceeds 4 MiB: ${file.path}.`);
+    if (file.data.length > LIMITS.file) fail(`Package file exceeds 256 MiB: ${file.path}.`);
     total += file.data.length;
-    if (total > LIMITS.unpacked) fail('Unpacked package exceeds 20 MiB.');
+    if (total > LIMITS.unpacked) fail('Unpacked package exceeds 1 GiB.');
   }
 }
 
@@ -208,7 +312,7 @@ export function createZip(files) {
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(centralSize, 12); end.writeUInt32LE(offset, 16);
   const result = Buffer.concat([...local, ...central, end]);
-  if (result.length > LIMITS.package) fail('Compressed package exceeds 25 MiB.');
+  if (result.length > LIMITS.package) fail('Compressed package exceeds 256 MiB.');
   return result;
 }
 
@@ -226,7 +330,7 @@ export function validateArchive(bytes, hostVersion = HOST_VERSION) {
     const flags = bytes.readUInt16LE(cursor + 8); const method = bytes.readUInt16LE(cursor + 10); const crc = bytes.readUInt32LE(cursor + 16); const packedSize = bytes.readUInt32LE(cursor + 20); const size = bytes.readUInt32LE(cursor + 24);
     const nameLength = bytes.readUInt16LE(cursor + 28); const extraLength = bytes.readUInt16LE(cursor + 30); const commentLength = bytes.readUInt16LE(cursor + 32); const external = bytes.readUInt32LE(cursor + 38); const localOffset = bytes.readUInt32LE(cursor + 42);
     if (flags & 1 || ![0, 8].includes(method) || size > LIMITS.file || ((external >>> 16) & 0xf000) === 0xa000 || cursor + 46 + nameLength + extraLength + commentLength > end) fail('Unsupported or oversized ZIP entry.');
-    total += size; if (total > LIMITS.unpacked) fail('Unpacked package exceeds 20 MiB.');
+    total += size; if (total > LIMITS.unpacked) fail('Unpacked package exceeds 1 GiB.');
     const nameBytes = bytes.subarray(cursor + 46, cursor + 46 + nameLength); const name = new TextDecoder('utf8', { fatal: true }).decode(nameBytes);
     cursor += 46 + nameLength + extraLength + commentLength;
     const trimmed = name.endsWith('/') ? name.slice(0, -1) : name; packagePath(trimmed);
@@ -251,7 +355,7 @@ export function validateArchive(bytes, hostVersion = HOST_VERSION) {
 }
 
 export async function pack(root, options = {}) {
-  const project = await readProject(root, options); const archive = createZip(project.files);
+  const project = await readProject(root, { ...options, buildSource: options.buildSource ?? true }); const archive = createZip(project.files);
   validateArchive(archive, options.hostVersion || HOST_VERSION);
   const output = path.resolve(options.output || path.join(root, `${project.manifest.id}-${project.manifest.version}.qplugin`));
   if (!output.endsWith('.qplugin')) fail('Output file must use .qplugin extension.');

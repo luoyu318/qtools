@@ -319,15 +319,14 @@ it('keeps both installation entries and the actual local install flow usable dur
   const firstPreview = reviewDialog()!;
   expect(firstPreview).not.toBeNull();
   expect(button('确认更新').disabled).toBe(false);
-  await click(firstPreview.querySelectorAll<HTMLInputElement>('.plugin-permissions input')[1]);
-  expect(firstPreview.querySelectorAll<HTMLInputElement>('.plugin-permissions input')[1].checked).toBe(true);
+  expect(firstPreview.querySelector('.plugin-permissions')!.textContent).toContain('network.request');
+  expect(firstPreview.querySelector('.plugin-permissions input')).toBeNull();
   await click(button('取消'));
   expect(reviewDialog()).toBeNull();
   await selectPackage();
   const secondPreview = reviewDialog()!;
-  await click(secondPreview.querySelectorAll<HTMLInputElement>('.plugin-permissions input')[1]);
   await click(button('确认更新'));
-  expect(api.request).toHaveBeenCalledWith('install_plugin', expect.objectContaining({ grantedPermissions: ['storage', 'network.request'] }));
+  expect(api.request).toHaveBeenCalledWith('install_plugin', expect.objectContaining({ grantedPermissions: [] }));
   expect(button('取消').disabled).toBe(true);
   await act(async () => finishCheck(snapshot));
   expect(reviewDialog()).toBe(secondPreview);
@@ -538,13 +537,13 @@ it('online installation preserves old grant selection and requires explicit sour
   expect(workspace.scrollTop).toBe(193);
   expect(review.textContent).toContain(snapshot.repository.url);
   expect(review.textContent).toContain(candidate.releaseNotes);
-  const permissions = [...review.querySelectorAll<HTMLInputElement>('.plugin-permissions input')];
-  expect(permissions.map(input => input.checked)).toEqual([true, false]);
+  expect(review.querySelectorAll('.plugin-permissions .plugin-permission')).toHaveLength(2);
+  expect(review.querySelector('.plugin-permissions input')).toBeNull();
   expect(button('确认更新').disabled).toBe(true);
   await click(review.querySelector<HTMLInputElement>('.plugin-repository-review input[type="checkbox"]')!);
   expect(button('确认更新').disabled).toBe(false);
   await click(button('确认更新'));
-  expect(api.request).toHaveBeenCalledWith('install_repository_plugin', expect.objectContaining({ repositoryUrl: snapshot.repository.url, pluginId: installed.id, expectedHash: candidate.packageHash, grantedPermissions: ['storage'], confirmSourceChange: true }));
+  expect(api.request).toHaveBeenCalledWith('install_repository_plugin', expect.objectContaining({ repositoryUrl: snapshot.repository.url, pluginId: installed.id, expectedHash: candidate.packageHash, grantedPermissions: [], confirmSourceChange: true }));
   expect(api.request.mock.calls.some(([command]) => command === 'install_plugin')).toBe(false);
   expect(reviewDialog()).toBeNull();
   expect(button('仓库订阅').getAttribute('aria-pressed')).toBe('true');
@@ -592,7 +591,7 @@ it('dismisses a repository preview with cancel or Escape and restores focus on t
   expect(api.request.mock.calls.some(([command]) => command === 'install_repository_plugin')).toBe(false);
 });
 
-it('locks repository confirmation while installing and preserves source and grants for retry after failure', async () => {
+it('locks repository confirmation while installing and preserves source and disclosure for retry after failure', async () => {
   let reject!: (reason: Error) => void;
   let attempts = 0;
   mockManager(async () => {
@@ -603,39 +602,36 @@ it('locks repository confirmation while installing and preserves source and gran
   await click(button('查看更新并关联'));
   const dialog = reviewDialog()!;
   const source = dialog.querySelector<HTMLInputElement>('.plugin-repository-review input')!;
-  const permissions = [...dialog.querySelectorAll<HTMLInputElement>('.plugin-permissions input')];
+  const disclosure = dialog.querySelector('.plugin-permissions')!.textContent;
   await click(source);
-  await click(permissions[1]);
   const confirm = button('确认更新');
   await click(confirm);
   expect(source.disabled).toBe(true);
-  expect(permissions.every(input => input.disabled)).toBe(true);
   const close = dialog.querySelector<HTMLButtonElement>('[aria-label="关闭安装预览"]')!;
   expect(close.disabled).toBe(true);
   expect(button('取消').disabled).toBe(true);
   expect(confirm.disabled).toBe(true);
   await click(source);
-  await click(permissions[0]);
   await click(close);
   await click(button('取消'));
   await click(confirm);
   await pressEscape();
   expect(reviewDialog()).toBe(dialog);
   expect(source.checked).toBe(true);
-  expect(permissions.map(input => input.checked)).toEqual([true, true]);
+  expect(dialog.querySelector('.plugin-permissions')!.textContent).toBe(disclosure);
   expect(attempts).toBe(1);
 
   await act(async () => reject(new Error('网络连接已中断')));
   expect(reviewDialog()).toBe(dialog);
   expect(source.checked).toBe(true);
-  expect(permissions.map(input => input.checked)).toEqual([true, true]);
+  expect(dialog.querySelector('.plugin-permissions')!.textContent).toBe(disclosure);
   expect(button('确认更新').disabled).toBe(false);
   expect(notify).toHaveBeenCalledWith(expect.stringContaining('网络连接已中断'));
   await click(button('确认更新'));
   const calls = api.request.mock.calls.filter(([command]) => command === 'install_repository_plugin');
   expect(calls).toHaveLength(2);
   expect(calls[0][1]).toEqual(calls[1][1]);
-  expect(calls[1][1]).toMatchObject({ repositoryUrl: snapshot.repository.url, pluginId: installed.id, expectedHash: candidate.packageHash, grantedPermissions: ['storage', 'network.request'], confirmSourceChange: true });
+  expect(calls[1][1]).toMatchObject({ repositoryUrl: snapshot.repository.url, pluginId: installed.id, expectedHash: candidate.packageHash, grantedPermissions: [], confirmSourceChange: true });
   expect(reviewDialog()).toBeNull();
   expect(button('仓库订阅').getAttribute('aria-pressed')).toBe('true');
 });

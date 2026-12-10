@@ -1,12 +1,12 @@
 {
-  "manifestVersion": 2,
+  "manifestVersion": 3,
   "id": "dev.qtools.example.native-tool",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "name": "插件可信本机工具示例",
   "description": "明确选择程序、argv 与工作目录；程序具有当前用户权限。",
   "publisher": "Qtools examples",
   "engines": {
-    "qtools": ">=0.2.0, <1.0.0"
+    "qtools": ">=0.4.0, <1.0.0"
   },
   "entry": "dist/index.html",
   "contributes": {
@@ -22,10 +22,10 @@
       }
     ]
   },
-  "permissions": [
+  "capabilities": [
     {
       "id": "process.execute",
-      "reason": "仅在用户完全信任并确认后执行指定本机程序，程序具有当前用户权限"
+      "reason": "运行输入路径指定的程序和参数，程序具有当前用户权限"
     }
   ]
 }

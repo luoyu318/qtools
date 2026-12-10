@@ -1,114 +1,50 @@
 # 工具链与清单
 
-## 版本与来源
+当前源码快照面向 Qtools、SDK、CLI 0.4.0。CLI 需要 Node >=20；用户机器由宿主提供固定 Node 24 运行时。技能附带 `assets/tooling/qtools-plugin-sdk-0.4.0.tgz` 和 `assets/tooling/qtools-plugin-0.4.0.tgz`，可脱离仓库开发 v3 插件。包尚未发布公共 npm registry 时，同时使用这两个本地压缩包，不使用会自动下载的 npx 命令。
 
-此技能的工具包和合同快照来自 Qtools 仓库提交 `2c0d2bd`，SDK/CLI/宿主版本为 `0.2.0`，CLI 需要 Node.js 20 或更新版本。两个 npm 包尚未发布到公共 registry；不要用会自动下载的 `npx qtools-plugin` 代替本地工具。
+## 仓库内开发
 
-技能目录内：
-
-- `assets/tooling/qtools-plugin-sdk-0.2.0.tgz`：`@qtools/plugin-sdk`。
-- `assets/tooling/qtools-plugin-0.2.0.tgz`：`qtools-plugin`。
-- `references/sdk-api.d.ts`：原始 `packages/plugin-sdk/index.d.ts` 快照。
-- `references/manifest-v2.schema.json`：原始 `docs/schemas/qtools-plugin-v2.schema.json` 快照。
-
-在 Qtools 仓库工作时以对应版本的 `tools/qtools-plugin/`、`packages/plugin-sdk/`、`docs/plugins/developer-guide.md` 为依据。维护技能时同步工具包、类型、Schema 和本文版本，并重新跑仓库外开发验证；不要只更新版本说明。
-
-## 路线一：已有 Qtools 仓库
-
-确认所在位置确实包含 `tools/qtools-plugin/bin/qtools-plugin.mjs` 和 `packages/plugin-sdk/package.json`。不要把示例绝对路径或某台电脑的位置写死。
-
-在仓库根目录运行；依赖已经可用时无需再次安装：
+仓库尚未发布公共 npm 包时，先从当前源码生成本地 SDK/CLI 压缩包，再给 hybrid 或 node 项目安装生产 SDK 和开发 CLI。可以从仓库根目录执行：
 
 ```powershell
-npm ci
-npm run plugin -- init ../my-plugin --id dev.example.my-plugin --name 我的插件
-npm run plugin -- test ../my-plugin
-npm run plugin -- validate ../my-plugin --host-version 0.2.0
-npm run plugin -- pack ../my-plugin --out ../my-plugin.qplugin --host-version 0.2.0
+npm pack --workspace @qtools/plugin-sdk --pack-destination .\releases\0.4.0\developer-tools
+npm pack --workspace qtools-plugin --pack-destination .\releases\0.4.0\developer-tools
+npm run plugin -- init ..\my-plugin --template hybrid --id dev.example.my-plugin
 ```
 
-`--out` 相对 CLI 当前工作目录解析。新增插件也可放在用户指定的项目目录，不必放进宿主仓库。
+随后按下一节在项目 package.json 中一次性指定两个本地包并安装，SDK/CLI 路径换成刚生成的 tarball。这样不会在安装第一个包时尝试从 registry 查找另一个尚未发布的包。
 
-## 路线二：只持有此技能
+## 只持有此技能
 
-在任务目录内创建专用工具目录，把两个本地压缩包一起安装，避免 CLI 去 registry 寻找尚未发布的 SDK。下面假设当前目录是任务目录，`$skillRoot` 已根据实际技能位置设置为绝对路径：
+在仓库外的任务目录执行。`$skillRoot` 设为本技能实际绝对路径；`$projectRoot` 必须不存在或为空。先把工具包安装到独立目录，再创建项目：
 
 ```powershell
+$skillRoot = 'C:/path/to/qtools-plugin-dev'
 $toolRoot = Join-Path (Get-Location) 'qtools-dev-tools'
-New-Item -ItemType Directory -Path $toolRoot -Force | Out-Null
-npm install --prefix "$toolRoot" --save-dev --no-audit --no-fund `
-  "$skillRoot/assets/tooling/qtools-plugin-sdk-0.2.0.tgz" `
-  "$skillRoot/assets/tooling/qtools-plugin-0.2.0.tgz"
-if ($LASTEXITCODE -ne 0) { throw 'Qtools tooling installation failed' }
+$projectRoot = Join-Path (Get-Location) 'my-plugin'
+$sdkPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-sdk-0.4.0.tgz').Replace('\', '/')
+$cliPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-0.4.0.tgz').Replace('\', '/')
+npm install --prefix "$toolRoot" --ignore-scripts --no-audit --no-fund "$sdkPackage" "$cliPackage"
 $pluginCli = Join-Path $toolRoot 'node_modules/qtools-plugin/bin/qtools-plugin.mjs'
-node "$pluginCli" init ./my-plugin --id dev.example.my-plugin --name 我的插件
-node "$pluginCli" test ./my-plugin
-node "$pluginCli" validate ./my-plugin --host-version 0.2.0
-node "$pluginCli" pack ./my-plugin --out ./my-plugin.qplugin --host-version 0.2.0
+node "$pluginCli" init "$projectRoot" --template hybrid --id dev.example.my-plugin
+
+npm --prefix "$projectRoot" pkg set "dependencies.@qtools/plugin-sdk=file:$sdkPackage" "devDependencies.qtools-plugin=file:$cliPackage"
+npm install --prefix "$projectRoot" --ignore-scripts --no-audit --no-fund
+npm run --prefix "$projectRoot" build
+npm run --prefix "$projectRoot" validate
+npm run --prefix "$projectRoot" pack
+node "$pluginCli" validate "$projectRoot/dev.example.my-plugin-0.1.0.qplugin"
+Get-FileHash -Algorithm SHA256 "$projectRoot/dev.example.my-plugin-0.1.0.qplugin"
 ```
 
-路径包含空格时保持引号。类 Unix shell 使用同样的 npm/node 命令及其原生路径写法。安装工具会按 npm 依赖需要使用缓存或下载 `semver`，不等于已验证离线安装；离线环境需要已有依赖缓存。
+每一步成功后再执行下一步。npm 仍可能从 registry 或缓存安装 semver，此流程不承诺无缓存离线安装。hybrid/node 把 SDK 保留在 dependencies、CLI 放在 devDependencies；安装其他依赖或运行其构建脚本按插件实际需要处理。向别人移交源码时，把 file: 路径换成对方可访问的 tarball，并保留可移植的本地 `qtools-plugin` npm scripts。
 
-`init` 仅接受不存在或空的目标目录；不要先在目标里安装 npm 包再初始化。已有插件不再次 init。
+`ui` 模板使用静态 UI，`hybrid` 使用 UI + Node，`node` 使用无界面的持久后台。init 只创建空项目和模板文件；后台模板可以在安装 SDK 前初始化。旧插件不重新 init。validate/pack 需要已安装的生产 SDK，并且只把生产依赖放入插件归档。UI 模板生成的 npm scripts 可能包含初始化工具的绝对路径，交付源码前改为 `qtools-plugin build .`、`qtools-plugin validate .` 等本地 bin 命令。
 
-## 实际 CLI
+## 清单与构建行为
 
-```text
-qtools-plugin init <directory> [--id dev.example.tool] [--name Name]
-qtools-plugin build [directory]
-qtools-plugin validate [directory|file.qplugin] [--host-version 0.2.0]
-qtools-plugin pack [directory] [--out file.qplugin] [--host-version 0.2.0]
-qtools-plugin test [directory]
-qtools-plugin dev [directory] [--port 0] [--once]
-```
+v3 清单：entry 可选 HTML，backend 可选 .mjs/.cjs/.js，二者至少一个。lifecycle 为 on-demand/persistent，后者要求 backend。contributes.commands 可为空以支持无界面后台。engines.qtools/node 使用 Rust 兼容的逗号比较式。capabilities 是 [{id,reason}]，仅用于展示，不阻止调用。resources 列出额外包内目录/文件；CLI 纳入 backend 目录、生产 dependencies、package.json/lock、LICENSE/NOTICE，不交付开发依赖。
 
-`test` 在插件根目录发现 Node test runner 测试文件；常用 `*.test.mjs` 或 `*.test.js`，不能把 Vitest 文件交给它。已有测试框架使用项目自己的命令。
+validate 只读；pack/dev 构建一次。默认静态项目复制 src 到 dist；框架项目通过 package.json 的 qtools.build 配置真实构建命令。不要把未经编译的 TS/JSX 当作浏览器产物，也不要让静态 copier 重写已有框架 dist。
 
-`build` 复制 `src/`；有 src 时 validate/pack/dev 也会覆盖 `dist/`。源码放进版本控制，dist 可重建。普通脚本通过 `<script src="./qtools-sdk.js"></script>` 再加载业务脚本；不要直接放入带裸 npm import 的模块或未经编译的 TS/JSX。
-
-`dev` 仅在 `127.0.0.1` 提供低权限预览，源码修改后重新校验/打包。`--port 0` 为随机端口；`--once` 启动后立即关闭，用于检查启动链路。不要让一次性验收留下长期运行的服务器。
-
-模板 npm scripts 嵌入当前 CLI 绝对路径，本机可直接运行 `npm test` / `npm run validate` / `npm run pack`。向别人交付源码时，在目标环境把两个工具包安装为该项目开发依赖，并改为 `qtools-plugin validate .` 等本地 bin 命令；记录可复现安装步骤，不保留作者电脑路径。
-
-## 清单的最小结构
-
-这是使用文本与插件独立存储的 v2 示例；按实际用途删除或添加字段：
-
-```json
-{
-  "manifestVersion": 2,
-  "id": "dev.example.my-plugin",
-  "version": "0.1.0",
-  "name": "我的插件",
-  "engines": { "qtools": ">=0.2.0, <1.0.0" },
-  "entry": "dist/index.html",
-  "contributes": {
-    "commands": [{
-      "id": "main",
-      "title": "我的插件",
-      "keywords": ["my-plugin", "示例"],
-      "accepts": { "textMimeTypes": ["text/plain"] }
-    }]
-  },
-  "permissions": [
-    { "id": "context.text", "reason": "读取用户明确交给本次插件命令的文本" },
-    { "id": "storage", "reason": "只保存本插件的编辑偏好和设置" }
-  ],
-  "data": { "version": 1, "compatibleVersions": [] }
-}
-```
-
-字段约束：
-
-- 插件 ID 为小写反向域名；命令 ID 为稳定的小写短 ID；软件版本严格 SemVer。
-- `engines.qtools` 使用 Rust 兼容的逗号比较式，不能使用 npm 的 `||`、hyphen range 或 x range。
-- `permissions` 为 `{id,reason}` 对象数组；reason 为 8–200 字符，写真实用途。
-- `accepts.textMimeTypes` 要求 `context.text`；`fileExtensions` 要求 `context.files.selected`；`image:true` 要求 `context.image`。扩展名形如 `.json`。
-- `data` 只允许 v2 + `storage`；删除 storage 时也删除 data。该版本描述持久数据格式，独立于插件软件版本和窗口快照版本。
-- 未知属性被拒绝；不要自行添加 `main`、`activationEvents`、权限通配符等其他平台字段。
-- 包内路径使用 ASCII 相对路径，禁止绝对路径、反斜线、设备名、`.`/`..`、符号链接、大小写冲突。界面文字可以用中文，路径限制不限制显示内容。
-- 包含 manifest、dist、可选 README 和声明图标。包压缩后最多 25 MiB、解压后 20 MiB、256 文件、单文件 4 MiB、manifest 128 KiB。不要把 node_modules、密钥或工作数据放入 dist。
-
-Schema 是结构参考，CLI 继续校验版本、资源引用、权限关联和 ZIP。不能只靠 JSON Schema 声称安装可用。
-
-维护旧 v1 时，manifestVersion 和 SDK protocol 分别为 `1`、`qtools.plugin/1`，权限仅限 `context.text`、`storage`、`clipboard.readText`、`ui.notify`、`shell.openUrl`，没有 data 或文件/图片接受声明。不能在 v1 清单里直接添加 v2 能力；需要这些功能时将最低宿主版本和协议一并升级。
+安全相对包路径支持 @scope/npm，拒绝路径穿越、设备名、反斜线、冒号、符号链接、大小写冲突和尾点/空格。预算为压缩 256 MiB、解压 1 GiB、单文件 256 MiB、32768 文件、manifest 128 KiB。完整指南见仓库 docs/plugins/developer-guide.md，精确类型见 sdk-api.d.ts/node-api.d.ts，结构见 manifest-v3.schema.json。

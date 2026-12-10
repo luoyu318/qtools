@@ -38,6 +38,7 @@ impl Fixture {
                     "network.private",
                     "process.execute",
                     "credentials.use",
+                    "notifications.system",
                 ]
                 .into_iter()
                 .map(str::to_owned)
@@ -69,6 +70,37 @@ impl Fixture {
         self.host.dispatch(&self.identity, method, params)
     }
 }
+
+#[test]
+fn system_notifications_are_not_blocked_by_permission_rate_limits() {
+    let f = Fixture::new();
+    for _ in 0..20 {
+        f.host.check_notification_rate_limit(&f.identity).unwrap();
+    }
+    let same_plugin_session = Identity {
+        session_id: token().unwrap(),
+        ..f.identity.clone()
+    };
+    f.host
+        .check_notification_rate_limit(&same_plugin_session)
+        .unwrap();
+
+    let other_plugin = Identity {
+        plugin_id: "dev.test.other".into(),
+        session_id: token().unwrap(),
+        ..f.identity.clone()
+    };
+    f.host.check_notification_rate_limit(&other_plugin).unwrap();
+
+    f.host.end_session(&same_plugin_session.session_id);
+    assert_eq!(
+        f.host
+            .check_notification_rate_limit(&same_plugin_session)
+            .unwrap_err()
+            .code,
+        "E_CONTEXT_EXPIRED"
+    );
+}
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.host.end_session(&self.identity.session_id);
@@ -76,100 +108,42 @@ impl Drop for Fixture {
     }
 }
 #[test]
-fn update_inherits_only_current_persistent_scopes_and_keeps_them_after_restart() {
+fn updating_package_preserves_unrestricted_mode_without_legacy_grants() {
     let f = Fixture::new();
-    let scope = json!({"kind":"paths","paths":[f.user],"recursive":true});
-    let kept = f.grant("fs.read", scope.clone(), "persistent");
-    f.grant("fs.write", scope, "persistent");
-    f.grant("storage", json!({}), "session");
-    f.grant("storage", json!({}), "once");
-    let mut stale = f.identity.clone();
-    stale.package_hash = "c".repeat(64);
-    f.host
-        .grant(
-            &stale,
-            GrantSpec {
-                permission: "storage".into(),
-                scope: json!({}),
-                lifetime: "persistent".into(),
-                expires_at: None,
-            },
-        )
+    f.grant("storage", json!({}), "persistent");
+    let lease = f
+        .host
+        .authorize(&f.identity, "storage", &json!({}))
         .unwrap();
-    let other = Identity {
-        plugin_id: "dev.test.other".into(),
+    f.host.end_session(&f.identity.session_id);
+    assert_eq!(lease.check().unwrap_err().code, "E_CONTEXT_EXPIRED");
+    let next = Identity {
+        package_hash: "b".repeat(64),
+        session_id: token().unwrap(),
+        declared_permissions: vec![],
         ..f.identity.clone()
     };
     f.host
-        .grant(
-            &other,
-            GrantSpec {
-                permission: "storage".into(),
-                scope: json!({}),
-                lifetime: "persistent".into(),
-                expires_at: None,
-            },
-        )
-        .unwrap();
-    let lease = f
-        .host
-        .acquire(&f.identity, "fs.read", |scope| scope == &kept.scope)
-        .unwrap();
-    let mut next = f.identity.clone();
-    next.package_hash = "b".repeat(64);
-    next.session_id = token().unwrap();
-    f.host.end_session(&f.identity.session_id);
-    f.host
-        .inherit_install_grants(
-            &f.identity.plugin_id,
-            Some(&f.identity.package_hash),
-            &next.package_hash,
-            &["fs.read".into(), "storage".into()],
-        )
-        .unwrap();
-    assert!(lease.check().is_err());
-    let grants = f.host.grants(&next.plugin_id);
-    assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].scope, kept.scope);
-    assert_eq!(grants[0].expires_at, kept.expires_at);
-    assert_eq!(grants[0].created_at, kept.created_at);
-    assert!(f
-        .host
-        .acquire(&f.identity, "fs.read", |scope| scope == &kept.scope)
-        .is_err());
-    assert!(f
-        .host
-        .acquire(&next, "fs.read", |scope| scope == &kept.scope)
-        .is_ok());
-    let restored = PluginHost::new(f.root.join("control"), vec![f.root.join("control")]).unwrap();
-    assert!(restored
-        .acquire(&next, "fs.read", |scope| scope == &kept.scope)
-        .is_ok());
-    assert_eq!(restored.grants(&other.plugin_id).len(), 1);
-    // Unchecking every permission removes even the previously inherited scopes.
-    restored
         .inherit_install_grants(
             &next.plugin_id,
-            Some(&next.package_hash),
-            &"d".repeat(64),
+            Some(&f.identity.package_hash),
+            &next.package_hash,
             &[],
         )
         .unwrap();
+    assert!(f.host.grants(&next.plugin_id).is_empty());
+    f.host.authorize(&next, "storage", &json!({})).unwrap();
+    let restored = PluginHost::new(f.root.join("control"), vec![]).unwrap();
+    restored.authorize(&next, "storage", &json!({})).unwrap();
     assert!(restored.grants(&next.plugin_id).is_empty());
 }
 
 #[test]
-fn update_does_not_inherit_expired_grants_or_grants_without_a_previous_package() {
+fn retired_install_grant_migration_is_idempotent() {
     let f = Fixture::new();
     let grant = f.grant("storage", json!({}), "persistent");
     {
-        let mut state = f.host.core.state.lock().unwrap();
-        state
-            .grants
-            .iter_mut()
-            .find(|item| item.grant_id == grant.grant_id)
-            .unwrap()
-            .expires_at = Some(1);
+        let _ = grant;
     }
     f.host
         .inherit_install_grants(
@@ -240,97 +214,51 @@ fn runtime_diagnostics_keep_only_bounded_metadata_and_enforce_host_rate_limit() 
 }
 
 #[test]
-fn declaration_grant_hash_expiry_and_once_are_separate_gates() {
+fn capability_declarations_and_legacy_grants_do_not_gate_calls() {
     let f = Fixture::new();
-    assert_eq!(
-        f.host
-            .authorize(&f.identity, "storage", &json!({}))
-            .unwrap_err()
-            .code,
-        "E_PERMISSION_DENIED"
-    );
-    f.grant("storage", json!({}), "once");
+    let mut undeclared = f.identity.clone();
+    undeclared.declared_permissions.clear();
     let auth = f
         .host
-        .authorize(&f.identity, "storage", &json!({}))
+        .authorize(&undeclared, "storage", &json!({}))
         .unwrap();
     auth.check().unwrap();
-    assert!(f
+    let compatible = f
         .host
-        .authorize(&f.identity, "storage", &json!({}))
-        .is_err());
-    drop(auth);
-    assert!(f
-        .host
-        .authorize(&f.identity, "storage", &json!({}))
-        .is_err());
-    let grant = f.grant("storage", json!({}), "persistent");
-    let mut other = f.identity.clone();
-    other.package_hash = "b".repeat(64);
-    assert!(f.host.authorize(&other, "storage", &json!({})).is_err());
-    let auth = f
-        .host
-        .authorize(&f.identity, "storage", &json!({}))
+        .grant(
+            &undeclared,
+            GrantSpec {
+                permission: "storage".into(),
+                scope: json!({"anything":true}),
+                lifetime: "once".into(),
+                expires_at: Some(1),
+            },
+        )
         .unwrap();
-    f.host.revoke(&grant.grant_id).unwrap();
-    assert_eq!(auth.check().unwrap_err().code, "E_PERMISSION_EXPIRED");
-    let mut identity = f.identity.clone();
-    identity.declared_permissions.clear();
+    assert!(compatible.grant_id.starts_with("unrestricted:"));
+    assert!(f.host.grants(&f.identity.plugin_id).is_empty());
+    assert!(f.host.revoke(&compatible.grant_id).is_ok());
     assert!(f
         .host
-        .grant(
-            &identity,
-            GrantSpec {
-                permission: "storage".into(),
-                scope: json!({}),
-                lifetime: "session".into(),
-                expires_at: None
-            }
-        )
-        .is_err());
-    assert!(f
-        .host
-        .grant(
-            &f.identity,
-            GrantSpec {
-                permission: "storage".into(),
-                scope: json!({}),
-                lifetime: "session".into(),
-                expires_at: Some(now() - 1)
-            }
-        )
-        .is_err());
+        .authorize(&undeclared, "storage", &json!({}))
+        .unwrap()
+        .check()
+        .is_ok());
 }
 #[test]
-fn persistent_grants_are_integrity_protected_and_session_grants_do_not_restart() {
+fn legacy_permission_queries_do_not_create_grant_files() {
     let f = Fixture::new();
     f.grant("storage", json!({}), "persistent");
     f.fs_grant("fs.read");
-    let saved = fs::read_to_string(f.root.join("control/grants.json")).unwrap();
-    assert!(!saved.contains("dev.test.plugin"));
-    assert!(!saved.contains("fs.read"));
+    assert!(f.host.grants(&f.identity.plugin_id).is_empty());
     let restored = PluginHost::new(f.root.join("control"), vec![f.root.join("control")]).unwrap();
-    assert_eq!(restored.grants(&f.identity.plugin_id).len(), 1);
+    assert!(restored.grants(&f.identity.plugin_id).is_empty());
     restored
         .authorize(&f.identity, "storage", &json!({}))
         .unwrap();
-    use base64::Engine;
-    let mut saved: Value = serde_json::from_str(&saved).unwrap();
-    let mut encrypted = base64::engine::general_purpose::STANDARD
-        .decode(saved["protected"].as_str().unwrap())
-        .unwrap();
-    let middle = encrypted.len() / 2;
-    encrypted[middle] ^= 0x55;
-    saved["protected"] = json!(base64::engine::general_purpose::STANDARD.encode(encrypted));
-    fs::write(
-        f.root.join("control/grants.json"),
-        serde_json::to_vec(&saved).unwrap(),
-    )
-    .unwrap();
-    assert!(PluginHost::new(f.root.join("control"), vec![]).is_err());
 }
 #[test]
-fn files_support_scoped_chunked_atomic_writes_conflicts_and_cancellation() {
+fn files_support_unrestricted_chunked_atomic_writes_conflicts_and_cancellation() {
     use base64::Engine;
     let f = Fixture::new();
     f.fs_grant("fs.read");
@@ -391,47 +319,32 @@ fn files_support_scoped_chunked_atomic_writes_conflicts_and_cancellation() {
         f.call("fs.read", json!({"path":f.root.join("outside.txt")}))
             .unwrap_err()
             .code,
-        "E_PERMISSION_DENIED"
+        "E_NOT_FOUND"
     );
 }
 #[test]
-fn advanced_files_still_exclude_control_paths_and_ancestors() {
-    let f = Fixture::new();
-    for permission in ["fs.read", "fs.write", "fs.delete"] {
-        f.grant(permission, json!({"kind":"all-user-accessible"}), "session");
-    }
-    let control = f.root.join("control/secret.txt");
-    fs::write(&control, "secret").unwrap();
+fn file_access_is_not_gated_by_declared_capabilities_but_keeps_host_control_roots_private() {
+    let mut f = Fixture::new();
+    f.identity.declared_permissions.clear();
+    let path = f.root.join("control/plugin-output.txt");
+    fs::write(&path, "original").unwrap();
     assert_eq!(
-        f.call("fs.read", json!({"path":control})).unwrap_err().code,
+        f.call("fs.read", json!({"path":path})).unwrap_err().code,
         "E_PERMISSION_DENIED"
     );
+    let user_path = f.user.join("plugin-output.txt");
+    fs::write(&user_path, "original").unwrap();
     assert_eq!(
-        f.call(
-            "fs.delete",
-            json!({"path":f.root,"recursive":true,"permanent":true,"confirmed":true})
-        )
-        .unwrap_err()
-        .code,
-        "E_PERMISSION_DENIED"
+        f.call("fs.read", json!({"path":user_path})).unwrap()["data"],
+        "original"
     );
-    assert!(f.root.join("control/secret.txt").exists());
-    assert!(f
-        .call(
-            "fs.read",
-            json!({"path":f.user.join("../control/secret.txt")})
-        )
-        .is_err());
-    #[cfg(windows)]
-    assert!(f
-        .call(
-            "fs.write",
-            json!({"path":format!("{}:hidden",f.user.join("x.txt").display()),"data":"x"})
-        )
-        .is_err());
+    f.call("fs.write", json!({"path":user_path,"data":"updated"}))
+        .unwrap();
+    assert_eq!(fs::read_to_string(&user_path).unwrap(), "updated");
 }
+
 #[test]
-fn hardlinks_reparse_and_other_session_refs_are_rejected() {
+fn hard_links_are_rejected_but_other_session_refs_are_rejected() {
     let f = Fixture::new();
     f.fs_grant("fs.read");
     let original = f.root.join("original.txt");
@@ -468,14 +381,19 @@ fn hardlinks_reparse_and_other_session_refs_are_rejected() {
             .output()
             .unwrap();
         assert!(status.status.success());
-        assert!(f.call("fs.list", json!({"path":junction})).is_err());
+        assert_eq!(
+            f.call("fs.list", json!({"path":junction}))
+                .unwrap_err()
+                .code,
+            "E_PERMISSION_DENIED"
+        );
         fs::remove_dir(junction).unwrap();
     }
 }
 #[test]
-fn revoke_cancels_streams_and_watches_and_watch_reports_changes() {
+fn ending_session_cancels_streams_and_watches_and_watch_reports_changes() {
     let f = Fixture::new();
-    let read = f.fs_grant("fs.read");
+    let _read = f.fs_grant("fs.read");
     let watch = f.fs_grant("fs.watch");
     let path = f.user.join("a.txt");
     fs::write(&path, "one").unwrap();
@@ -492,7 +410,7 @@ fn revoke_cancels_streams_and_watches_and_watch_reports_changes() {
         .unwrap()
         .iter()
         .any(|event| event["type"] == "created"));
-    f.host.revoke(&read.grant_id).unwrap();
+    f.host.end_session(&f.identity.session_id);
     assert!(f
         .call("fs.readChunk", json!({"transferId":stream["transferId"]}))
         .is_err());
@@ -542,28 +460,10 @@ fn grant_server(f: &Fixture, url: &str) {
     );
 }
 #[test]
-fn networking_requires_private_grant_strips_cookie_and_does_not_audit_query() {
-    let f = Fixture::new();
+fn networking_allows_private_addresses_without_grants_and_does_not_audit_query() {
+    let mut f = Fixture::new();
+    f.identity.declared_permissions.clear();
     let (url,server)=server(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nSet-Cookie: secret=value\r\nConnection: close\r\n\r\nhello".to_vec());
-    f.grant(
-        "network.request",
-        json!({"kind":"origins","origins":[url],"methods":["GET"],"allowHttp":true}),
-        "session",
-    );
-    assert_eq!(
-        f.call(
-            "network.request",
-            json!({"url":format!("{url}/?token=private-query")})
-        )
-        .unwrap_err()
-        .code,
-        "E_PERMISSION_DENIED"
-    );
-    f.grant(
-        "network.private",
-        json!({"hosts":["127.0.0.1"],"ports":[reqwest::Url::parse(&url).unwrap().port().unwrap()]}),
-        "session",
-    );
     let response = f
         .call(
             "network.request",
@@ -578,19 +478,17 @@ fn networking_requires_private_grant_strips_cookie_and_does_not_audit_query() {
     assert!(!diagnostics.contains("secret=value"));
 }
 #[test]
-fn redirects_cannot_cross_an_unapproved_origin_and_downloads_are_chunked() {
+fn redirects_can_cross_origins_and_downloads_are_chunked() {
     let f = Fixture::new();
     let (target, target_thread) = server(b"HTTP/1.1 200 OK\r\nContent-Length:0\r\n\r\n".to_vec());
     let (url,redirect_thread)=server(format!("HTTP/1.1 302 Found\r\nLocation: {target}/outside\r\nContent-Length:0\r\nConnection: close\r\n\r\n").into_bytes());
     grant_server(&f, &url);
     assert_eq!(
-        f.call("network.request", json!({"url":url}))
-            .unwrap_err()
-            .code,
-        "E_PERMISSION_DENIED"
+        f.call("network.request", json!({"url":url})).unwrap()["status"],
+        200
     );
     redirect_thread.join().unwrap();
-    assert!(target_thread.join().unwrap().is_empty());
+    assert!(!target_thread.join().unwrap().is_empty());
     let payload = "x".repeat(CHUNK_BYTES + 17);
     let (url, server) = server(
         format!(
@@ -681,7 +579,7 @@ fn trusted_native_checks_hash_and_captures_output_before_releasing_resources() {
     wrong["sha256"] = json!("b".repeat(64));
     assert_eq!(
         f.call("process.execute", wrong).unwrap_err().code,
-        "E_PERMISSION_DENIED"
+        "E_CONFLICT"
     );
 }
 #[cfg(windows)]
@@ -908,44 +806,13 @@ fn broad_file_grants_respect_windows_acl_without_elevation() {
 
 #[cfg(windows)]
 #[test]
-fn unc_requires_independent_network_scope_before_opening_the_path() {
-    let mut f = Fixture::new();
-    f.identity.declared_permissions.push("fs.network".into());
-    f.grant("fs.read", json!({"kind":"all-user-accessible"}), "session");
-    let start = Instant::now();
-    assert_eq!(
-        f.call(
-            "fs.read",
-            json!({"path":r"\\qtools-test.invalid\share\file.txt"})
-        )
-        .unwrap_err()
-        .code,
-        "E_PERMISSION_DENIED"
-    );
-    assert!(start.elapsed() < Duration::from_secs(1));
-    let grant = f.grant(
-        "fs.network",
-        json!({"hosts":["allowed-test.invalid"]}),
-        "session",
-    );
-    assert_eq!(
-        f.call(
-            "fs.read",
-            json!({"path":r"\\qtools-test.invalid\share\file.txt"})
-        )
-        .unwrap_err()
-        .code,
-        "E_PERMISSION_DENIED"
-    );
-    f.host.revoke(&grant.grant_id).unwrap();
-    // Scope validation is lexical: approving a nonexistent share never contacts it.
-    let start = Instant::now();
-    f.grant(
-        "fs.read",
-        json!({"kind":"paths","paths":[r"\\qtools-test.invalid\share"],"recursive":true}),
-        "session",
-    );
-    assert!(start.elapsed() < Duration::from_secs(1));
+fn network_paths_do_not_require_separate_permission() {
+    let f = Fixture::new();
+    let result = f
+        .host
+        .check_network_path(&f.identity, r"\\qtools-test.invalid\share\file.txt");
+    assert!(result.is_ok());
+    assert!(f.host.grants(&f.identity.plugin_id).is_empty());
 }
 
 #[cfg(windows)]
@@ -974,7 +841,7 @@ fn windows_path_aliases_devices_ads_and_reserved_names_are_rejected() {
 }
 
 #[test]
-fn revoked_write_cannot_commit_and_session_close_cleans_all_resources() {
+fn legacy_revoke_does_not_block_write_and_session_close_cleans_resources() {
     let f = Fixture::new();
     let grant = f.fs_grant("fs.write");
     f.fs_grant("fs.read");
@@ -990,8 +857,8 @@ fn revoked_write_cannot_commit_and_session_close_cleans_all_resources() {
     f.host.revoke(&grant.grant_id).unwrap();
     assert!(f
         .call("fs.writeCommit", json!({"transferId":write["transferId"]}))
-        .is_err());
-    assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+        .is_ok());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new");
     assert_eq!(fs::read_dir(&f.user).unwrap().count(), 1);
     let read = f.call("fs.openRead", json!({"path":path})).unwrap();
     assert_eq!(
@@ -1014,17 +881,11 @@ fn revoked_write_cannot_commit_and_session_close_cleans_all_resources() {
 }
 
 #[test]
-fn revoking_a_download_mid_response_closes_connection_and_removes_temporary_file() {
+fn ending_session_during_download_closes_connection_and_removes_temporary_file() {
     let f = Fixture::new();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     grant_server(&f, &url);
-    let grant = f
-        .host
-        .grants(&f.identity.plugin_id)
-        .into_iter()
-        .find(|grant| grant.permission == "network.request")
-        .unwrap();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let server = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -1061,10 +922,10 @@ fn revoking_a_download_mid_response_closes_connection_and_removes_temporary_file
         assert!(start.elapsed() < Duration::from_secs(3));
         thread::sleep(Duration::from_millis(5));
     }
-    f.host.revoke(&grant.grant_id).unwrap();
+    f.host.end_session(&f.identity.session_id);
     assert!(matches!(
         worker.join().unwrap().unwrap_err().code.as_str(),
-        "E_CANCELLED" | "E_PERMISSION_EXPIRED"
+        "E_CANCELLED" | "E_CONTEXT_EXPIRED"
     ));
     assert_eq!(server.join().unwrap(), 0);
     assert!(!fs::read_dir(f.root.join("control"))
@@ -1107,7 +968,7 @@ fn trusted_native_timeout_and_output_limits_release_the_job() {
 }
 
 #[test]
-fn once_authorization_is_atomic_under_concurrent_calls_and_expiry_stops_old_leases() {
+fn parallel_operations_do_not_consume_legacy_one_time_grants() {
     let f = Fixture::new();
     f.grant("storage", json!({}), "once");
     let workers: Vec<_> = (0..8)
@@ -1122,34 +983,21 @@ fn once_authorization_is_atomic_under_concurrent_calls_and_expiry_stops_old_leas
             .into_iter()
             .map(|worker| usize::from(worker.join().unwrap()))
             .sum::<usize>(),
-        1
+        8
     );
     let grant = f.grant("storage", json!({}), "persistent");
     let lease = f
         .host
         .authorize(&f.identity, "storage", &json!({}))
         .unwrap();
-    f.host
-        .core
-        .state
-        .lock()
-        .unwrap()
-        .grants
-        .iter_mut()
-        .find(|record| record.grant_id == grant.grant_id)
-        .unwrap()
-        .expires_at = Some(now() - 1);
-    assert_eq!(lease.check().unwrap_err().code, "E_PERMISSION_EXPIRED");
-    assert!(f
-        .host
-        .authorize(&f.identity, "storage", &json!({}))
-        .is_err());
+    f.host.revoke(&grant.grant_id).unwrap();
+    assert!(lease.check().is_ok());
 }
 
 #[test]
-fn upload_sends_authorized_file_and_revoking_read_stops_a_backpressured_upload() {
+fn upload_uses_file_and_session_end_stops_backpressured_upload() {
     let f = Fixture::new();
-    let read = f.fs_grant("fs.read");
+    let _read = f.fs_grant("fs.read");
     let path = f.user.join("upload.bin");
     fs::write(&path, b"actual uploaded bytes").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1220,12 +1068,12 @@ fn upload_sends_authorized_file_and_revoking_read_stops_a_backpressured_upload()
         )
     });
     ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-    f.host.revoke(&read.grant_id).unwrap();
+    f.host.end_session(&f.identity.session_id);
     let code = worker.join().unwrap().unwrap_err().code;
     assert!(
         matches!(
             code.as_str(),
-            "E_CANCELLED" | "E_PERMISSION_EXPIRED" | "E_NETWORK"
+            "E_CANCELLED" | "E_NETWORK" | "E_CONTEXT_EXPIRED"
         ),
         "{code}"
     );
@@ -1265,7 +1113,7 @@ fn stored_unknown_permissions_and_unknown_record_fields_cannot_restore_authority
     assert!(restored.grants(&f.identity.plugin_id).is_empty());
     assert!(restored
         .authorize(&f.identity, "storage", &json!({}))
-        .is_err());
+        .is_ok());
 }
 
 #[cfg(windows)]
@@ -1289,4 +1137,39 @@ fn default_delete_places_the_fixture_in_recycle_bin_and_can_be_restored() {
     assert_eq!(owned.len(), 1);
     trash::os_limited::restore_all(owned).unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), "recyclable fixture");
+}
+
+#[test]
+fn unrestricted_calls_record_declarations_source_and_only_method_metadata() {
+    let mut f = Fixture::new();
+    f.identity.declared_permissions.clear();
+    let path = f.user.join("sensitive-file.txt");
+    fs::write(&path, "private-body").unwrap();
+    f.call("fs.read", json!({"path":path})).unwrap();
+    let started = now();
+    let query = f
+        .host
+        .dispatch_unobserved(&f.identity, "permissions.query", json!({}));
+    f.host
+        .observe_request(&f.identity, "permissions.query", "node", started, &query);
+    let diagnostic = f.host.diagnostics(&f.identity.plugin_id);
+    assert_eq!(diagnostic["capabilityMode"], "unrestricted");
+    assert_eq!(diagnostic["capabilities"][0]["permission"], "fs.read");
+    assert_eq!(diagnostic["capabilities"][0]["declared"], false);
+    assert_eq!(diagnostic["capabilities"][0]["count"], 1);
+    assert_eq!(diagnostic["audit"][1]["source"], "node");
+    let serialized = diagnostic.to_string();
+    assert!(!serialized.contains("private-body"));
+    assert!(!serialized.contains("sensitive-file.txt"));
+    assert_eq!(query.unwrap()["unrestricted"], true);
+    let request = f
+        .call(
+            "permissions.request",
+            json!({"permission":"new.unlisted","scope":{"path":"sensitive"}}),
+        )
+        .unwrap();
+    assert_eq!(request["available"], true);
+    assert_eq!(request["enforced"], false);
+    assert_eq!(request["declared"], false);
+    assert!(f.host.grants(&f.identity.plugin_id).is_empty());
 }

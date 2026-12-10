@@ -3,16 +3,12 @@ import { ArrowLeft, ArrowUpRight, AlertTriangle, LoaderCircle } from 'lucide-rea
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { WindowControls } from '../components/WindowControls';
 import { PluginIcon } from '../components/PluginIcon';
-import { PluginPermissionDialog } from './PluginPermissionDialog';
+import { PluginRuntimePanel } from './PluginRuntimePanel';
 import { desktop, errorText, request } from '../services/api';
 import { useEvent } from '../hooks';
-import type { PluginGrant, PluginLaunch, PluginPermission, Preferences } from '../types';
+import type { PluginLaunch, Preferences } from '../types';
 
 type WireMessage = { protocol?: string; id?: unknown; method?: string; params?: unknown };
-
-function permissionFor(launch: PluginLaunch, id: string): PluginPermission | undefined {
-  return launch.runtime.manifest.permissions?.find(permission => permission.id === id);
-}
 
 export function pluginFailure(error: unknown): { code: string; message: string } {
   let value: unknown = error;
@@ -41,8 +37,7 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
   const startupTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const disposeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const moving = useRef(false);
-  const pendingConsent = useRef<{ resolve: (grant: PluginGrant | null) => void } | null>(null);
-  const nativeConfirming = useRef(false);
+  const hostDialogOpen = useRef(document.documentElement.dataset.qtoolsHostDialogOpen === 'true');
   const suspension = useRef(false);
   const suspensionGeneration = useRef(0);
   const seenRequestId = useRef(0);
@@ -51,14 +46,15 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
   const [failed, setFailed] = useState('');
   const [connecting, setConnecting] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [consent, setConsent] = useState<{ permission: PluginPermission; scope: Record<string, unknown> } | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(hostDialogOpen.current);
   const preferences = useRef({ theme: launch.activation.theme, accentColor: launch.activation.accentColor });
   const source = launch.runtimeUrl;
   const name = launch.runtime.manifest.name;
   const title = detached
     ? launch.runtime.manifest.contributes.commands.find(command => command.id === launch.activation.commandId)?.title || name
     : name;
-  const protocol = launch.runtime.manifest.manifestVersion === 2 ? 'qtools.plugin/2' : 'qtools.plugin/1';
+  const protocol = `qtools.plugin/${launch.runtime.manifest.manifestVersion}`;
+  const headless = !launch.runtime.manifest.entry;
 
   const emit = useCallback((event: string, payload: unknown) => {
     if (closed.current) return;
@@ -89,7 +85,6 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
       pending.reject(new Error('插件连接已关闭。'));
     }
     stateRequests.current.clear();
-    pendingConsent.current?.resolve(null); pendingConsent.current = null;
   }, []);
 
   const stateRequest = useCallback((method: 'ready' | 'snapshot' | 'restore', state?: unknown) => new Promise<unknown>((resolve, reject) => {
@@ -113,7 +108,6 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
     closed.current = true;
     const channel = port.current;
     try { channel?.postMessage({ protocol, event: 'host.dispose', payload: { reason: error ? 'error' : 'closed' } }); } catch { /* The sandbox may already be gone. */ }
-    setConsent(null);
     disconnect();
     if (!ready.current && launch.viewState != null) {
       void request('cancel_plugin_transfer', { sessionId: launch.activation.sessionId }).catch(() => {});
@@ -170,81 +164,19 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
       if (message.params !== undefined && (!message.params || typeof message.params !== 'object' || Array.isArray(message.params))) throw { code: 'E_INVALID_PARAMS', message: '插件请求参数必须是对象。' };
       if (new TextEncoder().encode(JSON.stringify(params)).byteLength > 256 * 1024) throw { code: 'E_TOO_LARGE', message: '插件请求超过 256 KB。' };
     } catch (error) { respondError(channel, id, error); return; }
-    if (method === 'clipboard.readText' && protocol === 'qtools.plugin/1') {
-      const permission = permissionFor(launch, 'clipboard.readText');
-      if (!permission || !launch.grantedPermissions.includes(permission.id)
-        || !window.confirm(`${name} 请求读取当前剪贴板文本。\n用途：${permission.reason}\n\n是否允许本次读取？`)) {
-        respondError(channel, id, { code: 'E_PERMISSION_DENIED', message: '剪贴板读取未获本次确认。' });
-        return;
-      }
-    }
-    if (method === 'shell.openUrl') {
-      const permission = permissionFor(launch, 'shell.openUrl');
-      const url = typeof params.url === 'string' ? params.url : '';
-      if (!permission || (protocol === 'qtools.plugin/1' && !launch.grantedPermissions.includes(permission.id))
-        || !window.confirm(`${name} 请求打开网页：\n${url}\n用途：${permission.reason}\n\n是否打开？`)) {
-        respondError(channel, id, { code: 'E_PERMISSION_DENIED', message: '打开网址未获本次确认。' });
-        return;
-      }
-    }
-    if (method === 'fs.delete') {
-      delete params.confirmed;
-      if (params.permanent === true || params.recursive === true) {
-        if (!window.confirm(`${name} 请求${params.permanent ? '永久' : '递归'}删除文件。\n目标：${String(params.path ?? params.ref ?? '')}\n${params.recursive ? '包含目录下的所有内容。\n' : ''}此操作可能无法恢复，是否继续？`)) {
-          respondError(channel, id, { code: 'E_CANCELLED', message: '用户取消了删除。' }); return;
-        }
-        params.confirmed = true;
-      }
-    }
-    if (method === 'process.execute') {
-      if (nativeConfirming.current || pendingConsent.current) { respondError(channel, id, { code: 'E_RATE_LIMITED', message: '请先完成当前授权确认。' }); return; }
-      nativeConfirming.current = true;
-      delete params.confirmed;
-      delete params.sha256;
-      try {
-        const details = await request<{ executable: string; sha256: string; args: string[]; cwd: string | null }>('get_plugin_execution_details', {
-          sessionId: launch.activation.sessionId, executable: params.executable, args: params.args ?? [], cwd: params.cwd ?? null,
-        });
-        if (closed.current) return;
-        if (!details || typeof details.sha256 !== 'string') throw { code: 'E_INVALID_PARAMS', message: '无法确认本机程序内容。' };
-        const input = typeof params.input === 'string' ? params.input : '';
-        if (!window.confirm(`${name} 请求执行本机程序。\n程序：${details.executable}\nSHA-256：${details.sha256}\n参数：${JSON.stringify(details.args)}\n工作目录：${details.cwd ?? '(默认)'}\n标准输入：${input.length} 个字符${input ? `\n${input.slice(0, 4096)}${input.length > 4096 ? '\n（其余内容未展开）' : ''}` : ''}\n\n该程序以当前用户权限运行，不受插件文件或网络范围约束。是否执行？`)) {
-          respondError(channel, id, { code: 'E_CANCELLED', message: '用户取消了程序执行。' }); return;
-        }
-        params.executable = details.executable; params.args = details.args; params.cwd = details.cwd; params.sha256 = details.sha256;
-      } catch (error) {
-        respondError(channel, id, error); return;
-      } finally {
-        nativeConfirming.current = false;
-      }
-      params.confirmed = true;
-    }
     try {
-      let result = await request<unknown>('plugin_request', {
+      const result = await request<unknown>('plugin_request', {
         sessionId: launch.activation.sessionId,
         requestId: id,
         method,
         params,
       });
-      if (method === 'permissions.request' && protocol === 'qtools.plugin/2') {
-        const permission = permissionFor(launch, typeof params.permission === 'string' ? params.permission : '');
-        if (!permission) throw { code: 'E_PERMISSION_DENIED', message: '插件没有声明此权限。' };
-        if (pendingConsent.current || nativeConfirming.current) throw { code: 'E_RATE_LIMITED', message: '请先完成当前权限请求。' };
-        const grant = await new Promise<PluginGrant | null>(resolve => {
-          pendingConsent.current = { resolve };
-          const scope = params.scope && typeof params.scope === 'object' && !Array.isArray(params.scope) ? params.scope as Record<string, unknown> : {};
-          setConsent({ permission, scope });
-        });
-        if (!grant || closed.current) throw { code: 'E_PERMISSION_DENIED', message: '未授予此权限。' };
-        result = grant;
-        emit('host.permissionsChanged', { permission: permission.id });
-      }
       if (method === 'context.selectFiles' || method === 'context.selectImage') emit('host.context', result);
       if (!closed.current) channel.postMessage({ protocol, id, ok: true, result });
     } catch (error) {
       respondError(channel, id, error);
     }
-  }, [close, emit, launch, name, protocol, respondError, stateRequest]);
+  }, [close, emit, launch, protocol, respondError, stateRequest]);
 
   const onFrameLoad = useCallback(() => {
     if (closed.current || port.current) return;
@@ -259,7 +191,7 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
     stateChannel.port1.onmessage = event => {
       const message = event.data;
       if (message?.event === 'runtime.escape') {
-        if (!detached && !moving.current && !pendingConsent.current && !nativeConfirming.current) close();
+        if (!detached && !moving.current && !hostDialogOpen.current) close();
         return;
       }
       if (message?.event === 'runtime.report' && message.payload && typeof message.payload === 'object') {
@@ -309,6 +241,15 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
   });
 
   useEffect(() => {
+    const dialogVisibilityChanged = (event: Event) => {
+      hostDialogOpen.current = (event as CustomEvent<boolean>).detail === true;
+      setDialogOpen(hostDialogOpen.current);
+    };
+    document.addEventListener('qtools:host-dialog-visibility', dialogVisibilityChanged);
+    return () => document.removeEventListener('qtools:host-dialog-visibility', dialogVisibilityChanged);
+  }, []);
+
+  useEffect(() => {
     const media = window.matchMedia?.('(prefers-color-scheme: dark)');
     const themeChanged = () => { if (ready.current && preferences.current.theme === 'system') emit('host.themeChanged', { theme: resolvedTheme('system'), accentColor: preferences.current.accentColor }); };
     const visibilityChanged = () => { void setSuspended(document.hidden); };
@@ -319,8 +260,8 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
 
   useEvent<string>('plugin-revoked', pluginId => {
     if (pluginId !== launch.runtime.manifest.id) return;
-    close('插件已停用或权限已撤销。');
-    onError('插件已停用或权限已撤销，会话已结束。');
+    close('插件已停止。');
+    onError('插件已停止，会话已结束。');
   });
 
   useEvent<string>('plugin-transfer-cancelled', sessionId => {
@@ -332,6 +273,16 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
       callbacks.current.onError('插件窗口切换未完成，当前内容已保留，请重试。');
     }
   });
+
+  useEffect(() => {
+    if (!headless) return;
+    let active = true;
+    void request('plugin_session_ready', { sessionId: launch.activation.sessionId }).then(() => {
+      if (!active || closed.current) return;
+      ready.current = true; setConnecting(false);
+    }).catch(error => { if (active) close(`插件启动失败：${errorText(error)}`); });
+    return () => { active = false; };
+  }, [close, headless, launch.activation.sessionId]);
 
   useEffect(() => {
     clearTimeout(disposeTimer.current);
@@ -358,7 +309,7 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
       {!detached && <button className="icon-button" aria-label="返回搜索" title="返回搜索" disabled={busy} onClick={() => close()}><ArrowLeft size={18} /></button>}
       <PluginIcon icon={launch.runtime.icon} className="plugin-header-icon" size={17} /><strong>{title}</strong>
       <div className="plugin-header-actions">
-        {!detached && <button type="button" className="icon-button detach-button" aria-label="独立窗口" title={busy ? '正在迁移到独立窗口…' : '独立窗口'} aria-busy={busy}
+        {!detached && !headless && <button type="button" className="icon-button detach-button" aria-label="独立窗口" title={busy ? '正在迁移到独立窗口…' : '独立窗口'} aria-busy={busy}
           onClick={() => void detach()} disabled={connecting || busy || Boolean(failed)}>
           <ArrowUpRight size={15} />
         </button>}
@@ -366,17 +317,10 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
       </div>
     </header>
     {failed ? <div className="plugin-failure" role="alert"><AlertTriangle size={21} /><strong>插件无法继续运行</strong><span>{failed}</span><button className="button small" onClick={onBack}>返回搜索</button></div>
-      : <div className="plugin-frame-wrap">
+      : headless ? <div className="plugin-headless-view"><PluginRuntimePanel pluginId={launch.runtime.manifest.id} onError={onError} /><p>这个插件通过 Node 后台工作，没有需要显示的页面。</p></div> : <div className="plugin-frame-wrap">
         {connecting && <div className="plugin-loading"><LoaderCircle className="spin" size={20} /><span>正在启动 {title}…</span></div>}
         {busy && <div className="plugin-loading plugin-moving"><LoaderCircle className="spin" size={20} /><span>正在切换窗口…</span></div>}
-        <iframe ref={frame} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer" src={source} onLoad={onFrameLoad} inert={busy || Boolean(consent)} />
+        <iframe ref={frame} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer" src={source} onLoad={onFrameLoad} inert={busy || dialogOpen} />
       </div>}
-    {consent && <PluginPermissionDialog key={`${consent.permission.id}-${consent.scope.kind || ''}`} name={name} version={launch.runtime.manifest.version} packageHash={launch.runtime.packageHash} permission={consent.permission} proposed={consent.scope} session sessionId={launch.activation.sessionId} pluginId={launch.runtime.manifest.id}
-      hasNetworkAndFiles={Boolean(permissionFor(launch, 'network.request') && (permissionFor(launch, 'fs.read') || permissionFor(launch, 'context.files.selected')))}
-      onApprove={async spec => {
-        const grant = await request<PluginGrant>('grant_plugin_permission', { pluginId: launch.runtime.manifest.id, sessionId: launch.activation.sessionId, spec });
-        const pending = pendingConsent.current; pendingConsent.current = null; setConsent(null); pending?.resolve(grant);
-      }}
-      onCancel={() => { const pending = pendingConsent.current; pendingConsent.current = null; setConsent(null); pending?.resolve(null); }} />}
   </section>;
 }

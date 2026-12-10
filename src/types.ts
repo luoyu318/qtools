@@ -69,22 +69,24 @@ export interface ShortcutDropResult {
   reason: string | null;
 }
 export type PluginPermissionId = 'context.text' | 'context.image' | 'context.files.selected' | 'clipboard.readText'
-  | 'clipboard.readImage' | 'clipboard.writeText' | 'clipboard.writeImage' | 'storage' | 'ui.notify' | 'ui.resize' | 'shell.openUrl'
+  | 'clipboard.readImage' | 'clipboard.writeText' | 'clipboard.writeImage' | 'storage' | 'ui.notify' | 'ui.dialog' | 'context.files.save' | 'notifications.system' | 'ui.resize' | 'shell.openUrl'
   | 'network.request' | 'network.private' | 'credentials.use' | 'fs.read' | 'fs.write' | 'fs.delete' | 'fs.watch' | 'fs.network' | 'process.execute';
 export interface PluginPermission { id: PluginPermissionId; reason: string }
 export interface PluginAcceptedContext { textMimeTypes?: string[]; fileExtensions?: string[]; image?: boolean }
 export interface PluginCommand { id: string; title: string; description?: string; keywords: string[]; accepts?: PluginAcceptedContext }
 export interface PluginDataCompatibility { version: number; compatibleVersions?: number[] }
 export interface PluginManifest {
-  manifestVersion: 1 | 2; id: string; version: string; name: string; description?: string; publisher?: string;
-  engines: { qtools: string }; entry: string; icon?: string; contributes: { commands: PluginCommand[] }; permissions?: PluginPermission[];
+  manifestVersion: 1 | 2 | 3; id: string; version: string; name: string; description?: string; publisher?: string;
+  engines: { qtools: string; node?: string }; entry?: string; backend?: string; lifecycle?: 'on-demand' | 'persistent';
+  icon?: string; contributes: { commands: PluginCommand[] }; permissions?: PluginPermission[]; capabilities?: PluginPermission[];
   data?: PluginDataCompatibility;
 }
 export interface PluginDescriptor {
   id: string; version: string; name: string; description: string; publisher: string; commands: PluginCommand[];
   icon?: string | null;
   permissions: PluginPermission[]; grantedPermissions: string[]; enabled: boolean; packageHash: string;
-  manifestVersion?: 1 | 2;
+  manifestVersion?: 1 | 2 | 3;
+  backend?: string; lifecycle?: 'on-demand' | 'persistent'; capabilities?: PluginPermission[];
   data?: PluginDataCompatibility;
 }
 export interface PluginTextContext { kind: 'text'; source: 'clipboard' | 'paste' | 'file'; mimeType: string; text: string }
@@ -99,10 +101,16 @@ export interface PluginGrant extends PluginGrantSpec {
   grantId: string; pluginId: string; packageHash: string; sessionId?: string | null; createdAt: number; revision: number;
 }
 export interface PluginDiagnostic {
+  capabilityMode?: 'unrestricted';
+  capabilities?: { permission: string; declared: boolean; count: number; lastUsedAt: number; lastResult: string }[];
   tasks?: { taskId?: string; id?: string; method?: string; state?: string; startedAt?: number }[];
-  audit?: { time?: number; timestamp?: number; method?: string; code?: string; durationMs?: number; kind?: string }[];
+  audit?: { time?: number; timestamp?: number; method?: string; permission?: string; declared?: boolean; code?: string; durationMs?: number; kind?: string; source?: 'ui' | 'node' }[];
   runtime?: { time: number; sessionId: string; kind: string; metadata: Record<string, string | number> }[];
   [key: string]: unknown;
+}
+export interface PluginRuntimeStatus {
+  pluginId: string; status: 'starting' | 'running' | 'stopped' | 'crashed'; pid?: number | null;
+  lastError?: string | null; startedAt?: number | null;
 }
 export interface PluginRuntimeFile { path: string; content: string }
 export interface PluginRuntimeBundle { manifest: PluginManifest; packageHash?: string; icon?: string | null; entryHtml: string; files: PluginRuntimeFile[] }

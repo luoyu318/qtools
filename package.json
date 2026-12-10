@@ -1,6 +1,6 @@
 {
   "name": "qtools",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -17,8 +17,9 @@
     "desktop:build": "tauri build",
     "test": "vitest run",
     "plugin": "node tools/qtools-plugin/bin/qtools-plugin.mjs",
-    "plugin:test": "node --test packages/plugin-sdk/sdk.node.mjs tools/qtools-plugin/cli.node.mjs",
-    "plugin:examples": "node tools/qtools-plugin/build-examples.mjs"
+    "plugin:test": "node --test packages/plugin-sdk/sdk.node.mjs packages/plugin-sdk/node-sdk.test.mjs tools/qtools-plugin/cli.node.mjs scripts/node-backend.test.cjs",
+    "plugin:examples": "node tools/qtools-plugin/build-examples.mjs",
+    "runtime:prepare": "node scripts/prepare-node-runtime.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

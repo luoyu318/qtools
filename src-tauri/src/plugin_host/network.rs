@@ -8,32 +8,12 @@ use reqwest::{
 use std::{
     future::Future,
     io::Write,
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
     sync::OnceLock,
     time::{Duration, Instant},
 };
 use tokio::io::AsyncReadExt;
 
-pub(super) fn string_array(scope: &Value, key: &str, max: usize) -> Result<Vec<String>> {
-    let values = scope
-        .get(key)
-        .and_then(Value::as_array)
-        .filter(|values| !values.is_empty() && values.len() <= max)
-        .ok_or_else(|| PluginError::invalid(format!("范围 {key} 须为非空数组。")))?;
-    let mut seen = HashSet::new();
-    values
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|value| {
-                    !value.is_empty() && value.len() <= 2048 && seen.insert(value.to_string())
-                })
-                .map(str::to_owned)
-                .ok_or_else(|| PluginError::invalid(format!("范围 {key} 包含无效或重复项目。")))
-        })
-        .collect()
-}
 fn parse_url(value: &str) -> Result<Url> {
     if value.len() > 8192 {
         return Err(PluginError::invalid("网址超过长度限制。"));
@@ -50,150 +30,6 @@ fn parse_url(value: &str) -> Result<Url> {
         ));
     }
     Ok(url)
-}
-pub(super) fn validate_scope(scope: &mut Value) -> Result<()> {
-    let methods = string_array(scope, "methods", 16)?;
-    for method in &methods {
-        if !matches!(
-            method.as_str(),
-            "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
-        ) {
-            return Err(PluginError::invalid("网络请求方法无效。"));
-        }
-    }
-    if scope
-        .get("allowHttp")
-        .is_some_and(|value| !value.is_boolean())
-    {
-        return Err(PluginError::invalid("HTTP授权范围无效。"));
-    }
-    match string(scope, "kind")? {
-        "all-public" => {}
-        "origins" => {
-            let mut normalized = Vec::new();
-            for value in string_array(scope, "origins", 128)? {
-                let url = parse_url(&value)?;
-                if url.path() != "/" || url.query().is_some() {
-                    return Err(PluginError::invalid(
-                        "网络范围只允许完整源（协议、主机和端口）。",
-                    ));
-                }
-                if url.scheme() == "http" && !boolean(scope, "allowHttp") {
-                    return Err(PluginError::invalid("明文HTTP需要单独勾选允许。"));
-                }
-                normalized.push(Value::String(url.origin().ascii_serialization()));
-            }
-            scope["origins"] = Value::Array(normalized);
-        }
-        _ => return Err(PluginError::invalid("网络范围无效。")),
-    }
-    Ok(())
-}
-pub(super) fn validate_private_scope(scope: &Value) -> Result<()> {
-    for host in string_array(scope, "hosts", 64)? {
-        if host.parse::<IpAddr>().is_err()
-            && host.parse::<ipnet::IpNet>().is_err()
-            && (host.len() > 253
-                || host
-                    .bytes()
-                    .any(|byte| !(byte.is_ascii_alphanumeric() || b".-".contains(&byte))))
-        {
-            return Err(PluginError::invalid("内网主机或CIDR无效。"));
-        }
-    }
-    let ports = scope
-        .get("ports")
-        .and_then(Value::as_array)
-        .filter(|ports| !ports.is_empty() && ports.len() <= 64)
-        .ok_or_else(|| PluginError::invalid("请明确允许的内网端口。"))?;
-    if ports
-        .iter()
-        .any(|port| port.as_u64().is_none_or(|port| port == 0 || port > 65535))
-    {
-        return Err(PluginError::invalid("内网端口无效。"));
-    }
-    Ok(())
-}
-fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            !(a == 0
-                || a == 10
-                || a == 127
-                || a >= 224
-                || a == 169 && b == 254
-                || a == 172 && (16..=31).contains(&b)
-                || a == 192 && b == 168
-                || a == 100 && (64..=127).contains(&b)
-                || a == 192 && b == 0
-                || a == 192 && b == 2
-                || a == 198 && (b == 18 || b == 19)
-                || a == 198 && b == 51 && c == 100
-                || a == 203 && b == 0 && c == 113)
-        }
-        IpAddr::V6(ip) => {
-            if let Some(mapped) = ip.to_ipv4_mapped() {
-                return is_public(IpAddr::V4(mapped));
-            }
-            let segments = ip.segments();
-            // Global unicast only; reject transition/documentation ranges too.
-            segments[0] & 0xe000 == 0x2000
-                && segments[0] != 0x2002
-                && !(segments[0] == 0x2001 && (segments[1] <= 0x1ff || segments[1] == 0xdb8))
-        }
-    }
-}
-fn origin_matches(scope: &Value, url: &Url, method: &str) -> bool {
-    if url.scheme() == "http" && !boolean(scope, "allowHttp") {
-        return false;
-    }
-    if !scope
-        .get("methods")
-        .and_then(Value::as_array)
-        .is_some_and(|methods| {
-            methods
-                .iter()
-                .any(|allowed| allowed.as_str() == Some(method))
-        })
-    {
-        return false;
-    }
-    scope.get("kind").and_then(Value::as_str) == Some("all-public")
-        || scope
-            .get("origins")
-            .and_then(Value::as_array)
-            .is_some_and(|origins| {
-                origins.iter().any(|origin| {
-                    origin.as_str() == Some(url.origin().ascii_serialization().as_str())
-                })
-            })
-}
-fn private_matches(scope: &Value, host: &str, port: u16, addresses: &[SocketAddr]) -> bool {
-    if !scope
-        .get("ports")
-        .and_then(Value::as_array)
-        .is_some_and(|ports| {
-            ports
-                .iter()
-                .any(|value| value.as_u64() == Some(port as u64))
-        })
-    {
-        return false;
-    }
-    let Some(hosts) = scope.get("hosts").and_then(Value::as_array) else {
-        return false;
-    };
-    addresses.iter().all(|address| {
-        is_public(address.ip())
-            || hosts.iter().filter_map(Value::as_str).any(|allowed| {
-                allowed.eq_ignore_ascii_case(host)
-                    || allowed.parse::<IpAddr>().is_ok_and(|ip| ip == address.ip())
-                    || allowed
-                        .parse::<ipnet::IpNet>()
-                        .is_ok_and(|net| net.contains(&address.ip()))
-            })
-    })
 }
 fn request_headers(params: &Value) -> Result<HeaderMap> {
     let mut result = HeaderMap::new();
@@ -215,8 +51,6 @@ fn request_headers(params: &Value) -> Result<HeaderMap> {
                     | "proxy-authorization"
                     | "proxy-authenticate"
                     | "upgrade"
-                    | "cookie"
-                    | "set-cookie"
                     | "te"
                     | "trailer"
             ) {
@@ -318,25 +152,6 @@ async fn monitor(task: &TaskGuard, auth: &[Authorization], deadline: Instant) ->
     }
 }
 impl PluginHost {
-    fn lease_accepts(
-        &self,
-        auth: &Authorization,
-        permission: &str,
-        accepts: impl Fn(&Value) -> bool,
-    ) -> bool {
-        let Ok(state) = self.core.state.lock() else {
-            return false;
-        };
-        auth.inner.leases.iter().any(|lease| {
-            state.grants.iter().any(|grant| {
-                grant.grant_id == lease.grant_id
-                    && grant.revision == lease.revision
-                    && grant.permission == permission
-                    && grant_active(grant, &auth.inner.identity)
-                    && accepts(&grant.scope)
-            })
-        })
-    }
     pub(super) fn network_dispatch(
         &self,
         identity: &Identity,
@@ -402,8 +217,8 @@ impl PluginHost {
                 "请求正文超过64 KB，请使用授权文件上传。",
             ));
         }
-        let mut auths: Vec<Authorization> = Vec::new();
-        let mut has_credential = false;
+        let mut auths: Vec<Authorization> =
+            vec![self.authorize(identity, "network.request", params)?];
         if let Some(credential) = params.get("credentialId").and_then(Value::as_str) {
             let auth = self.acquire(identity, "credentials.use", |scope| {
                 scope
@@ -414,7 +229,6 @@ impl PluginHost {
             let (name, value) =
                 self.credential_header(identity, credential, &url.origin().ascii_serialization())?;
             headers.insert(name, value);
-            has_credential = true;
             auths.push(auth);
         }
         let mut response = None;
@@ -423,30 +237,10 @@ impl PluginHost {
             if Instant::now() >= deadline {
                 return Err(PluginError::new("E_TIMEOUT", "网络请求超时。"));
             }
-            if !auths.iter().any(|auth| {
-                self.lease_accepts(auth, "network.request", |scope| {
-                    origin_matches(scope, &url, &verb)
-                })
-            }) {
-                auths.push(self.acquire(identity, "network.request", |scope| {
-                    origin_matches(scope, &url, &verb)
-                })?);
-            }
-            // Re-resolve and classify every DNS answer before every connection, then pin those answers.
+            // Resolve and pin DNS answers for stable request identity; all address ranges are usable.
             let host = url.host_str().unwrap();
             let port = url.port_or_known_default().unwrap();
             let addresses = resolve(host, port, &task, &auths, deadline).await?;
-            if addresses.iter().any(|address| !is_public(address.ip())) {
-                if !auths.iter().any(|auth| {
-                    self.lease_accepts(auth, "network.private", |scope| {
-                        private_matches(scope, host, port, &addresses)
-                    })
-                }) {
-                    auths.push(self.acquire(identity, "network.private", |scope| {
-                        private_matches(scope, host, port, &addresses)
-                    })?);
-                }
-            }
             let client = build_client(
                 host,
                 &addresses,
@@ -519,21 +313,8 @@ impl PluginHost {
                     .as_str(),
             )?;
             if next.origin() != url.origin() {
-                if has_credential {
-                    return Err(PluginError::denied("含托管凭据的请求不能跨源跳转。"));
-                }
-                if !body.is_empty() {
-                    return Err(PluginError::denied(
-                        "包含正文的请求不能跨源重放，请重新授权目标地址。",
-                    ));
-                }
                 // Any custom header may hold a secret; none crosses an origin boundary.
                 headers.clear();
-            }
-            if method == "network.upload" {
-                return Err(PluginError::denied(
-                    "文件上传不自动重放跳转，请重新授权目标网址。",
-                ));
             }
             if current.status().as_u16() == 303
                 || matches!(current.status().as_u16(), 301 | 302) && verb == "POST"
@@ -707,90 +488,14 @@ async fn read_response(
 mod tests {
     use super::*;
     #[test]
-    fn private_and_transition_addresses_are_not_public() {
-        for ip in [
-            "127.0.0.1",
-            "10.0.0.1",
-            "192.168.1.1",
-            "169.254.169.254",
-            "100.64.0.1",
-            "::1",
-            "fc00::1",
-            "fe80::1",
-            "::ffff:127.0.0.1",
-            "2002:7f00:1::",
-        ] {
-            assert!(!is_public(ip.parse().unwrap()), "{ip}");
-        }
-        for ip in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"] {
-            assert!(is_public(ip.parse().unwrap()), "{ip}");
-        }
-    }
-    #[test]
-    fn origin_and_method_and_http_are_independent() {
-        let scope =
-            json!({"kind":"origins","origins":["https://example.com:8443"],"methods":["GET"]});
-        assert!(origin_matches(
-            &scope,
-            &parse_url("https://example.com:8443/a?q=secret").unwrap(),
-            "GET"
-        ));
-        assert!(!origin_matches(
-            &scope,
-            &parse_url("https://example.com/a").unwrap(),
-            "GET"
-        ));
-        assert!(!origin_matches(
-            &scope,
-            &parse_url("https://example.com:8443/a").unwrap(),
-            "POST"
-        ));
-        assert!(!origin_matches(
-            &json!({"kind":"all-public","methods":["GET"]}),
-            &parse_url("http://example.com").unwrap(),
-            "GET"
-        ));
-    }
-    #[test]
-    fn dangerous_headers_and_userinfo_are_rejected() {
-        assert!(parse_url("https://user:secret@example.com").is_err());
+    fn transport_owned_headers_and_userinfo_are_rejected_but_cookie_is_available() {
+        assert!(parse_url("https://user@example.com").is_err());
         assert!(parse_url("file:///C:/Windows").is_err());
         assert!(request_headers(&json!({"headers":{"Proxy-Authorization":"secret"}})).is_err());
         assert!(request_headers(&json!({"headers":{"Host":"127.0.0.1"}})).is_err());
-        assert!(request_headers(&json!({"headers":{"Cookie":"x=y"}})).is_err());
-    }
-    #[test]
-    fn private_cidr_and_port_must_cover_every_non_public_answer() {
-        let scope = json!({"hosts":["10.2.0.0/16"],"ports":[8080]});
-        assert!(private_matches(
-            &scope,
-            "internal.example",
-            8080,
-            &[
-                "10.2.1.2:8080".parse().unwrap(),
-                "8.8.8.8:8080".parse().unwrap()
-            ]
-        ));
-        assert!(!private_matches(
-            &scope,
-            "internal.example",
-            8081,
-            &["10.2.1.2:8081".parse().unwrap()]
-        ));
-        assert!(!private_matches(
-            &scope,
-            "internal.example",
-            8080,
-            &["10.3.1.2:8080".parse().unwrap()]
-        ));
-        assert!(!private_matches(
-            &scope,
-            "internal.example",
-            8080,
-            &[
-                "10.2.1.2:8080".parse().unwrap(),
-                "127.0.0.1:8080".parse().unwrap()
-            ]
-        ));
+        assert_eq!(
+            request_headers(&json!({"headers":{"Cookie":"x=y"}})).unwrap()["Cookie"],
+            "x=y"
+        );
     }
 }

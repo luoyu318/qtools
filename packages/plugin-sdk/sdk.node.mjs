@@ -43,6 +43,255 @@ test('handshake mismatch fails explicitly and rejects pending activation', async
   assert.equal(f.closed, true);
 });
 
+test('system notifications use the dedicated notifications.show host method', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  const notification = f.qtools.notifications.show({ title: 'Finished', message: 'The export is ready.' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sent.at(-1).method, 'notifications.show');
+  assert.deepEqual(f.sent.at(-1).params, { title: 'Finished', message: 'The export is ready.' });
+  f.receive({ id: f.sent.at(-1).id, ok: true, result: null });
+  await notification;
+  f.qtools.dispose();
+});
+
+test('host dialogs use v2 methods and cancellation aborts the exact pending dialog', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  const confirmed = f.qtools.dialog.confirm({ title: 'Delete item?', message: 'This cannot be undone.' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sent.at(-1).method, 'dialog.confirm');
+  f.receive({ id: f.sent.at(-1).id, ok: true, result: true });
+  assert.equal(await confirmed, true);
+
+  const controller = new AbortController();
+  const prompted = f.qtools.dialog.prompt({ title: 'Name', message: 'Enter a name.' }, { signal: controller.signal });
+  const rejected = assert.rejects(prompted, { code: 'E_CANCELLED' });
+  await new Promise(resolve => setImmediate(resolve));
+  const request = f.sent.at(-1);
+  assert.equal(request.method, 'dialog.prompt');
+  controller.abort();
+  await rejected;
+  assert.deepEqual(f.sent.at(-1), { protocol: 'qtools.plugin/2', id: '3', method: 'dialog.abort', params: { requestId: request.id } });
+  f.qtools.dispose();
+});
+
+test('save picker is a cancellable task and output bytes are written through its opaque reference', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  const controller = new AbortController();
+  const picking = f.qtools.context.saveFile({ suggestedName: 'report.txt' }, { signal: controller.signal });
+  const rejected = assert.rejects(picking, { code: 'E_CANCELLED' });
+  await new Promise(resolve => setImmediate(resolve));
+  const picker = f.sent.at(-1);
+  assert.equal(picker.method, 'context.saveFile');
+  assert.equal(picker.params.suggestedName, 'report.txt');
+  controller.abort();
+  await rejected;
+  const abort = f.sent.at(-1);
+  assert.equal(abort.method, 'tasks.abort');
+  assert.deepEqual(abort.params, { taskId: picker.params.taskId });
+
+  const writing = f.qtools.context.writeFile('save-file-test', new Uint8Array([1, 2, 3]));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.sent.at(-1), { protocol: 'qtools.plugin/2', id: '3', method: 'context.writeBegin', params: { ref: 'save-file-test' } });
+  f.receive({ id: '3', ok: true, result: { transferId: 'save-transfer-1' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sent.at(-1).method, 'context.writeChunk');
+  assert.equal(f.sent.at(-1).params.data, 'AQID');
+  f.receive({ id: '4', ok: true, result: { bytesWritten: 3 } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sent.at(-1).method, 'context.writeCommit');
+  f.receive({ id: '5', ok: true, result: { bytesWritten: 3 } });
+  assert.deepEqual(await writing, { bytesWritten: 3 });
+  f.qtools.dispose();
+});
+
+test('cancelling an opaque save write aborts the host transfer and never commits', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  const controller = new AbortController();
+  const writing = f.qtools.context.writeFile('save-file-test', new Uint8Array([1, 2, 3]), { signal: controller.signal });
+  const rejected = assert.rejects(writing, { code: 'E_CANCELLED' });
+  await new Promise(resolve => setImmediate(resolve));
+  f.receive({ id: '1', ok: true, result: { transferId: 'save-transfer-2' } });
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(f.sent.some(message => message.method === 'context.writeAbort' && message.params.transferId === 'save-transfer-2'));
+  const cleanup = f.sent.at(-1);
+  if (cleanup.method === 'context.writeAbort' && cleanup.id !== undefined) f.receive({ id: cleanup.id, ok: true, result: null });
+  await rejected;
+  assert.equal(f.sent.some(message => message.method === 'context.writeCommit'), false);
+  f.qtools.dispose();
+});
+
+test('cancelled and timed out save allocations release late host transfers', async () => {
+  for (const mode of ['abort', 'timeout']) {
+    const f = fixture(); f.offer(); f.activate();
+    const controller = new AbortController();
+    const writing = f.qtools.context.writeFile(`save-${mode}`, new Uint8Array([1]), {
+      signal: controller.signal,
+      timeoutMs: mode === 'timeout' ? 5 : 50,
+    });
+    const rejected = assert.rejects(writing, { code: mode === 'abort' ? 'E_CANCELLED' : 'E_TIMEOUT' });
+    await new Promise(resolve => setImmediate(resolve));
+    const beginning = f.sent.at(-1);
+    assert.equal(beginning.method, 'context.writeBegin');
+    if (mode === 'abort') controller.abort();
+    await rejected;
+    assert.equal(f.sent.some(message => message.method === 'context.writeAbort'), false);
+    f.receive({ id: beginning.id, ok: true, result: { transferId: `late-${mode}` } });
+    assert.deepEqual(f.sent.at(-1).params, { transferId: `late-${mode}` });
+    assert.equal(f.sent.at(-1).method, 'context.writeAbort');
+    assert.equal(f.sent.some(message => ['context.writeChunk', 'context.writeCommit'].includes(message.method)), false);
+    f.qtools.dispose();
+  }
+});
+
+test('unanswered save allocations are bounded and a late reply makes room again', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  const controllers = Array.from({ length: 16 }, () => new AbortController());
+  const rejected = controllers.map((controller, index) => assert.rejects(
+    f.qtools.context.writeFile(`pending-save-${index}`, [], { signal: controller.signal }),
+    { code: 'E_CANCELLED' },
+  ));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sent.filter(message => message.method === 'context.writeBegin').length, 16);
+  for (const controller of controllers) controller.abort();
+  await Promise.all(rejected);
+  await assert.rejects(f.qtools.context.writeFile('overflow', []), { code: 'E_RATE_LIMITED' });
+  assert.equal(f.sent.filter(message => message.method === 'context.writeBegin').length, 16);
+  f.receive({ id: '1', ok: false, error: { code: 'E_CONTEXT_EXPIRED', message: 'No allocation was created.' } });
+  const writing = f.qtools.context.writeFile('next-save', []);
+  const disposed = assert.rejects(writing, { code: 'E_CONTEXT_EXPIRED' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sent.filter(message => message.method === 'context.writeBegin').length, 17);
+  f.qtools.dispose();
+  await disposed;
+});
+
+test('save cancellation, disposal and producer timeout release transfers without waiting for next or return', async () => {
+  for (const mode of ['abort', 'dispose', 'timeout']) {
+    const f = fixture(); f.offer(); f.activate();
+    const controller = new AbortController();
+    let reading = 0;
+    let returning = 0;
+    const never = new Promise(() => {});
+    const producer = {
+      [Symbol.asyncIterator]() { return this; },
+      next() { reading++; return never; },
+      return() { returning++; return never; },
+    };
+    const writing = f.qtools.context.writeFile(`save-${mode}`, producer, {
+      signal: controller.signal,
+      timeoutMs: mode === 'timeout' ? 5 : 50,
+    });
+    const rejected = assert.rejects(writing, { code: mode === 'abort' ? 'E_CANCELLED' : mode === 'dispose' ? 'E_CONTEXT_EXPIRED' : 'E_TIMEOUT' });
+    await new Promise(resolve => setImmediate(resolve));
+    f.receive({ id: f.sent.at(-1).id, ok: true, result: { transferId: `waiting-${mode}` } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reading, 1);
+    if (mode === 'abort') controller.abort();
+    if (mode === 'dispose') f.qtools.dispose();
+    await rejected;
+    assert.equal(returning, 1);
+    const cleanups = f.sent.filter(message => message.method === 'context.writeAbort');
+    assert.equal(cleanups.length, 1);
+    assert.deepEqual(cleanups[0].params, { transferId: `waiting-${mode}` });
+    assert.equal(f.sent.some(message => message.method === 'context.writeCommit'), false);
+    f.qtools.dispose();
+  }
+});
+
+test('late producer failure after cancellation is observed and never resumes host writes', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  const controller = new AbortController();
+  let rejectProducer;
+  const producer = {
+    [Symbol.asyncIterator]() { return this; },
+    next() { return new Promise((_, reject) => { rejectProducer = reject; }); },
+    return() { return Promise.reject(new Error('Producer cleanup failed.')); },
+  };
+  const writing = f.qtools.context.writeFile('save-file', producer, { signal: controller.signal });
+  const rejected = assert.rejects(writing, { code: 'E_CANCELLED' });
+  await new Promise(resolve => setImmediate(resolve));
+  f.receive({ id: '1', ok: true, result: { transferId: 'late-producer' } });
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort();
+  await rejected;
+  rejectProducer(new Error('Producer finally failed.'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sent.filter(message => message.method === 'context.writeAbort').length, 1);
+  assert.equal(f.sent.some(message => ['context.writeChunk', 'context.writeCommit'].includes(message.method)), false);
+  f.qtools.dispose();
+});
+
+test('save writes split Uint8Array and ArrayBuffer chunks at 64 KiB and preserve their bytes', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  const first = Uint8Array.from({ length: 65539 }, (_, index) => index % 251);
+  const last = new Uint8Array([254, 255]);
+  const writing = f.qtools.context.writeFile('save-file', [first, Promise.resolve(last.buffer)]);
+  await new Promise(resolve => setImmediate(resolve));
+  f.receive({ id: '1', ok: true, result: { transferId: 'split-write' } });
+  let total = 0;
+  for (const bytes of [first.subarray(0, 65536), first.subarray(65536), last]) {
+    await new Promise(resolve => setImmediate(resolve));
+    const chunk = f.sent.at(-1);
+    assert.equal(chunk.method, 'context.writeChunk');
+    assert.equal(chunk.params.transferId, 'split-write');
+    assert.deepEqual(new Uint8Array(Buffer.from(chunk.params.data, 'base64')), bytes);
+    total += bytes.length;
+    f.receive({ id: chunk.id, ok: true, result: { bytesWritten: total } });
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sent.at(-1).method, 'context.writeCommit');
+  f.receive({ id: f.sent.at(-1).id, ok: true, result: { bytesWritten: total } });
+  assert.deepEqual(await writing, { bytesWritten: 65541 });
+  f.qtools.dispose();
+  assert.equal(f.sent.some(message => message.method === 'context.writeAbort'), false);
+});
+
+test('empty save data commits an empty file without sending chunks', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  const writing = f.qtools.context.writeFile('empty-save', new ArrayBuffer(0));
+  await new Promise(resolve => setImmediate(resolve));
+  f.receive({ id: '1', ok: true, result: { transferId: 'empty-write' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.sent.at(-1).method, 'context.writeCommit');
+  f.receive({ id: f.sent.at(-1).id, ok: true, result: { bytesWritten: 0 } });
+  assert.deepEqual(await writing, { bytesWritten: 0 });
+  assert.equal(f.sent.some(message => message.method === 'context.writeChunk'), false);
+  f.qtools.dispose();
+});
+
+test('invalid and oversized save chunks release the transfer without writing or committing', async () => {
+  for (const [data, code] of [
+    [[new DataView(new ArrayBuffer(4))], 'E_INVALID_PARAMS'],
+    [new Uint8Array(256 * 1024 * 1024 + 1), 'E_TOO_LARGE'],
+  ]) {
+    const f = fixture(); f.offer(); f.activate();
+    const writing = f.qtools.context.writeFile('invalid-save', data);
+    const rejected = assert.rejects(writing, { code });
+    await new Promise(resolve => setImmediate(resolve));
+    f.receive({ id: '1', ok: true, result: { transferId: 'invalid-write' } });
+    await rejected;
+    assert.equal(f.sent.at(-1).method, 'context.writeAbort');
+    assert.deepEqual(f.sent.at(-1).params, { transferId: 'invalid-write' });
+    assert.equal(f.sent.some(message => ['context.writeChunk', 'context.writeCommit'].includes(message.method)), false);
+    f.qtools.dispose();
+  }
+});
+
+test('disposing with a pending host dialog sends its concrete abort before the channel closes', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  const prompting = f.qtools.dialog.prompt({ title: 'Name', message: 'Enter a name.' });
+  const rejected = assert.rejects(prompting, { code: 'E_CONTEXT_EXPIRED' });
+  await new Promise(resolve => setImmediate(resolve));
+  const request = f.sent.at(-1);
+  f.qtools.dispose();
+  assert.equal(f.closed, true);
+  assert.equal(f.sent.at(-1).method, 'dialog.abort');
+  assert.deepEqual(f.sent.at(-1).params, { requestId: request.id });
+  await rejected;
+});
+
 test('disposal rejects in-flight RPC and removes listeners and the port', async () => {
   const f = fixture(); f.offer(); f.activate();
   const task = f.qtools.capabilities(); await Promise.resolve();

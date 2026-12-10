@@ -1,9 +1,9 @@
-# 插件授权上传示例
+# 插件文件上传示例
 
-明确确认本地文件和网络来源后上传；组合权限可以导出文件数据。
+演示宿主文件与网络 API 的组合：将输入路径指定的单个文件通过 POST 上传到输入的网址，并显示服务响应。上传会把文件内容发送到目标服务。
 
-在仓库根目录执行 `npm run plugin:examples`；也可直接执行 `npm run plugin -- pack plugins/sync --out plugins/sync/sync.qplugin`。安装包在设置 → 插件中检查并安装。源码位于 src/，按钮显式触发操作；拒绝授权时会显示后端错误码。开发预览运行 `npm run plugin -- dev plugins/sync`，高权限能力必须在真实宿主中验收。
+在仓库根目录运行 `npm run plugin:examples` 生成示例包，也可运行 `npm run plugin -- pack plugins/sync --out plugins/sync/sync.qplugin` 单独打包。安装包后，在设置 → 插件中查看插件信息并运行。源码位于 `src/`；上传由界面按钮触发，且可取消。
 
-权限：`fs.read`、`network.request`、`network.private`。各权限用途见 manifest.json；网络与文件组合可外传文件内容，可信本机程序具有当前用户权限。请使用专用测试目录与测试服务。
+开发预览运行 `npm run plugin -- dev plugins/sync`。请使用测试文件和测试服务验证真实传输。清单中的 `fs.read`、`network.request` 与 `network.private` 说明示例的文件和网络用途；`capabilities` 只作信息展示，不是调用授权清单。
 
-共享 SDK 的版本随 `npm run plugin:examples` 同步；开发完整说明见 [开发指南](../../docs/plugins/developer-guide.md)。
+清单使用 manifest v3 和 `qtools.plugin/3` 协议，最低宿主版本为 `0.4.0`。开发细节见[插件开发指南](../../docs/plugins/developer-guide.md)。

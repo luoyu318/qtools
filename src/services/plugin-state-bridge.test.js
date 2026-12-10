@@ -163,6 +163,13 @@ describe('sandboxed plugin form-state bridge', () => {
     expect((await context.request('restore', captured.state)).ok).toBe(true);
   });
 
+  it('accepts v3 activation before restoring state', async () => {
+    const context = bridge('<input value="draft">');
+    const captured = await context.request('snapshot');
+    await context.pluginPort.receive({ protocol: 'qtools.plugin/3', event: 'host.activate', payload: {} });
+    expect((await context.request('restore', captured.state)).ok).toBe(true);
+  });
+
   it('preserves empty and readonly values, selection, focus, scroll and status text without input events', async () => {
     const context = bridge('<textarea id="input">original</textarea><textarea id="output" readonly></textarea><p id="message" role="status"></p>');
     await context.activate();

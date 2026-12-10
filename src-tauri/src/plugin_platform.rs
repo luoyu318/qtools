@@ -9,7 +9,8 @@ use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
+    sync::{atomic::Ordering, mpsc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager, State, WebviewWindow};
 
@@ -30,37 +31,47 @@ fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| invalid("请求参数缺少必需的文本字段。"))
 }
 
+fn system_notification_text<'a>(params: &'a Value) -> Result<(&'a str, &'a str)> {
+    let object = params
+        .as_object()
+        .ok_or_else(|| invalid("系统通知参数必须是对象。"))?;
+    if object
+        .keys()
+        .any(|key| !matches!(key.as_str(), "title" | "message"))
+    {
+        return Err(invalid("系统通知包含不支持的字段。"));
+    }
+    let message = object
+        .get("message")
+        .and_then(Value::as_str)
+        .filter(|message| !message.trim().is_empty() && message.chars().count() <= 240)
+        .ok_or_else(|| invalid("系统通知正文须为 1–240 个字符。"))?;
+    let title = object
+        .get("title")
+        .map(|title| {
+            title
+                .as_str()
+                .filter(|title| !title.trim().is_empty() && title.chars().count() <= 64)
+                .ok_or_else(|| invalid("系统通知标题须为 1–64 个字符。"))
+        })
+        .transpose()?
+        .unwrap_or("Qtools");
+    Ok((title, message))
+}
+
 pub struct SelectedFile {
     session_id: String,
-    grant_id: Option<String>,
     lease: Option<crate::plugin_host::Authorization>,
     file: File,
     size: u64,
 }
 
-fn check_selected(state: &AppState, identity: &Identity, selected: &SelectedFile) -> Result<()> {
+fn check_selected(_state: &AppState, identity: &Identity, selected: &SelectedFile) -> Result<()> {
     if selected.session_id != identity.session_id {
         return Err(permission("文件引用不属于此会话。"));
     }
     if let Some(lease) = &selected.lease {
         lease.check()?;
-    }
-    if let Some(grant_id) = &selected.grant_id {
-        if !state
-            .plugin_host
-            .grants(&identity.plugin_id)
-            .iter()
-            .any(|grant| {
-                grant.grant_id == *grant_id
-                    && grant.package_hash == identity.package_hash
-                    && grant.session_id.as_deref() == Some(&identity.session_id)
-            })
-        {
-            return Err(PluginError::new(
-                "E_PERMISSION_EXPIRED",
-                "文件选择授权已撤销或过期。",
-            ));
-        }
     }
     Ok(())
 }
@@ -121,6 +132,8 @@ fn basic(permission: &str) -> bool {
             | "clipboard.readImage"
             | "clipboard.writeImage"
             | "ui.notify"
+            | "ui.dialog"
+            | "notifications.system"
             | "ui.resize"
             | "shell.openUrl"
     )
@@ -132,35 +145,7 @@ pub fn grant_basic_permissions(
     hash: &str,
     permissions: &[String],
 ) -> std::result::Result<(), String> {
-    let identity = Identity {
-        plugin_id: manifest.id.clone(),
-        package_hash: hash.into(),
-        session_id: String::new(),
-        declared_permissions: manifest.permissions.iter().map(|p| p.id.clone()).collect(),
-    };
-    let existing = state.plugin_host.grants(&manifest.id);
-    for permission in permissions.iter().filter(|p| basic(p)) {
-        if existing.iter().any(|grant| {
-            grant.permission == *permission
-                && grant.package_hash == hash
-                && grant.lifetime == "persistent"
-                && grant.expires_at.is_none()
-        }) {
-            continue;
-        }
-        state
-            .plugin_host
-            .grant(
-                &identity,
-                GrantSpec {
-                    permission: permission.clone(),
-                    scope: json!({}),
-                    lifetime: "persistent".into(),
-                    expires_at: None,
-                },
-            )
-            .map_err(|e| e.to_string())?;
-    }
+    let _ = (state, manifest, hash, permissions);
     Ok(())
 }
 
@@ -203,7 +188,11 @@ fn identity(
         plugin_id: session.plugin_id.clone(),
         package_hash: row.package_hash,
         session_id: session_id.into(),
-        declared_permissions: manifest.permissions.iter().map(|p| p.id.clone()).collect(),
+        declared_permissions: manifest
+            .declared_capabilities()
+            .into_iter()
+            .map(|p| p.id)
+            .collect(),
     };
     Ok((identity, manifest, grants))
 }
@@ -216,7 +205,7 @@ fn settings_identity(
 ) -> Result<Identity> {
     if let Some(session_id) = session_id {
         let (identity, manifest, _) = identity(state, window, session_id, true)?;
-        if identity.plugin_id != plugin_id || manifest.manifest_version != 2 {
+        if identity.plugin_id != plugin_id || manifest.manifest_version < 2 {
             return Err(permission("插件身份或协议版本不匹配。"));
         }
         return Ok(identity);
@@ -228,7 +217,7 @@ fn settings_identity(
         .map_err(internal)?
         .ok_or_else(|| PluginError::new("E_NOT_FOUND", "插件未安装。"))?;
     let manifest: plugin::ManifestV1 = serde_json::from_str(&row.manifest).map_err(internal)?;
-    if manifest.manifest_version != 2 {
+    if manifest.manifest_version < 2 {
         return Err(PluginError::new(
             "E_UNSUPPORTED",
             "此插件使用 v1 基础授权。",
@@ -238,7 +227,11 @@ fn settings_identity(
         plugin_id: plugin_id.into(),
         package_hash: row.package_hash,
         session_id: String::new(),
-        declared_permissions: manifest.permissions.into_iter().map(|p| p.id).collect(),
+        declared_permissions: manifest
+            .declared_capabilities()
+            .into_iter()
+            .map(|p| p.id)
+            .collect(),
     })
 }
 
@@ -262,33 +255,7 @@ pub fn grant_plugin_permission(
 ) -> Result<Grant> {
     let state = app.state::<AppState>();
     let identity = settings_identity(&state, &window, &plugin_id, session_id.as_deref())?;
-    if spec.lifetime != "persistent" && identity.session_id.is_empty() {
-        return Err(invalid("单次与会话授权需要活动会话。"));
-    }
-    let grant = state.plugin_host.grant(&identity, spec)?;
-    let db = state.database.lock().map_err(internal)?;
-    let row = db
-        .plugin(&plugin_id)
-        .map_err(internal)?
-        .ok_or_else(|| PluginError::new("E_NOT_FOUND", "插件未安装。"))?;
-    let mut gates: Vec<String> = serde_json::from_str(&row.permissions).map_err(internal)?;
-    if !gates.contains(&grant.permission) {
-        gates.push(grant.permission.clone());
-        db.set_plugin_permissions(&plugin_id, &gates)
-            .map_err(internal)?;
-    }
-    drop(db);
-    if let Ok(mut sessions) = state.plugin_sessions.lock() {
-        for session in sessions.values_mut().filter(|s| s.plugin_id == plugin_id) {
-            session.granted_permissions.insert(grant.permission.clone());
-        }
-    }
-    let _ = app.emit(
-        "plugin-permissions-changed",
-        json!({"pluginId":plugin_id,"grants":state.plugin_host.grants(&plugin_id)}),
-    );
-    let _ = app.emit("plugins-changed", ());
-    Ok(grant)
+    state.plugin_host.grant(&identity, spec)
 }
 
 #[tauri::command]
@@ -297,31 +264,8 @@ pub fn revoke_plugin_grant(
     window: WebviewWindow,
     grant_id: String,
 ) -> Result<()> {
-    crate::host(&window).map_err(|_| permission("只有宿主能撤销授权。"))?;
-    let state = app.state::<AppState>();
-    let plugin_id = state
-        .database
-        .lock()
-        .map_err(internal)?
-        .plugins()
-        .map_err(internal)?
-        .into_iter()
-        .find(|row| {
-            state
-                .plugin_host
-                .grants(&row.id)
-                .iter()
-                .any(|grant| grant.grant_id == grant_id)
-        })
-        .map(|row| row.id)
-        .ok_or_else(|| PluginError::new("E_NOT_FOUND", "授权不存在。"))?;
-    state.plugin_host.revoke(&grant_id)?;
-    let _ = app.emit(
-        "plugin-permissions-changed",
-        json!({"pluginId":plugin_id,"grantId":grant_id}),
-    );
-    let _ = app.emit("plugins-changed", ());
-    Ok(())
+    crate::host(&window).map_err(|_| permission("只有宿主能管理旧版授权记录。"))?;
+    app.state::<AppState>().plugin_host.revoke(&grant_id)
 }
 
 #[tauri::command]
@@ -413,7 +357,7 @@ pub async fn get_plugin_execution_details(
     cwd: Option<String>,
 ) -> Result<Value> {
     let state = app.state::<AppState>();
-    let identity = if let Some(session_id) = session_id.as_deref() {
+    let _identity = if let Some(session_id) = session_id.as_deref() {
         identity(&state, &window, session_id, true)?.0
     } else {
         settings_identity(
@@ -425,13 +369,6 @@ pub async fn get_plugin_execution_details(
             None,
         )?
     };
-    if !identity
-        .declared_permissions
-        .iter()
-        .any(|id| id == "process.execute")
-    {
-        return Err(permission("插件未声明执行本机程序。"));
-    }
     tauri::async_runtime::spawn_blocking(move || {
         use sha2::{Digest,Sha256};
         let path = PathBuf::from(&executable);
@@ -462,9 +399,9 @@ pub async fn pick_plugin_paths(
 
 fn pick_paths(directory: bool, multiple: bool, image: bool) -> Vec<String> {
     let mut picker = rfd::FileDialog::new().set_title(if directory {
-        "Qtools：选择授权目录"
+        "Qtools：选择目录"
     } else {
-        "Qtools：选择插件可访问的文件"
+        "Qtools：选择文件"
     });
     if image {
         picker = picker.add_filter("图片", &["png", "jpg", "jpeg", "webp", "bmp", "gif"]);
@@ -523,7 +460,7 @@ pub async fn select_plugin_context(
     kind: String,
 ) -> Result<Value> {
     let (identity, manifest, _) = identity(&app.state::<AppState>(), &window, &session_id, true)?;
-    if manifest.manifest_version != 2 {
+    if manifest.manifest_version < 2 {
         return Err(PluginError::new("E_UNSUPPORTED", "文件上下文需要 v2。"));
     }
     tauri::async_runtime::spawn_blocking(move || select_context(&app, &identity, &kind))
@@ -531,83 +468,15 @@ pub async fn select_plugin_context(
         .map_err(internal)?
 }
 
-fn selected_file(path: &Path, reserved: &[PathBuf]) -> Result<File> {
-    fn within(path: &Path, root: &Path) -> bool {
-        #[cfg(windows)]
-        {
-            let path = path.to_string_lossy().to_lowercase();
-            let root = root.to_string_lossy().trim_end_matches('\\').to_lowercase();
-            path == root
-                || path
-                    .strip_prefix(&root)
-                    .is_some_and(|tail| tail.starts_with('\\'))
-        }
-        #[cfg(not(windows))]
-        {
-            path.starts_with(root)
-        }
-    }
-    let final_path = fs::canonicalize(path).map_err(PluginError::io)?;
-    if reserved.iter().any(|root| within(&final_path, root)) {
-        return Err(permission("宿主控制目录不向插件开放。"));
-    }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(1).custom_flags(0x00200000); // OPEN_REPARSE_POINT; deny write/delete while retained.
-    }
-    let file = options.open(path).map_err(PluginError::io)?;
-    let meta = file.metadata().map_err(PluginError::io)?;
-    if !meta.is_file() || meta.file_type().is_symlink() {
-        return Err(permission("只能选择普通文件。"));
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
-        use windows::Win32::{
-            Foundation::HANDLE,
-            Storage::FileSystem::{
-                GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION,
-                FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS, VOLUME_NAME_DOS,
-            },
-        };
-        if meta.file_attributes() & 0x400 != 0 {
-            return Err(permission("不允许读取重解析文件。"));
-        }
-        let handle = HANDLE(file.as_raw_handle());
-        let mut information = BY_HANDLE_FILE_INFORMATION::default();
-        unsafe {
-            GetFileInformationByHandle(handle, &mut information).map_err(PluginError::io)?;
-        }
-        if information.nNumberOfLinks > 1 {
-            return Err(permission("不允许使用多硬链接文件作为上下文。"));
-        }
-        let mut buffer = vec![0u16; 32768];
-        let length = unsafe {
-            GetFinalPathNameByHandleW(
-                handle,
-                &mut buffer,
-                GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0),
-            )
-        } as usize;
-        if length == 0 || length >= buffer.len() {
-            return Err(PluginError::io("无法取得所选文件的最终路径。"));
-        }
-        let actual = PathBuf::from(String::from_utf16_lossy(&buffer[..length]));
-        if actual != final_path || reserved.iter().any(|root| within(&actual, root)) {
-            return Err(permission("所选文件路径已变化或位于宿主控制区。"));
-        }
-    }
-    Ok(file)
+fn selected_file(host: &crate::plugin_host::PluginHost, path: &Path) -> Result<File> {
+    host.open_context_file(path)
 }
 
 #[cfg(test)]
 mod selected_file_tests {
     use super::*;
     #[test]
-    fn selection_excludes_all_host_roots_and_retains_a_read_only_identity() {
+    fn selection_accepts_user_paths_and_retains_read_only_identity() {
         let root = std::env::temp_dir().join(format!(
             "qtools-selected-file-{}",
             plugin::make_session_id(crate::model::now_millis())
@@ -623,19 +492,19 @@ mod selected_file_tests {
             crate::plugin_host::PluginHost::new(data.clone(), vec![data.clone(), cache.clone()])
                 .unwrap();
         assert_eq!(
-            selected_file(&data.join("fixture.txt"), host.control_roots())
+            selected_file(&host, &data.join("fixture.txt"))
                 .unwrap_err()
                 .code,
             "E_PERMISSION_DENIED"
         );
         assert_eq!(
-            selected_file(&cache.join("fixture.txt"), host.control_roots())
+            selected_file(&host, &cache.join("fixture.txt"))
                 .unwrap_err()
                 .code,
             "E_PERMISSION_DENIED"
         );
         let path = user.join("fixture.txt");
-        let selected = selected_file(&path, host.control_roots()).unwrap();
+        let selected = selected_file(&host, &path).unwrap();
         #[cfg(windows)]
         {
             assert!(fs::write(&path, "replace").is_err());
@@ -652,13 +521,6 @@ fn select_context(app: &tauri::AppHandle, identity: &Identity, kind: &str) -> Re
         "image" => "context.image",
         _ => return Err(invalid("上下文类型无效。")),
     };
-    if !identity
-        .declared_permissions
-        .iter()
-        .any(|p| p == permission_id)
-    {
-        return Err(permission("插件未声明此类上下文。"));
-    }
     let paths = pick_paths(false, kind == "files", kind == "image");
     if paths.is_empty() {
         return Ok(Value::Null);
@@ -667,20 +529,15 @@ fn select_context(app: &tauri::AppHandle, identity: &Identity, kind: &str) -> Re
         return Err(PluginError::new("E_TOO_LARGE", "一次最多选择 64 个文件。"));
     }
     let state = app.state::<AppState>();
-    if !state
-        .plugin_sessions
-        .lock()
-        .map_err(internal)?
-        .contains_key(&identity.session_id)
-    {
-        return Err(PluginError::new("E_CONTEXT_EXPIRED", "插件会话已结束。"));
-    }
-    let reserved = state.plugin_host.control_roots();
+    let lease = state
+        .plugin_host
+        .authorize(identity, permission_id, &json!({}))?;
+    lease.check()?;
     let mut selected = Vec::new();
     let mut items = Vec::new();
     for path in paths {
         let path = PathBuf::from(path);
-        let file = selected_file(&path, reserved)?;
+        let file = selected_file(&state.plugin_host, &path)?;
         let size = file.metadata().map_err(PluginError::io)?.len();
         if size > crate::plugin_host::MAX_TRANSFER_BYTES {
             return Err(PluginError::new("E_TOO_LARGE", "所选文件超过 256 MiB。"));
@@ -708,27 +565,13 @@ fn select_context(app: &tauri::AppHandle, identity: &Identity, kind: &str) -> Re
             reference,
             SelectedFile {
                 session_id: identity.session_id.clone(),
-                grant_id: None,
                 lease: None,
                 file,
                 size,
             },
         ));
     }
-    let grant = state.plugin_host.grant(
-        identity,
-        GrantSpec {
-            permission: permission_id.into(),
-            scope: json!({}),
-            lifetime: "session".into(),
-            expires_at: None,
-        },
-    )?;
-    let lease = state
-        .plugin_host
-        .authorize_grant(identity, permission_id, &grant.grant_id)?;
     for (_, file) in &mut selected {
-        file.grant_id = Some(grant.grant_id.clone());
         file.lease = Some(lease.clone());
     }
     let mut contexts = state.plugin_context.lock().map_err(internal)?;
@@ -749,23 +592,158 @@ fn select_context(app: &tauri::AppHandle, identity: &Identity, kind: &str) -> Re
 }
 
 fn method_permission(method: &str) -> Option<&'static str> {
-    Some(match method {
-        "storage.get" | "storage.set" | "storage.delete" => "storage",
-        "clipboard.readText" => "clipboard.readText",
-        "clipboard.writeText" => "clipboard.writeText",
-        "clipboard.readImage" => "clipboard.readImage",
-        "clipboard.writeImage" => "clipboard.writeImage",
-        "ui.notify" => "ui.notify",
-        "ui.resize" => "ui.resize",
-        "shell.openUrl" => "shell.openUrl",
-        "network.request" | "network.upload" | "network.download" => "network.request",
-        "fs.read" | "fs.openRead" | "fs.list" | "fs.stat" => "fs.read",
-        "fs.write" | "fs.writeBegin" | "fs.mkdir" | "fs.move" => "fs.write",
-        "fs.delete" => "fs.delete",
-        "fs.watch" => "fs.watch",
-        "process.execute" => "process.execute",
-        _ => return None,
-    })
+    crate::plugin_host::capability_for_method(method)
+}
+
+fn dialog_text<'a>(
+    object: &'a serde_json::Map<String, Value>,
+    key: &str,
+    limit: usize,
+    required: bool,
+) -> Result<&'a str> {
+    let value = object
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("对话框文本参数无效。"))?;
+    if value.chars().count() > limit || (required && value.trim().is_empty()) {
+        return Err(invalid("对话框文本长度无效。"));
+    }
+    Ok(value)
+}
+
+fn validate_dialog_request(method: &str, params: &Value) -> Result<()> {
+    let object = params
+        .as_object()
+        .ok_or_else(|| invalid("对话框参数必须是对象。"))?;
+    let allowed: &[&str] = match method {
+        "dialog.confirm" => &["title", "message", "confirmLabel", "cancelLabel"],
+        "dialog.select" => &["title", "message", "options"],
+        "dialog.prompt" => &[
+            "title",
+            "message",
+            "placeholder",
+            "defaultValue",
+            "maxLength",
+        ],
+        _ => return Err(PluginError::new("E_UNSUPPORTED", "未支持的插件对话框。")),
+    };
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(invalid("对话框包含不支持的字段。"));
+    }
+    dialog_text(object, "title", 64, true)?;
+    let message = object.get("message");
+    if message.is_some() {
+        dialog_text(object, "message", 2000, false)?;
+    } else if method == "dialog.confirm" {
+        return Err(invalid("确认对话框需要正文。"));
+    }
+    match method {
+        "dialog.confirm" => {
+            if object.contains_key("confirmLabel") {
+                dialog_text(object, "confirmLabel", 32, false)?;
+            }
+            if object.contains_key("cancelLabel") {
+                dialog_text(object, "cancelLabel", 32, false)?;
+            }
+        }
+        "dialog.select" => {
+            let options = object
+                .get("options")
+                .and_then(Value::as_array)
+                .filter(|options| (1..=20).contains(&options.len()))
+                .ok_or_else(|| invalid("选项数量必须在 1–20 项之间。"))?;
+            let mut ids = std::collections::HashSet::new();
+            for option in options {
+                let option = option
+                    .as_object()
+                    .ok_or_else(|| invalid("选项格式无效。"))?;
+                if option.keys().any(|key| key != "id" && key != "label") {
+                    return Err(invalid("选项包含不支持的字段。"));
+                }
+                let id = option
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty() && id.chars().count() <= 64)
+                    .ok_or_else(|| invalid("选项编号无效。"))?;
+                let _label = option
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .filter(|label| !label.trim().is_empty() && label.chars().count() <= 80)
+                    .ok_or_else(|| invalid("选项名称无效。"))?;
+                if !ids.insert(id) {
+                    return Err(invalid("选项编号不能重复。"));
+                }
+            }
+        }
+        "dialog.prompt" => {
+            if object.contains_key("maxLength") {
+                let max = object
+                    .get("maxLength")
+                    .and_then(Value::as_u64)
+                    .filter(|max| (1..=1024).contains(max))
+                    .ok_or_else(|| invalid("输入长度上限必须在 1–1024 个字符之间。"))?
+                    as usize;
+                if object.contains_key("defaultValue") {
+                    dialog_text(object, "defaultValue", max, false)?;
+                }
+            } else if object.contains_key("defaultValue") {
+                dialog_text(object, "defaultValue", 256, false)?;
+            }
+            if object.contains_key("placeholder") {
+                dialog_text(object, "placeholder", 120, false)?;
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod system_notification_tests {
+    use super::{method_permission, system_notification_text};
+    use serde_json::json;
+
+    #[test]
+    fn notification_method_requires_its_dedicated_permission() {
+        assert_eq!(
+            method_permission("notifications.show"),
+            Some("notifications.system")
+        );
+    }
+
+    #[test]
+    fn notification_defaults_title_and_accepts_character_limit_boundaries() {
+        let message = "界".repeat(240);
+        assert_eq!(
+            system_notification_text(&json!({"message": message})).unwrap(),
+            ("Qtools", message.as_str())
+        );
+
+        let title = "题".repeat(64);
+        let message = "文".repeat(240);
+        assert_eq!(
+            system_notification_text(&json!({"title": title, "message": message})).unwrap(),
+            (title.as_str(), message.as_str())
+        );
+    }
+
+    #[test]
+    fn notification_rejects_missing_empty_oversized_and_unknown_values() {
+        for params in [
+            json!({}),
+            json!({"message": " \n "}),
+            json!({"message": "x".repeat(241)}),
+            json!({"title": "x".repeat(65), "message": "ok"}),
+            json!({"title": "", "message": "ok"}),
+            json!({"message": "ok", "unexpected": true}),
+            json!({"message": 42}),
+        ] {
+            assert!(
+                system_notification_text(&params).is_err(),
+                "accepted: {params}"
+            );
+        }
+    }
 }
 
 #[tauri::command]
@@ -794,8 +772,7 @@ pub async fn plugin_request(
     if numeric == 0 || numeric > 9_007_199_254_740_991 || numeric.to_string() != request_id {
         return Err(invalid("请求序号无效。"));
     }
-    let (identity, manifest, gates) =
-        identity(&app.state::<AppState>(), &window, &session_id, true)?;
+    let (identity, manifest, _) = identity(&app.state::<AppState>(), &window, &session_id, true)?;
     {
         let state = app.state::<AppState>();
         let mut sessions = state.plugin_sessions.lock().map_err(internal)?;
@@ -828,11 +805,57 @@ pub async fn plugin_request(
         }
         session.requests.push_back(now);
     }
+    host_request(app, identity, manifest, method, params, "ui", Some(window)).await
+}
+
+/// Shared routing for authenticated UI sessions and independent Node runtimes.
+/// The caller owns identity validation; capability declarations never deny calls.
+pub(crate) async fn host_request(
+    app: tauri::AppHandle,
+    identity: Identity,
+    manifest: plugin::ManifestV1,
+    method: String,
+    params: Value,
+    source: &str,
+    window: Option<WebviewWindow>,
+) -> Result<Value> {
+    let start = crate::model::now_millis();
+    let observed_identity = identity.clone();
+    let observed_method = method.clone();
+    let observed_app = app.clone();
+    let result = host_request_inner(app, identity, manifest, method, params, source, window).await;
+    observed_app
+        .state::<AppState>()
+        .plugin_host
+        .observe_request(&observed_identity, &observed_method, source, start, &result);
+    result
+}
+
+async fn host_request_inner(
+    app: tauri::AppHandle,
+    identity: Identity,
+    manifest: plugin::ManifestV1,
+    method: String,
+    params: Value,
+    source: &str,
+    window: Option<WebviewWindow>,
+) -> Result<Value> {
+    if !params.is_object()
+        || method.len() > 80
+        || serde_json::to_vec(&params).map_err(internal)?.len() > plugin::MAX_MESSAGE_BYTES
+    {
+        return Err(invalid("请求方法或参数无效。"));
+    }
+    app.state::<AppState>()
+        .plugin_host
+        .authorize(&identity, "", &json!({}))?
+        .check()?;
     if manifest.manifest_version == 1
         && !matches!(
             method.as_str(),
             "plugin.capabilities"
                 | "permissions.query"
+                | "permissions.request"
                 | "storage.get"
                 | "storage.set"
                 | "storage.delete"
@@ -843,36 +866,46 @@ pub async fn plugin_request(
     {
         return Err(PluginError::new("E_UNSUPPORTED", "v1 不支持此能力。"));
     }
-    if let Some(required) = method_permission(&method) {
-        if !identity.declared_permissions.iter().any(|p| p == required)
-            || !gates.iter().any(|p| p == required)
-        {
-            return Err(permission("插件尚未获准使用此能力，请申请授权。"));
-        }
+    if method.starts_with("dialog.") && method != "dialog.abort" {
+        validate_dialog_request(&method, &params)?;
     }
-    if method == "permissions.request" {
-        let permission_id = text(&params, "permission")?;
-        let declared = manifest
-            .permissions
-            .iter()
-            .find(|p| p.id == permission_id)
-            .ok_or_else(|| permission("插件未声明所请求的能力。"))?;
-        return Ok(
-            json!({"permission":declared.id,"reason":declared.reason,"grants":app.state::<AppState>().plugin_host.grants(&identity.plugin_id)}),
-        );
+    if matches!(method.as_str(), "permissions.query" | "permissions.request") {
+        return app
+            .state::<AppState>()
+            .plugin_host
+            .dispatch_unobserved(&identity, &method, params);
+    }
+    if method == "backend.invoke" {
+        if manifest.manifest_version < 3 {
+            return Err(PluginError::new("E_UNSUPPORTED", "此接口需要协议 v3。"));
+        }
+        if source == "node" {
+            return Err(PluginError::new(
+                "E_UNSUPPORTED",
+                "后台运行时不能递归调用 backend.invoke。",
+            ));
+        }
+        let activation = app
+            .state::<AppState>()
+            .plugin_launches
+            .lock()
+            .map_err(internal)?
+            .get(&identity.session_id)
+            .map(|launch| launch.activation.clone())
+            .ok_or_else(|| PluginError::new("E_CONTEXT_EXPIRED", "插件启动上下文已结束。"))?;
+        let target_method = text(&params, "method")?.to_owned();
+        let payload = params.get("params").cloned().unwrap_or_else(|| json!({}));
+        return crate::plugin_runtime::invoke(
+            &app,
+            &identity.plugin_id,
+            Some(activation),
+            &target_method,
+            payload,
+        )
+        .await;
     }
     if method == "plugin.capabilities" {
-        let v1_methods = [
-            "plugin.capabilities",
-            "permissions.query",
-            "storage.get",
-            "storage.set",
-            "storage.delete",
-            "clipboard.readText",
-            "ui.notify",
-            "shell.openUrl",
-        ];
-        let v2_methods = [
+        let mut methods = vec![
             "plugin.capabilities",
             "storage.get",
             "storage.set",
@@ -914,29 +947,62 @@ pub async fn plugin_request(
             "clipboard.readImage",
             "clipboard.writeImage",
             "ui.notify",
+            "notifications.show",
+            "dialog.confirm",
+            "dialog.select",
+            "dialog.prompt",
+            "dialog.abort",
+            "context.saveFile",
+            "context.writeBegin",
+            "context.writeChunk",
+            "context.writeCommit",
+            "context.writeAbort",
             "ui.resize",
             "shell.openUrl",
             "runtime.report",
         ];
-        let (protocol, requests_per_minute, methods): (&str, u64, &[&str]) =
-            if manifest.manifest_version == 1 {
-                ("qtools.plugin/1", 60, &v1_methods)
-            } else {
-                ("qtools.plugin/2", 6000, &v2_methods)
-            };
+        if manifest.manifest_version >= 3 && manifest.backend.is_some() && source != "node" {
+            methods.push("backend.invoke");
+        }
+        if manifest.manifest_version == 1 {
+            methods.retain(|method| {
+                matches!(
+                    *method,
+                    "plugin.capabilities"
+                        | "permissions.query"
+                        | "permissions.request"
+                        | "storage.get"
+                        | "storage.set"
+                        | "storage.delete"
+                        | "clipboard.readText"
+                        | "ui.notify"
+                        | "shell.openUrl"
+                )
+            });
+        }
+        let protocol = format!("qtools.plugin/{}", manifest.manifest_version);
         return Ok(
-            json!({"protocol":protocol,"hostVersion":env!("CARGO_PKG_VERSION"),"maxMessageBytes":plugin::MAX_MESSAGE_BYTES,"chunkBytes":crate::plugin_host::CHUNK_BYTES,"permissions":identity.declared_permissions,"limits":{"requestsPerMinute":requests_per_minute,"maxTransferBytes":crate::plugin_host::MAX_TRANSFER_BYTES},"methods":methods}),
+            json!({"protocol":protocol,"hostVersion":env!("CARGO_PKG_VERSION"),
+            "maxMessageBytes":plugin::MAX_MESSAGE_BYTES,"chunkBytes":crate::plugin_host::CHUNK_BYTES,
+            "permissions":identity.declared_permissions,"capabilityMode":"unrestricted","enforced":false,
+            "limits":{"requestsPerMinute":if manifest.manifest_version == 1 {60}else{6000},
+                "maxTransferBytes":crate::plugin_host::MAX_TRANSFER_BYTES},"methods":methods}),
         );
     }
+    let node_dialog = method.starts_with("dialog.");
     let result = tauri::async_runtime::spawn_blocking(move || {
-        dispatch(
-            &app,
-            &window,
-            &identity,
-            manifest.manifest_version,
-            &method,
-            params,
-        )
+        if node_dialog {
+            background_dialog(&app, &identity, &manifest.name, &method, params)
+        } else {
+            dispatch(
+                &app,
+                window.as_ref(),
+                &identity,
+                manifest.manifest_version,
+                &method,
+                params,
+            )
+        }
     })
     .await
     .map_err(internal)??;
@@ -951,7 +1017,7 @@ pub async fn plugin_request(
 
 fn dispatch(
     app: &tauri::AppHandle,
-    window: &WebviewWindow,
+    window: Option<&WebviewWindow>,
     identity: &Identity,
     version: u8,
     method: &str,
@@ -1012,7 +1078,7 @@ fn dispatch(
         files.remove(reference);
         return Ok(Value::Null);
     }
-    let authorization = if version == 2 {
+    let authorization = if version >= 2 {
         match method_permission(method) {
             Some(required) if basic(required) => {
                 Some(state.plugin_host.authorize(identity, required, &params)?)
@@ -1144,7 +1210,6 @@ fn dispatch(
                 reference.clone(),
                 SelectedFile {
                     session_id: identity.session_id.clone(),
-                    grant_id: None,
                     lease: authorization.clone(),
                     file,
                     size,
@@ -1248,6 +1313,26 @@ fn dispatch(
             );
             Ok(Value::Null)
         }
+        "notifications.show" => {
+            let (title, message) = system_notification_text(&params)?;
+            state.plugin_host.check_notification_rate_limit(identity)?;
+            use tauri_plugin_notification::NotificationExt;
+            app.notification()
+                .builder()
+                .title(title)
+                .body(message)
+                .show()
+                .map_err(internal)?;
+            Ok(Value::Null)
+        }
+        "dialog.confirm" | "dialog.select" | "dialog.prompt" | "dialog.abort" => Ok(Value::Null),
+        "context.saveFile"
+        | "context.writeBegin"
+        | "context.writeChunk"
+        | "context.writeCommit"
+        | "context.writeAbort" => state
+            .plugin_host
+            .dispatch_unobserved(identity, method, params),
         "ui.resize" => {
             let width = params
                 .get("width")
@@ -1261,14 +1346,164 @@ fn dispatch(
                 return Err(invalid("窗口尺寸须为360–1600 × 240–1200。"));
             }
             window
+                .ok_or_else(|| PluginError::new("E_NO_VIEW", "当前后台没有关联的插件窗口。"))?
                 .set_size(tauri::LogicalSize::new(width, height))
                 .map_err(internal)?;
             Ok(Value::Null)
         }
-        _ => state.plugin_host.dispatch(identity, method, params),
+        _ => state
+            .plugin_host
+            .dispatch_unobserved(identity, method, params),
     };
     if let Some(authorization) = authorization {
         authorization.check()?;
     }
     result
+}
+
+struct PendingDialog {
+    plugin_id: String,
+    session_id: String,
+    response: mpsc::Sender<Value>,
+}
+fn pending_dialogs() -> &'static Mutex<std::collections::HashMap<String, PendingDialog>> {
+    static PENDING: OnceLock<Mutex<std::collections::HashMap<String, PendingDialog>>> =
+        OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+#[tauri::command]
+pub fn resolve_plugin_dialog(
+    window: WebviewWindow,
+    request_id: String,
+    result: Value,
+) -> Result<()> {
+    crate::host(&window).map_err(|_| permission("只有宿主窗口能响应插件对话框。"))?;
+    let pending = pending_dialogs()
+        .lock()
+        .map_err(internal)?
+        .remove(&request_id)
+        .ok_or_else(|| PluginError::new("E_NOT_FOUND", "对话框请求已结束。"))?;
+    pending
+        .response
+        .send(result)
+        .map_err(|_| PluginError::new("E_CONTEXT_EXPIRED", "对话框请求已结束。"))
+}
+
+fn background_dialog(
+    app: &tauri::AppHandle,
+    identity: &Identity,
+    name: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value> {
+    if method == "dialog.abort" {
+        let mut pending = pending_dialogs().lock().map_err(internal)?;
+        let ids: Vec<_> = pending
+            .iter()
+            .filter(|(_, item)| {
+                item.plugin_id == identity.plugin_id && item.session_id == identity.session_id
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            if let Some(item) = pending.remove(&id) {
+                let _ = item.response.send(Value::Null);
+            }
+            let _ = app.emit_to("main", "plugin-dialog-cancelled", json!({"requestId":id}));
+        }
+        return Ok(Value::Null);
+    }
+    let state = app.state::<AppState>();
+    let authorization = state
+        .plugin_host
+        .authorize(identity, "ui.dialog", &params)?;
+    let request_id = format!(
+        "dialog-{}",
+        plugin::make_session_id(state.plugin_session_counter.fetch_add(1, Ordering::Relaxed))
+    );
+    let (send, receive) = mpsc::channel();
+    {
+        let mut pending = pending_dialogs().lock().map_err(internal)?;
+        if pending
+            .values()
+            .filter(|item| item.plugin_id == identity.plugin_id)
+            .count()
+            >= 8
+        {
+            return Err(PluginError::new(
+                "E_RATE_LIMITED",
+                "请先完成已有插件对话框。",
+            ));
+        }
+        pending.insert(
+            request_id.clone(),
+            PendingDialog {
+                plugin_id: identity.plugin_id.clone(),
+                session_id: identity.session_id.clone(),
+                response: send,
+            },
+        );
+    }
+    let outcome = (|| {
+        let window = app
+            .get_webview_window("main")
+            .ok_or_else(|| PluginError::new("E_NO_VIEW", "宿主主窗口不可用。"))?;
+        window.show().map_err(internal)?;
+        window.set_focus().map_err(internal)?;
+        app.emit_to("main","plugin-dialog-request",json!({"requestId":request_id,"pluginId":identity.plugin_id,"pluginName":name,"method":method,"params":params})).map_err(internal)?;
+        let deadline = Instant::now() + Duration::from_secs(300);
+        loop {
+            authorization.check()?;
+            match receive.recv_timeout(Duration::from_millis(100)) {
+                Ok(value) => {
+                    let valid = match method {
+                        "dialog.confirm" => value.is_boolean() || value.is_null(),
+                        "dialog.select" => {
+                            value.is_null()
+                                || value.as_str().is_some_and(|id| {
+                                    params["options"].as_array().is_some_and(|items| {
+                                        items.iter().any(|item| item["id"].as_str() == Some(id))
+                                    })
+                                })
+                        }
+                        "dialog.prompt" => {
+                            value.is_null()
+                                || value.as_str().is_some_and(|text| {
+                                    text.chars().count()
+                                        <= params["maxLength"].as_u64().unwrap_or(256) as usize
+                                })
+                        }
+                        _ => false,
+                    };
+                    return if valid {
+                        Ok(if method == "dialog.confirm" && value.is_null() {
+                            json!(false)
+                        } else {
+                            value
+                        })
+                    } else {
+                        Err(invalid("插件对话框响应无效。"))
+                    };
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(PluginError::new("E_TIMEOUT", "插件对话框已超时。"))
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(PluginError::new("E_CANCELLED", "插件对话框已关闭。"))
+                }
+            }
+        }
+    })();
+    pending_dialogs()
+        .lock()
+        .map_err(internal)?
+        .remove(&request_id);
+    let _ = app.emit_to(
+        "main",
+        "plugin-dialog-cancelled",
+        json!({"requestId":request_id}),
+    );
+    outcome
 }

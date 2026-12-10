@@ -17,7 +17,10 @@ use std::{
 
 const RELEASE_LIMIT: usize = 20;
 const PACKAGE_LIMIT: usize = 32;
-const SCAN_BYTES: usize = 100 * 1024 * 1024;
+// Repository discovery must be able to inspect the same package budget that
+// the installer accepts. This is a scan/download budget, not a per-plugin
+// permission or execution limit.
+const SCAN_BYTES: usize = 256 * 1024 * 1024;
 const CACHE_BYTES: u64 = 200 * 1024 * 1024;
 const CANCELLED: &str = "仓库操作已取消。";
 
@@ -424,7 +427,7 @@ async fn scan_inner(repository: &Repository, previous: Option<&RepositorySnapsho
             if processed >= PACKAGE_LIMIT || downloaded >= SCAN_BYTES { reached_limit = true; break 'releases; }
             processed += 1;
             if asset.size.is_some_and(|size| size > plugin::MAX_PACKAGE_BYTES as u64) {
-                warnings.push(format!("{} 超过 25 MB，已跳过。", asset.name)); continue;
+                warnings.push(format!("{} 超过 256 MiB，已跳过。", asset.name)); continue;
             }
             let expected_hash = checksums.as_ref().and_then(|hashes| hashes.get(&asset.name));
             if checksums.is_some() && expected_hash.is_none() {

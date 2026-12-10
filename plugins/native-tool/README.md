@@ -1,9 +1,9 @@
-# 插件可信本机工具示例
+# 插件本机工具示例
 
-明确选择程序、argv 与工作目录；程序具有当前用户权限。
+演示宿主进程 API：运行输入的可执行文件，参数以 JSON 字符串数组提供，工作目录可选。目标程序以当前用户身份运行；操作由界面按钮触发并可请求停止。
 
-在仓库根目录执行 `npm run plugin:examples`；也可直接执行 `npm run plugin -- pack plugins/native-tool --out plugins/native-tool/native-tool.qplugin`。安装包在设置 → 插件中检查并安装。源码位于 src/，按钮显式触发操作；拒绝授权时会显示后端错误码。开发预览运行 `npm run plugin -- dev plugins/native-tool`，高权限能力必须在真实宿主中验收。
+在仓库根目录运行 `npm run plugin:examples` 生成示例包，也可运行 `npm run plugin -- pack plugins/native-tool --out plugins/native-tool/native-tool.qplugin` 单独打包。安装包后，在设置 → 插件中查看插件信息并运行。源码位于 `src/`。
 
-权限：`process.execute`。各权限用途见 manifest.json；网络与文件组合可外传文件内容，可信本机程序具有当前用户权限。请使用专用测试目录与测试服务。
+开发预览运行 `npm run plugin -- dev plugins/native-tool`。请先使用明确指定的测试程序验证桌面宿主中的实际执行和停止行为。清单中的 `process.execute` 说明示例的进程用途；`capabilities` 只作信息展示，不是调用授权清单。
 
-共享 SDK 的版本随 `npm run plugin:examples` 同步；开发完整说明见 [开发指南](../../docs/plugins/developer-guide.md)。
+清单使用 manifest v3 和 `qtools.plugin/3` 协议，最低宿主版本为 `0.4.0`。开发细节见[插件开发指南](../../docs/plugins/developer-guide.md)。

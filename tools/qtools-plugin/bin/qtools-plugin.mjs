@@ -6,11 +6,11 @@ import { build, pack, readProject, validateArchive, HOST_VERSION } from '../lib.
 import { initProject } from '../templates.mjs';
 import { createDevServer } from '../dev.mjs';
 
-const usage = `Qtools plugin CLI 0.2.0 (Node >=20)
-  qtools-plugin init <directory> [--id dev.example.tool] [--name Name]
+const usage = `Qtools plugin CLI 0.4.0 (Node >=20)
+  qtools-plugin init <directory> [--id dev.example.tool] [--name Name] [--template ui|node|hybrid] [--manifest-version 2|3]
   qtools-plugin build [directory]
-  qtools-plugin validate [directory|file.qplugin] [--host-version 0.2.0]
-  qtools-plugin pack [directory] [--out file.qplugin] [--host-version 0.2.0]
+  qtools-plugin validate [directory|file.qplugin] [--host-version 0.4.0]
+  qtools-plugin pack [directory] [--out file.qplugin] [--host-version 0.4.0]
   qtools-plugin test [directory]
   qtools-plugin dev [directory] [--port 0] [--once]
 
@@ -25,7 +25,7 @@ async function main() {
   while (args.length) {
     const value = args.shift();
     if (value === '--once') flags.once = true;
-    else if (['--id', '--name', '--out', '--host-version', '--port'].includes(value)) { if (!args.length || args[0].startsWith('--')) throw new Error(`Missing value for ${value}.`); flags[value.slice(2)] = args.shift(); }
+    else if (['--id', '--name', '--out', '--host-version', '--port', '--manifest-version', '--template'].includes(value)) { if (!args.length || args[0].startsWith('--')) throw new Error(`Missing value for ${value}.`); flags[value.slice(2)] = args.shift(); }
     else if (value.startsWith('-')) throw new Error(`Unknown option ${value}.`);
     else positional.push(value);
   }
@@ -35,15 +35,21 @@ async function main() {
   switch (command) {
     case 'init': {
       if (!positional[0]) throw new Error('init requires a directory.');
-      const result = await initProject(root, flags); await readProject(root);
-      console.log(`Created ${result.manifest.id} in ${root}\nRun npm test, npm run dev, npm run pack from that directory.`); break;
+      // The first UI preview can be built immediately. Backend packaging
+      // requires production dependencies that are installed after init.
+      const result = await initProject(root, { ...flags, manifestVersion: flags['manifest-version'] });
+      if (result.manifest.entry) await build(root);
+      const next = result.manifest.backend
+        ? 'Run npm install, npm run build, npm run validate, npm run pack from that directory.'
+        : 'Run npm test, npm run dev, npm run pack from that directory.';
+      console.log(`Created ${result.manifest.id} in ${root}\n${next}`); break;
     }
     case 'build': {
       if (!await build(root)) throw new Error('No src directory; existing dist was not modified.');
       console.log(`Built ${path.join(root, 'dist')}`); break;
     }
     case 'validate': {
-      const project = root.endsWith('.qplugin') ? validateArchive(await fs.readFile(root), hostVersion) : await readProject(root, { hostVersion });
+      const project = root.endsWith('.qplugin') ? validateArchive(await fs.readFile(root), hostVersion) : await readProject(root, { hostVersion, buildSource: false });
       console.log(`Valid ${project.manifest.id} v${project.manifest.version}: ${project.files.length} files, ${project.unpackedBytes} unpacked bytes.`); break;
     }
     case 'pack': {

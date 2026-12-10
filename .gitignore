@@ -8,3 +8,4 @@ src-tauri/gen/
 test-artifacts/
 releases/
 .DS_Store
+src-tauri/vendor/node/node.exe

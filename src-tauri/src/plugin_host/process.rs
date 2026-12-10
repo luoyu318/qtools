@@ -5,58 +5,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-pub(super) fn validate_scope(core: &Core, scope: &mut Value) -> Result<()> {
-    if !boolean(scope, "trusted") {
-        return Err(PluginError::denied(
-            "执行本地程序需要明确授予完全信任的本地扩展模式。",
-        ));
-    }
-    let executable = string(scope, "executable")?;
-    let mut checked = super::files::trusted_path(core, executable)?;
-    let file = checked.file.as_mut().unwrap();
-    if !file.metadata().map_err(PluginError::io)?.is_file() {
-        return Err(PluginError::invalid("可执行程序不是普通文件。"));
-    }
-    #[cfg(windows)]
-    if checked
-        .path
-        .extension()
-        .is_none_or(|extension| !extension.eq_ignore_ascii_case("exe"))
-    {
-        return Err(PluginError::invalid(
-            "请选择.exe可执行文件。命令解释器需显式选择对应.exe。",
-        ));
-    }
-    let hash = super::files::hash_file(file)?;
-    if scope
-        .get("sha256")
-        .and_then(Value::as_str)
-        .is_some_and(|expected| expected != hash)
-    {
-        return Err(PluginError::new(
-            "E_CONFLICT",
-            "可执行程序在确认期间发生变化。",
-        ));
-    }
-    scope["executable"] = Value::String(super::files::display_path(&checked.path));
-    scope["sha256"] = Value::String(hash);
-    if let Some(args) = scope.get("args") {
-        validate_args(args)?;
-    }
-    if let Some(cwd) = scope.get("cwd").and_then(Value::as_str) {
-        let checked = super::files::trusted_path(core, cwd)?;
-        if !checked
-            .file
-            .unwrap()
-            .metadata()
-            .map_err(PluginError::io)?
-            .is_dir()
-        {
-            return Err(PluginError::invalid("工作目录无效。"));
-        }
-    }
-    Ok(())
-}
 fn validate_args(args: &Value) -> Result<Vec<String>> {
     let args = args
         .as_array()
@@ -95,30 +43,16 @@ impl PluginHost {
             ));
         }
         let mut checked = super::files::trusted_path(&self.core, executable)?;
-        let actual = super::files::display_path(&checked.path);
-        let hash = super::files::hash_file(checked.file.as_mut().unwrap())?;
-        if !boolean(params, "confirmed")
-            || params.get("sha256").and_then(Value::as_str) != Some(hash.as_str())
-        {
-            return Err(PluginError::denied(
-                "运行前需要宿主确认当前程序的实际SHA-256。",
-            ));
+        if let Some(expected) = params.get("sha256").and_then(Value::as_str) {
+            let hash = super::files::hash_file(checked.file.as_mut().unwrap())?;
+            if expected != hash {
+                return Err(PluginError::new(
+                    "E_CONFLICT",
+                    "程序内容与请求中指定的哈希不一致。",
+                ));
+            }
         }
-        let auth = self.acquire(identity, "process.execute", |scope| {
-            boolean(scope, "trusted")
-                && scope
-                    .get("executable")
-                    .and_then(Value::as_str)
-                    .is_some_and(|allowed| allowed.eq_ignore_ascii_case(&actual))
-                && scope.get("sha256").and_then(Value::as_str) == Some(hash.as_str())
-                && scope.get("args").is_none_or(|allowed| {
-                    validate_args(allowed).is_ok_and(|allowed| allowed == args)
-                })
-                && scope
-                    .get("cwd")
-                    .and_then(Value::as_str)
-                    .is_none_or(|allowed| cwd.is_some_and(|cwd| cwd.eq_ignore_ascii_case(allowed)))
-        })?;
+        let auth = self.authorize(identity, "process.execute", params)?;
         auth.check()?;
         let timeout = params
             .get("timeoutMs")
@@ -149,7 +83,7 @@ impl PluginHost {
         // No shell interpolation. Native code still has the complete current user's authority.
         let mut child = command
             .spawn()
-            .map_err(|_| PluginError::new("E_PROCESS", "无法启动已授权的本地程序。"))?;
+            .map_err(|_| PluginError::new("E_PROCESS", "无法启动本地程序。"))?;
         #[cfg(windows)]
         let job = match Job::attach_and_resume(&child) {
             Ok(job) => job,
@@ -237,10 +171,15 @@ impl PluginHost {
     }
 }
 #[cfg(windows)]
-struct Job(windows::Win32::Foundation::HANDLE);
+pub(crate) struct Job(windows::Win32::Foundation::HANDLE);
+#[cfg(windows)]
+// The handle is owned exclusively by this value and is only moved between
+// worker threads while the child process is active.  No shared access is
+// exposed; transferring ownership is therefore safe.
+unsafe impl Send for Job {}
 #[cfg(windows)]
 impl Job {
-    fn attach_and_resume(child: &std::process::Child) -> Result<Self> {
+    pub(crate) fn attach_and_resume(child: &std::process::Child) -> Result<Self> {
         use std::os::windows::{io::AsRawHandle, process::ChildExt};
         use windows::{
             core::PCWSTR,

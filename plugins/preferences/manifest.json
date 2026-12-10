@@ -1,12 +1,12 @@
 {
-  "manifestVersion": 2,
+  "manifestVersion": 3,
   "id": "dev.qtools.example.preferences",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "name": "插件偏好与状态示例",
   "description": "独立存储、宿主主题与自定义窗口状态迁移。",
   "publisher": "Qtools examples",
   "engines": {
-    "qtools": ">=0.2.0, <1.0.0"
+    "qtools": ">=0.4.0, <1.0.0"
   },
   "entry": "dist/index.html",
   "data": { "version": 1 },
@@ -23,7 +23,7 @@
       }
     ]
   },
-  "permissions": [
+  "capabilities": [
     {
       "id": "storage",
       "reason": "保存本插件的文本偏好，不访问其他插件数据"

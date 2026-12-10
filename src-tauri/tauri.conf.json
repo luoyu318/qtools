@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Qtools",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "identifier": "com.qtools.desktop",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run runtime:prepare && npm run dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run runtime:prepare && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -42,7 +42,10 @@
     "active": true,
     "resources": {
       "vendor/everything-sdk/Everything64.dll": "Everything64.dll",
-      "vendor/everything-sdk/LICENSE.txt": "EverythingSDK-LICENSE.txt"
+      "vendor/everything-sdk/LICENSE.txt": "EverythingSDK-LICENSE.txt",
+      "vendor/node/node.exe": "node/node.exe",
+      "vendor/node/LICENSE": "node/LICENSE",
+      "src/node_bootstrap.cjs": "node/node_bootstrap.cjs"
     },
     "targets": [
       "nsis"

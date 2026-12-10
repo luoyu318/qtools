@@ -1,0 +1,325 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:qtools:plugin:manifest:3",
+  "title": "Qtools Plugin Manifest v3",
+  "description": "Qtools 0.4.0 UI and Node backend manifest. Capabilities describe usage and never grant or deny calls.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "manifestVersion",
+    "id",
+    "version",
+    "name",
+    "engines",
+    "contributes"
+  ],
+  "properties": {
+    "manifestVersion": {
+      "const": 3
+    },
+    "id": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.[a-z0-9]+(?:-[a-z0-9]+)*)+$"
+    },
+    "version": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "publisher": {
+      "type": "string",
+      "maxLength": 80
+    },
+    "engines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "qtools"
+      ],
+      "properties": {
+        "qtools": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "entry": {
+      "anyOf": [
+        {
+          "const": ""
+        },
+        {
+          "$ref": "#/$defs/packagePath"
+        }
+      ]
+    },
+    "icon": {
+      "$ref": "#/$defs/packagePath"
+    },
+    "contributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "commands"
+      ],
+      "properties": {
+        "commands": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/command"
+          }
+        }
+      }
+    },
+    "permissions": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/permission"
+      }
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "compatibleVersions": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          }
+        }
+      }
+    },
+    "backend": {
+      "$ref": "#/$defs/packagePath",
+      "pattern": "\\.(?:mjs|cjs|js)$"
+    },
+    "lifecycle": {
+      "enum": [
+        "on-demand",
+        "persistent"
+      ],
+      "default": "on-demand"
+    },
+    "capabilities": {
+      "type": "array",
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      }
+    },
+    "resources": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/packagePath"
+      }
+    }
+  },
+  "$defs": {
+    "packagePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "^(?!/)(?!.*(?:^|/)(?:\\.\\.?|(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\.[^/]*)?)(?:/|$))(?!.*[. ](?:/|$))(?!.*//)[A-Za-z0-9.@+~!$&'(),;=\\[\\]{}% /-]+$"
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "keywords"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "keywords": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 24,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48
+          }
+        },
+        "accepts": {
+          "$ref": "#/$defs/acceptedContext"
+        }
+      }
+    },
+    "acceptedContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "textMimeTypes": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 96,
+            "pattern": "^[a-zA-Z0-9!#$&^_.+-]+/(?:[a-zA-Z0-9!#$&^_.+-]+|\\*)$"
+          }
+        },
+        "fileExtensions": {
+          "type": "array",
+          "maxItems": 24,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 16,
+            "pattern": "^\\.[a-zA-Z0-9][a-zA-Z0-9._+-]*$"
+          }
+        },
+        "image": {
+          "type": "boolean"
+        }
+      }
+    },
+    "permission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "reason"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": [
+            "context.text",
+            "clipboard.readText",
+            "storage",
+            "ui.notify",
+            "shell.openUrl",
+            "context.image",
+            "context.files.selected",
+            "clipboard.readImage",
+            "clipboard.writeText",
+            "clipboard.writeImage",
+            "ui.dialog",
+            "context.files.save",
+            "notifications.system",
+            "ui.resize",
+            "network.request",
+            "network.private",
+            "credentials.use",
+            "fs.read",
+            "fs.write",
+            "fs.delete",
+            "fs.watch",
+            "fs.network",
+            "process.execute"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 200
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "anyOf": [
+        {
+          "required": [
+            "entry"
+          ],
+          "properties": {
+            "entry": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "backend"
+          ]
+        }
+      ]
+    },
+    {
+      "if": {
+        "required": [
+          "lifecycle"
+        ],
+        "properties": {
+          "lifecycle": {
+            "const": "persistent"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "backend"
+        ]
+      }
+    }
+  ]
+}

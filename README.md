@@ -4,7 +4,7 @@
 
 一个以搜索框为入口的 Windows 桌面效率工具，让应用、文件和小工具随叫随到。
 
-Windows x64 · v0.3.2 · 本地优先 · 插件扩展
+Windows x64 · v0.4.0 · 本地优先 · UI / Node 插件
 
 **[下载 Windows 版](#下载) · [下载插件](https://gitee.com/luoyu318/qtools-plugins/releases) · [快速开始](#快速开始) · [功能一览](#功能一览) · [插件扩展](#插件扩展) · [开发与文档](#开发与文档)**
 
@@ -12,14 +12,18 @@ Windows x64 · v0.3.2 · 本地优先 · 插件扩展
 
 ## 下载
 
-当前版本：[v0.3.2](https://gitee.com/luoyu318/qtools/releases/tag/v0.3.2)，适用于 Windows x64。查看[本次更新](docs/releases/v0.3.2.md)。
+当前版本：[v0.4.0](https://gitee.com/luoyu318/qtools/releases/tag/v0.4.0)，适用于 Windows x64。查看[本次更新](docs/releases/v0.4.0.md)。
 
 | 下载 | 适合谁 | 大小 |
 | --- | --- | --- |
-| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.3.2/Qtools_0.3.2_x64-setup.exe) | 希望通过安装程序完成安装。 | 4.61 MiB |
-| [免安装 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.3.2/Qtools_0.3.2_x64-portable.zip) | 希望解压后直接运行。 | 6.34 MiB |
+| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/Qtools_0.4.0_x64-setup.exe) | 希望通过安装程序完成安装。 | 26.42 MiB |
+| [免安装 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/Qtools-0.4.0-portable-win-x64.zip) | 希望解压后直接运行。 | 39.85 MiB |
 
-[SHA256 校验文件](https://gitee.com/luoyu318/qtools/releases/download/v0.3.2/SHA256SUMS.txt) · [构建信息](https://gitee.com/luoyu318/qtools/releases/download/v0.3.2/build-info.json) · [发行说明](https://gitee.com/luoyu318/qtools/releases/tag/v0.3.2)
+[SHA256 校验文件](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/SHA256SUMS.txt) · [构建信息](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/build-info.json) · [发行说明](https://gitee.com/luoyu318/qtools/releases/tag/v0.4.0)
+
+本版随应用交付 Node.js 24.13.0，插件后台不依赖用户另装 Node，因此桌面安装包和免安装包体积有所增加。[7 个示例插件合集](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/Qtools-0.4.0-plugins.zip)包含可手动测试 Node 后台能力的 `node-workbench.qplugin`。
+
+完整测试材料：[SDK 0.4.0](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/qtools-plugin-sdk-0.4.0.tgz) · [插件 CLI 0.4.0](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/qtools-plugin-0.4.0.tgz) · [开发 skill](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/qtools-plugin-dev-0.4.0.zip) · [Node 示例源码](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/node-workbench-source-0.4.0.zip)。也可在发行页下载单个示例插件。
 
 ## 界面预览
 
@@ -50,17 +54,17 @@ Windows x64 · v0.3.2 · 本地优先 · 插件扩展
 | 应用启动 | 用名称、拼音、首字母或别名搜索应用，键盘选择并启动。 |
 | 文件搜索 | 通过 Everything 搜索文件名和路径，直接打开目标。 |
 | 快捷入口 | 为文件、文件夹、便携程序和网址添加入口；支持拖入文件和目录，设置名称与别名。 |
-| 插件扩展 | 安装本地插件，在搜索面板内使用，或切换到独立窗口。 |
-| 权限管理 | 逐项批准插件能力与资源范围，随时查看或撤销授权。 |
+| 插件扩展 | 安装 UI、UI + Node 混合插件或无界面后台；UI 可在搜索面板与独立窗口间切换。 |
+| 能力与后台 | 查看插件声明、实际宿主 API 调用及后台状态，停止或重启 Node 后台。 |
 | 个性化 | 设置深浅色、预设皮肤、主题色和呼出快捷键，保留本机使用记录。 |
 
 ## 快速开始
 
 ### 1. 下载并启动
 
-在 [下载](#下载) 中选择安装版或免安装版。安装版双击 EXE 完成安装；免安装版完整解压后，运行文件夹中的 `Qtools.exe`。
+在 [下载](#下载) 中选择安装版或免安装版。升级前先退出旧版 Qtools。安装版双击 EXE 完成安装；免安装版完整解压后，运行文件夹中的 `qtools.exe`。
 
-运行需要 WebView2。免安装版请保留与 EXE 同目录的 `Everything64.dll` 和许可证文件，供文件搜索使用。
+运行需要 WebView2。免安装版请保留 EXE 旁的完整 `node/` 目录、`Everything64.dll` 和许可证文件，分别供插件后台与文件搜索使用；不要只复制 EXE。
 
 ### 2. 呼出、搜索、打开
 
@@ -80,20 +84,22 @@ Windows x64 · v0.3.2 · 本地优先 · 插件扩展
 
 **[浏览插件仓库](https://gitee.com/luoyu318/qtools-plugins) · [下载插件安装包](https://gitee.com/luoyu318/qtools-plugins/releases)**
 
-插件仓库目前提供 **JSON 工具、URL 工具、JWT 解码、翻译工具**，可查看各插件的功能、权限与使用说明，并在发行页下载 `.qplugin` 安装包。
+插件仓库目前提供 **JSON 工具、URL 工具、JWT 解码、翻译工具**，可查看各插件的功能、能力用途与使用说明，并在发行页下载 `.qplugin` 安装包。
 
-下载后无需解压，在「设置 → 插件管理」选择「安装本地插件」，打开 `.qplugin` 包，在当前页面的预览弹窗中查看用途并选择权限。安装后，从搜索框查找插件命令。文件名带 `-source.zip` 的是开发用源码包，不能作为插件安装。
+下载后无需解压，在「设置 → 插件管理」选择「安装本地插件」，打开 `.qplugin` 包，在当前页面的预览弹窗中查看用途和能力声明，再确认安装。安装后，从搜索框查找插件命令。文件名带 `-source.zip` 的是开发用源码包，不能作为插件安装。
+
+v0.4.0 默认使用 manifest v3，支持 UI、UI + Node 混合插件和无界面持久后台。Node 后台可以使用文件、网络、子进程、npm 生产依赖和为目标平台准备的原生模块；后台以当前系统用户身份运行。UI 继续通过 SDK 与宿主和后台通信。
 
 ### 从仓库安装与跟踪更新
 
-在插件管理中粘贴公开的 **Gitee / GitHub 仓库地址**，Qtools 会识别 Release 中的 `.qplugin`，展示插件版本和兼容性；选择插件后查看来源、命令与权限，再确认安装。一个仓库可以发布多款插件，第三方作者也可以直接使用自己的仓库，无需先被官方目录收录。
+在插件管理中粘贴公开的 **Gitee / GitHub 仓库地址**，Qtools 会识别 Release 中的 `.qplugin`，展示插件版本和兼容性；选择插件后查看来源、命令与能力用途，再确认安装。一个仓库可以发布多款插件，第三方作者也可以直接使用自己的仓库，无需先被官方目录收录。
 
 添加的仓库保存在本机，之后可以检查已安装插件的新版，查看更新说明并确认更新。已有本地插件首次关联仓库、或改用另一仓库更新时需要明确确认；停止订阅不卸载插件。网络异常时保留上次成功识别的列表，已安装插件仍可使用。详见[仓库安装与发布说明](docs/plugins/repository-install.md)。
 
 - **按需安装**：每个工具可以分别安装，选择自己需要的插件；开发示例见本仓库的 [插件示例](plugins/README.md)。
-- **范围可控**：能力开关之外，文件、网络和程序执行还需批准具体资源范围。支持一次性、会话和持久授权，可随时撤销。
-- **更新沿用**：同一插件 ID 更新时保留启用状态，默认沿用新版仍声明的已有权限；v2 插件保留未过期的持久资源范围。新增权限默认关闭，新增范围需单独批准。
-- **配置保留**：更新继续使用原有插件存储；数据格式不兼容时，需要确认备份后重置。一次性、会话和已过期授权不会继承。
+- **能力展示**：声明用于说明和审计，不设置能力开关或审批流程；未声明的宿主调用也可执行。面板统计经过宿主 API 的调用，不能完整审计直接 Node、原生模块和子进程行为。
+- **后台管理**：查看 Node 后台运行、停止或崩溃状态，按需停止或重启。无界面持久后台可随应用启动恢复，关闭插件 UI 不等于停止后台。
+- **配置保留**：同一插件 ID 更新保留启用状态与原有插件存储；数据格式不兼容时，需要确认备份后重置。旧 v1/v2 插件继续加载，其 `permissions` 字段作为能力说明。
 
 设置、快捷入口、使用记录和插件数据保存在本机。使用记录保存已执行入口的次数与时间，不保存原始搜索词。
 
@@ -112,21 +118,21 @@ npm run desktop
 npm run desktop:build
 ```
 
-安装程序生成在 `src-tauri/target/release/bundle/nsis/`。如自行整理免安装版，请保留 EXE 同目录的 `Everything64.dll`，供文件搜索使用。
+构建前会准备并校验固定版本的 Node 运行时，首次构建需要下载。安装程序生成在 `src-tauri/target/release/bundle/nsis/`。如自行整理免安装版，请保留 EXE 旁完整的 `node/` 目录、`Everything64.dll` 和许可证文件。
 
-浏览器开发预览可运行 `npm run dev`。系统快捷键、应用索引、文件操作和真实插件权限需要在桌面版验证。
+浏览器开发预览可运行 `npm run dev`。系统快捷键、应用索引、文件操作、宿主 API 和 Node 后台生命周期需要在桌面版验证。
 
 | 文档 | 内容 |
 | --- | --- |
 | [插件开发指南](docs/plugins/developer-guide.md) | 模板、SDK、API、打包与调试。 |
 | [仓库安装与发布说明](docs/plugins/repository-install.md) | 从公开仓库安装插件、跟踪更新，以及第三方作者发布约定。 |
 | [插件示例](plugins/README.md) · [Base64 示例](plugins/base64/README.md) | 从现有的小工具开始。 |
-| [插件协议 v1 / v2](docs/plugin-protocol.md) | 清单、权限、隔离通道与生命周期。 |
+| [插件协议 v1 / v2 / v3](docs/plugin-protocol.md) | 清单、能力声明、UI/Node 通道与生命周期。 |
 | [Agent 插件开发 skill](skills/qtools-plugin-dev/SKILL.md) | 按真实 SDK/CLI 开发插件，含独立工具包。 |
 | [产品与技术设计](docs/product-design.md) | 产品范围、交互、架构和数据设计。 |
-| [插件平台开发方案](docs/plugin-development-plan.md) | 能力扩展与资源授权设计。 |
+| [插件平台开发方案](docs/plugin-development-plan.md) | 早期平台设计记录；当前合同以插件协议和开发指南为准。 |
 | [任务清单与验收记录](docs/plugin-development-tasks.md) | 实施进度、验证证据和 Windows 交付。 |
 | [0.2.0 验收报告](docs/plugins/acceptance-2026-12-04.md) | 任务与验证结果的对应关系。 |
 | [插件隔离实验页](docs/plugin-lab/index.html) · [交互原型](docs/prototype/index.html) | 下载到本地后用浏览器打开。 |
 
-开发插件：`npm run plugin -- init ../my-plugin --id dev.example.my-plugin`。运行 `npm run plugin:test` 验证 SDK/CLI，`npm run plugin:examples` 打包 v2 示例。
+开发插件：`npm run plugin -- init ../my-plugin --id dev.example.my-plugin --template ui`；`--template hybrid` 和 `--template node` 分别创建混合与无界面后台项目。运行 `npm run plugin:test` 验证 SDK/CLI，`npm run plugin:examples` 打包五个 v3 UI 示例。Node 示例的打包与测试见 [node-workbench](plugins/node-workbench/README.md)。

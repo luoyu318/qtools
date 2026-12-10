@@ -190,7 +190,7 @@ export function PluginRepositories({ active, plugins, sources, disabled, autoChe
   const add = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!address.trim() || disabled || taskRef.current || !desktop) return;
-    if (await refresh(address.trim())) { setAddress(''); latest.current.notify('仓库已订阅，安装前请确认插件来源和权限。'); }
+    if (await refresh(address.trim())) { setAddress(''); latest.current.notify('仓库已订阅，安装前请确认插件来源和能力说明。'); }
   };
 
   const remove = async (snapshot: RepositorySnapshot) => {
@@ -248,7 +248,7 @@ export function PluginRepositories({ active, plugins, sources, disabled, autoChe
         {candidates.length === 0 && <p className="plugin-repository-no-results">{updatesOnly ? '此仓库没有需要更新的已关联插件。' : '没有找到可识别的正式版 .qplugin。请确认作者已在 Release 上传安装包，源码 ZIP 不能直接安装。'}</p>}
       </article>;
     })}
-    {loaded && repositories.length === 0 && <div className="empty-state plugin-repository-empty"><PackageOpen size={29} /><strong>添加第一个插件仓库</strong><span>每位作者可以独立发布插件。添加仓库后，在这里选择需要的工具并确认权限。</span><code>https://gitee.com/luoyu318/qtools-plugins</code></div>}
+    {loaded && repositories.length === 0 && <div className="empty-state plugin-repository-empty"><PackageOpen size={29} /><strong>添加第一个插件仓库</strong><span>每位作者可以独立发布插件。添加仓库后，在这里选择需要的工具并查看能力说明。</span><code>https://gitee.com/luoyu318/qtools-plugins</code></div>}
     {!loaded && <p className="plugin-repository-no-results">正在读取已订阅仓库…</p>}
   </section>;
 }

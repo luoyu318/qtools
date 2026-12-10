@@ -1,12 +1,12 @@
 {
   "name": "qtools-plugin",
-  "version": "0.2.0",
-  "description": "Local Qtools plugin scaffolding, validation and deterministic packaging",
+  "version": "0.4.0",
+  "description": "Qtools plugin scaffolding, Node backend validation and deterministic packaging",
   "type": "module",
   "bin": { "qtools-plugin": "bin/qtools-plugin.mjs" },
   "files": ["bin/", "lib.mjs", "templates.mjs", "dev.mjs", "README.md"],
   "scripts": { "test": "node --test cli.node.mjs" },
-  "dependencies": { "semver": "^7.7.4", "@qtools/plugin-sdk": "0.2.0" },
+  "dependencies": { "semver": "^7.7.4", "@qtools/plugin-sdk": "0.4.0" },
   "engines": { "node": ">=20" },
   "license": "MIT"
 }

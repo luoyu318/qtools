@@ -137,14 +137,6 @@ fn network_path(value: &str) -> String {
     }
     value
 }
-fn network_host(value: &str) -> Option<String> {
-    let value = network_path(value);
-    value
-        .strip_prefix("\\\\")
-        .and_then(|tail| tail.split('\\').next())
-        .filter(|host| !host.is_empty())
-        .map(str::to_ascii_lowercase)
-}
 fn validate_raw(path: &str) -> Result<PathBuf> {
     if path.is_empty() || path.len() > 32000 || path.contains('\0') {
         return Err(PluginError::invalid("文件路径无效。"));
@@ -259,7 +251,7 @@ fn open_lock_mode(path: &Path, directory: bool, readable: bool, mutation: bool) 
     }
     Ok(file)
 }
-fn final_path(file: &File) -> Result<PathBuf> {
+pub(super) fn final_path(file: &File) -> Result<PathBuf> {
     #[cfg(windows)]
     {
         use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
@@ -408,7 +400,26 @@ fn version(file: &File) -> Result<String> {
 pub(super) fn checked_path(core: &Core, raw: &str, allow_missing: bool) -> Result<CheckedPath> {
     checked_path_inner(core, raw, allow_missing, false, false)
 }
+pub(super) fn selected_file(core: &Core, path: &Path) -> Result<File> {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| PluginError::invalid("所选文件路径无效。"))?;
+    let mut checked = checked_path(core, raw, false)?;
+    let file = checked
+        .file
+        .take()
+        .ok_or_else(|| PluginError::new("E_NOT_FOUND", "所选文件不存在。"))?;
+    if !file.metadata().map_err(PluginError::io)?.is_file() {
+        return Err(PluginError::invalid("请选择普通文件。"));
+    }
+    Ok(file)
+}
 pub(super) fn trusted_path(core: &Core, raw: &str) -> Result<CheckedPath> {
+    // Native execution has no capability scope, but it still must not resolve
+    // through Qtools' own control roots or bypass path identity checks.
+    // The final native executable may legitimately have multiple hard links
+    // (for example a system binary); retain the canonical path and reparse
+    // protections while allowing that normal OS layout.
     checked_path_inner(core, raw, false, true, false)
 }
 fn checked_path_inner(
@@ -446,8 +457,14 @@ fn checked_path_inner(
                 )?;
                 let resolved = final_path(&file)?;
                 if last {
+                    if path_key(&resolved) != path_key(&PathBuf::from(display_path(&current))) {
+                        return Err(PluginError::new(
+                            "E_CONFLICT",
+                            "路径身份在打开期间发生变化。",
+                        ));
+                    }
+                    check_reserved(core, &resolved)?;
                     if !trusted_native {
-                        check_reserved(core, &resolved)?;
                         if !metadata.is_dir() {
                             reject_hardlinks(&file)?;
                         }
@@ -486,121 +503,14 @@ fn checked_path_inner(
     }
     Err(PluginError::invalid("无效文件路径。"))
 }
-pub(super) fn validate_scope(core: &Core, scope: &mut Value) -> Result<()> {
-    match string(scope, "kind")? {
-        "all-user-accessible" => {
-            if scope
-                .get("includeRemovable")
-                .is_some_and(|value| !value.is_boolean())
-            {
-                return Err(PluginError::invalid("移动盘范围无效。"));
-            }
-        }
-        "paths" => {
-            let paths = super::network::string_array(scope, "paths", 64)?;
-            let mut normalized = Vec::new();
-            for path in paths {
-                validate_raw(&path)?;
-                // Merely approving a UNC path must not establish a network connection.
-                let path = if network_host(&path).is_some() {
-                    PathBuf::from(network_path(&path))
-                } else {
-                    checked_path(core, &path, true)?.path
-                };
-                normalized.push(Value::String(display_path(&path)));
-            }
-            scope["paths"] = Value::Array(normalized);
-            if scope
-                .get("recursive")
-                .is_some_and(|value| !value.is_boolean())
-            {
-                return Err(PluginError::invalid("递归范围无效。"));
-            }
-        }
-        _ => return Err(PluginError::invalid("文件授权范围无效。")),
-    }
-    Ok(())
-}
-fn removable(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows::{core::PCWSTR, Win32::Storage::FileSystem::GetDriveTypeW};
-        let text = path.to_string_lossy();
-        let text = text.strip_prefix("\\\\?\\").unwrap_or(&text);
-        if text.as_bytes().get(1) != Some(&b':') {
-            return false;
-        }
-        let root: Vec<_> = std::ffi::OsStr::new(&format!("{}\\", &text[..2]))
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
-        unsafe { matches!(GetDriveTypeW(PCWSTR(root.as_ptr())), 2 | 5) }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        false
-    }
-}
-fn scope_accepts(scope: &Value, path: &Path) -> bool {
-    match scope.get("kind").and_then(Value::as_str) {
-        Some("all-user-accessible") => all_user_volume_allowed(scope, removable(path)),
-        Some("paths") => scope
-            .get("paths")
-            .and_then(Value::as_array)
-            .is_some_and(|roots| {
-                roots
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .any(|root| within(path, &PathBuf::from(root), boolean(scope, "recursive")))
-            }),
-        _ => false,
-    }
-}
-fn all_user_volume_allowed(scope: &Value, is_removable: bool) -> bool {
-    !is_removable || boolean(scope, "includeRemovable")
-}
-
-#[cfg(test)]
-mod volume_tests {
-    use super::*;
-    #[test]
-    fn broad_local_grants_require_explicit_removable_volume_approval() {
-        let local = json!({"kind":"all-user-accessible"});
-        assert!(all_user_volume_allowed(&local, false));
-        assert!(!all_user_volume_allowed(&local, true));
-        assert!(!all_user_volume_allowed(
-            &json!({"includeRemovable":"true"}),
-            true
-        ));
-        assert!(all_user_volume_allowed(
-            &json!({"includeRemovable":true}),
-            true
-        ));
-    }
-}
 impl PluginHost {
-    fn check_network_path(&self, identity: &Identity, raw: &str) -> Result<Vec<Authorization>> {
+    pub(super) fn check_network_path(
+        &self,
+        identity: &Identity,
+        raw: &str,
+    ) -> Result<Vec<Authorization>> {
         validate_raw(raw)?;
-        if let Some(host) = network_host(raw) {
-            let auth = self.acquire(identity, "fs.network", |scope| {
-                scope
-                    .get("hosts")
-                    .and_then(Value::as_array)
-                    .is_some_and(|hosts| {
-                        hosts.iter().any(|value| {
-                            value
-                                .as_str()
-                                .is_some_and(|allowed| allowed.eq_ignore_ascii_case(&host))
-                        })
-                    })
-            })?;
-            auth.check()?;
-            Ok(vec![auth])
-        } else {
-            Ok(vec![])
-        }
+        Ok(vec![self.authorize(identity, "fs.network", &json!({}))?])
     }
     pub(super) fn file_authorization(
         &self,
@@ -609,11 +519,7 @@ impl PluginHost {
         raw: &str,
         allow_missing: bool,
     ) -> Result<(CheckedPath, Vec<Authorization>)> {
-        let mut auth = self.check_network_path(identity, raw)?;
-        // Require a matching lexical scope before opening even a metadata handle.
-        let grant = self.acquire(identity, permission, |scope| {
-            scope_accepts(scope, &PathBuf::from(raw))
-        })?;
+        let authorization = self.authorize(identity, permission, &json!({}))?;
         let checked = checked_path_inner(
             &self.core,
             raw,
@@ -621,24 +527,8 @@ impl PluginHost {
             false,
             permission == "fs.delete",
         )?;
-        let allowed = self
-            .core
-            .state
-            .lock()
-            .map_err(|_| PluginError::new("E_INTERNAL", "授权锁不可用。"))?
-            .grants
-            .iter()
-            .find(|record| record.grant_id == grant.inner.leases[0].grant_id)
-            .is_some_and(|record| scope_accepts(&record.scope, &checked.path));
-        if !allowed {
-            return Err(PluginError::new(
-                "E_SCOPE_MISMATCH",
-                "路径的最终身份超出授权范围。",
-            ));
-        }
-        grant.check()?;
-        auth.push(grant);
-        Ok((checked, auth))
+        authorization.check()?;
+        Ok((checked, vec![authorization]))
     }
     fn put_transfer(&self, id: String, transfer: Transfer) -> Result<()> {
         for auth in &transfer.auth {
@@ -1397,7 +1287,7 @@ fn scan_tree(
                 .unwrap_or(0)
         );
         result.insert(path.clone(), signature);
-        if metadata.is_dir() && (recursive || result.len() == 1) {
+        if metadata.is_dir() && !reparse(&metadata) && (recursive || result.len() == 1) {
             // Keep every visited directory locked until the complete scan finishes.
             // Future stack entries can never traverse a parent replaced by a reparse point.
             let directory = if directories.is_empty() {

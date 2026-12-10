@@ -2,9 +2,10 @@
  * can load scripts without requiring module CORS or allowing same-origin access. */
 (function installQtoolsSdk(root) {
   'use strict';
-  const SDK_VERSION = '0.2.0';
+  const SDK_VERSION = '0.4.0';
   const LIMIT = 256 * 1024;
   const CHUNK = 64 * 1024;
+  const MAX_TRANSFER = 256 * 1024 * 1024;
   class QtoolsError extends Error {
     constructor(code, message) { super(message); this.name = 'QtoolsError'; this.code = code; }
   }
@@ -20,7 +21,7 @@
   function createQtools(options = {}) {
     const environment = options.window || root.window || root;
     const configuredProtocol = options.protocol;
-    if (configuredProtocol !== undefined && !['qtools.plugin/1', 'qtools.plugin/2'].includes(configuredProtocol)) throw error('E_UNSUPPORTED', 'Unsupported Qtools protocol.');
+    if (configuredProtocol !== undefined && !['qtools.plugin/1', 'qtools.plugin/2', 'qtools.plugin/3'].includes(configuredProtocol)) throw error('E_UNSUPPORTED', 'Unsupported Qtools protocol.');
     let protocol = configuredProtocol || 'qtools.plugin/2';
     let port;
     let activation;
@@ -30,6 +31,9 @@
     const listeners = new Map();
     const waiters = new Set();
     const operationCancels = new Set();
+    // Keep cancelled allocations until their host response arrives so a late
+    // transfer ID can still be released. Bound them even if a host never replies.
+    const saveBegins = new Set();
     const timeoutMs = options.timeoutMs ?? 15_000;
     if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 300_000) throw error('E_INVALID_PARAMS', 'Invalid SDK timeout.');
 
@@ -80,7 +84,7 @@
     function initialize(event) {
       if (disposed || port || event.source !== environment.parent || event.data?.type !== 'qtools:init' || event.ports?.length !== 1) return;
       const offered = event.data.protocol || configuredProtocol || 'qtools.plugin/1';
-      if (!['qtools.plugin/1', 'qtools.plugin/2'].includes(offered) || configuredProtocol && offered !== configuredProtocol) {
+      if (!['qtools.plugin/1', 'qtools.plugin/2', 'qtools.plugin/3'].includes(offered) || configuredProtocol && offered !== configuredProtocol) {
         event.ports[0].close();
         stop(error('E_UNSUPPORTED', 'The host and plugin protocol versions differ.'));
         return;
@@ -109,7 +113,7 @@
         timer = setTimeout(() => waiter.reject(error('E_TIMEOUT', 'Qtools did not activate the plugin in time.')), requestOptions.timeoutMs ?? timeoutMs);
       });
     }
-    async function request(method, params = {}, requestOptions = {}) {
+    async function request(method, params = {}, requestOptions = {}, lifecycle = {}) {
       if (typeof method !== 'string' || !method || method.length > 80) throw error('E_INVALID_PARAMS', 'Invalid method.');
       if (params === null || typeof params !== 'object' || Array.isArray(params)) throw error('E_INVALID_PARAMS', 'Params must be an object.');
       const signal = requestOptions.signal;
@@ -126,19 +130,24 @@
         let timer;
         const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); pending.delete(id); };
         const item = { resolve: value => { cleanup(); resolve(value); }, reject: reason => { cleanup(); reject(reason); } };
-        const abort = () => {
+        const cancel = reason => {
           // Disposal of a JS Promise cannot roll back a completed host operation.
           // Transfer wrappers below also send the concrete host abort method.
-          item.reject(error('E_CANCELLED', 'Request cancelled.'));
+          if (lifecycle.onAbandonedResult) {
+            cleanup();
+            pending.set(id, {
+              resolve: value => { pending.delete(id); lifecycle.onAbandonedResult(value); },
+              reject: () => { pending.delete(id); lifecycle.onAbandonedResult(); },
+            });
+            reject(reason);
+          } else item.reject(reason);
           requestOptions.onCancel?.(id);
         };
+        const abort = () => cancel(error('E_CANCELLED', 'Request cancelled.'));
         pending.set(id, item);
         signal?.addEventListener('abort', abort, { once: true });
-        timer = setTimeout(() => {
-          item.reject(error('E_TIMEOUT', 'The Qtools request timed out.'));
-          requestOptions.onCancel?.(id);
-        }, requestOptions.timeoutMs ?? timeoutMs);
-        try { port.postMessage({ protocol, id, method, params }); }
+        timer = setTimeout(() => cancel(error('E_TIMEOUT', 'The Qtools request timed out.')), requestOptions.timeoutMs ?? timeoutMs);
+        try { lifecycle.onSent?.(id); port.postMessage({ protocol, id, method, params }); }
         catch { item.reject(error('E_CONTEXT_EXPIRED', 'The Qtools channel is closed.')); }
       });
     }
@@ -157,6 +166,127 @@
       operationCancels.add(cancel);
       return request(method, { ...params, taskId }, configured).finally(() => operationCancels.delete(cancel));
     };
+    const dialogCall = method => (params = {}, opts = {}) => {
+      let requestId;
+      let aborted = false;
+      const cancel = () => {
+        if (requestId && !aborted) { aborted = true; release('dialog.abort', { requestId }); }
+      };
+      operationCancels.add(cancel);
+      return request(method, params, {
+        ...opts,
+        timeoutMs: opts.timeoutMs ?? 300_000,
+        onCancel: id => { cancel(); opts.onCancel?.(id); },
+      }, { onSent: id => { requestId = id; } }).finally(() => operationCancels.delete(cancel));
+    };
+    const saveFile = (params = {}, opts = {}) => taskCall('context.saveFile', 'tasks.abort')(params, {
+      ...opts,
+      timeoutMs: opts.timeoutMs ?? 300_000,
+    });
+
+    async function writeContextFile(ref, data, writeOptions = {}) {
+      if (typeof ref !== 'string' || !ref) throw error('E_INVALID_PARAMS', 'A saved file reference is required.');
+      const source = data instanceof Uint8Array || data instanceof ArrayBuffer ? [data] : data;
+      if (!source || typeof source[Symbol.asyncIterator] !== 'function' && typeof source[Symbol.iterator] !== 'function') {
+        throw error('E_INVALID_PARAMS', 'File data must be bytes or an iterable of byte chunks.');
+      }
+      const { signal, timeoutMs: writeTimeout } = writeOptions;
+      const opts = { signal, timeoutMs: writeTimeout };
+      if (saveBegins.size >= 16) throw error('E_RATE_LIMITED', 'Too many file writes are waiting for the host.');
+      let transferId;
+      let completed = false;
+      let released = false;
+      let cancellation;
+      let rejectCancellation;
+      let iterator;
+      let sourceFinished = false;
+      let total = 0;
+      const cancelled = new Promise((_, reject) => { rejectCancellation = reject; });
+      // An already-aborted signal or disposal may reject this before the first
+      // producer read races it. A handler also prevents an unhandled rejection.
+      cancelled.catch(() => {});
+      const releaseTransfer = () => {
+        if (transferId && !completed && !released) { released = true; release('context.writeAbort', { transferId }); }
+      };
+      const cancelWith = reason => {
+        if (completed || cancellation) return;
+        cancellation = reason;
+        releaseTransfer();
+        rejectCancellation(reason);
+      };
+      const cancel = () => cancelWith(error('E_CONTEXT_EXPIRED', 'The plugin session has ended.'));
+      const abort = () => cancelWith(error('E_CANCELLED', 'File write cancelled.'));
+      const checkCancelled = () => { if (cancellation) throw cancellation; };
+      const waitSource = async producer => {
+        let timer;
+        try {
+          return await Promise.race([producer, cancelled, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(error('E_TIMEOUT', 'The file data producer timed out.')), writeTimeout ?? timeoutMs);
+          })]);
+        } finally { clearTimeout(timer); }
+      };
+      const transferOptions = { ...opts, onCancel: id => { releaseTransfer(); writeOptions.onCancel?.(id); } };
+      operationCancels.add(cancel);
+      signal?.addEventListener('abort', abort, { once: true });
+      if (signal?.aborted) abort();
+      try {
+        checkCancelled();
+        const allocation = {};
+        let abandoned = false;
+        saveBegins.add(allocation);
+        try {
+          const transfer = await request('context.writeBegin', { ref }, {
+            ...opts,
+            onCancel: id => { abandoned = true; writeOptions.onCancel?.(id); },
+          }, {
+            onAbandonedResult: result => {
+              saveBegins.delete(allocation);
+              if (typeof result?.transferId === 'string' && result.transferId) release('context.writeAbort', { transferId: result.transferId });
+            },
+          });
+          if (typeof transfer?.transferId !== 'string' || !transfer.transferId) throw error('E_INTERNAL', 'The host returned an invalid file transfer.');
+          transferId = transfer.transferId;
+        } finally {
+          if (!abandoned) saveBegins.delete(allocation);
+        }
+        checkCancelled();
+        const asynchronous = typeof source[Symbol.asyncIterator] === 'function';
+        iterator = asynchronous ? source[Symbol.asyncIterator]() : source[Symbol.iterator]();
+        if (!iterator || typeof iterator.next !== 'function') throw error('E_INVALID_PARAMS', 'File data must provide a valid byte iterator.');
+        while (true) {
+          checkCancelled();
+          const next = await waitSource(Promise.resolve().then(() => iterator.next()));
+          if (!next || typeof next !== 'object') throw error('E_INVALID_PARAMS', 'The byte iterator returned an invalid result.');
+          if (next.done) { sourceFinished = true; break; }
+          // Match for-await's promise unwrapping for synchronous iterables.
+          const part = asynchronous ? next.value : await waitSource(Promise.resolve(next.value));
+          const bytes = part instanceof Uint8Array ? part : part instanceof ArrayBuffer ? new Uint8Array(part) : null;
+          if (!bytes) throw error('E_INVALID_PARAMS', 'Each file chunk must be a Uint8Array or ArrayBuffer.');
+          total += bytes.byteLength;
+          if (total > MAX_TRANSFER) throw error('E_TOO_LARGE', 'File output exceeds the 256 MiB transfer limit.');
+          for (let offset = 0; offset < bytes.length; offset += CHUNK) {
+            checkCancelled();
+            await request('context.writeChunk', {
+              transferId,
+              data: bytesToBase64(bytes.subarray(offset, offset + CHUNK)),
+            }, transferOptions);
+          }
+        }
+        checkCancelled();
+        const result = await request('context.writeCommit', { transferId }, transferOptions);
+        completed = true;
+        return result;
+      } finally {
+        signal?.removeEventListener('abort', abort);
+        operationCancels.delete(cancel);
+        releaseTransfer();
+        if (iterator && !sourceFinished && typeof iterator.return === 'function') {
+          // A producer may be stuck inside next(), so its return() must never
+          // delay releasing the host transfer or settling the cancelled write.
+          try { Promise.resolve(iterator.return()).catch(() => {}); } catch { /* Preserve the original failure. */ }
+        }
+      }
+    }
 
     async function* readChunks(path, readOptions = {}) {
       const transfer = await request('fs.openRead', { path }, readOptions);
@@ -186,21 +316,22 @@
       const transfer = await request('fs.writeBegin', { path, ...(expectedVersion === undefined ? {} : { expectedVersion }), ...(createNew === undefined ? {} : { createNew }) }, opts);
       let completed = false;
       const cancel = () => { if (!completed) release('fs.writeAbort', { transferId: transfer.transferId }); };
+      const transferOptions = { ...opts, onCancel: id => { cancel(); writeOptions.onCancel?.(id); } };
       operationCancels.add(cancel);
       try {
         for await (const chunk of chunks) {
           const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
           for (let offset = 0; offset < bytes.length; offset += CHUNK) {
             if (signal?.aborted) throw error('E_CANCELLED', 'File write cancelled.');
-            await request('fs.writeChunk', { transferId: transfer.transferId, data: bytesToBase64(bytes.subarray(offset, offset + CHUNK)) }, opts);
+            await request('fs.writeChunk', { transferId: transfer.transferId, data: bytesToBase64(bytes.subarray(offset, offset + CHUNK)) }, transferOptions);
           }
         }
-        const result = await request('fs.writeCommit', { transferId: transfer.transferId }, opts);
+        const result = await request('fs.writeCommit', { transferId: transfer.transferId }, transferOptions);
         completed = true;
         return result;
       } finally {
         operationCancels.delete(cancel);
-        if (!completed) await request('fs.writeAbort', { transferId: transfer.transferId }).catch(() => {});
+        if (!completed) await request('fs.writeAbort', { transferId: transfer.transferId }, { timeoutMs: writeTimeout }).catch(() => {});
       }
     }
     async function* downloadChunks(params, readOptions = {}) {
@@ -250,11 +381,14 @@
       get protocol() { return protocol; },
       get activation() { return activation; },
       capabilities: opts => request('plugin.capabilities', {}, opts),
+      backend: { invoke: (method, params = {}, opts) => request('backend.invoke', { method, params }, opts) },
       permissions: { query: opts => request('permissions.query', {}, opts), request: (spec, opts) => request('permissions.request', spec, { timeoutMs: 300_000, ...opts }) },
-      context: { selectFiles: call('context.selectFiles'), selectImage: call('context.selectImage'), readFile: call('context.readFile'), closeFile: call('context.closeFile'), readChunks: readContextChunks },
+      context: { selectFiles: call('context.selectFiles'), selectImage: call('context.selectImage'), readFile: call('context.readFile'), closeFile: call('context.closeFile'), readChunks: readContextChunks, saveFile, writeFile: writeContextFile },
       storage: { get: (key, opts) => request('storage.get', { key }, opts), set: (key, value, opts) => request('storage.set', { key, value }, opts), delete: (key, opts) => request('storage.delete', { key }, opts) },
       clipboard: { readText: opts => request('clipboard.readText', {}, opts), writeText: (text, opts) => request('clipboard.writeText', { text }, opts), readImage: opts => request('clipboard.readImage', {}, opts), writeImage: (image, opts) => request('clipboard.writeImage', image, opts) },
       ui: { notify: (message, title, opts) => request('ui.notify', { message, ...(title ? { title } : {}) }, opts), resize: call('ui.resize') },
+      notifications: { show: call('notifications.show') },
+      dialog: { confirm: dialogCall('dialog.confirm'), select: dialogCall('dialog.select'), prompt: dialogCall('dialog.prompt') },
       shell: { openUrl: (url, opts) => request('shell.openUrl', { url }, opts) },
       network: { request: taskCall('network.request', 'network.abort'), upload: taskCall('network.upload', 'network.abort'), download: taskCall('network.download', 'network.abort'), abort: call('network.abort'), readChunk: call('network.readChunk'), close: call('network.close'), downloadChunks },
       fs: {

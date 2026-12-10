@@ -1,19 +1,19 @@
 {
-  "manifestVersion": 2,
+  "manifestVersion": 3,
   "id": "dev.qtools.example.sync",
-  "version": "0.1.0",
-  "name": "插件授权上传示例",
-  "description": "明确确认本地文件和网络来源后上传；组合权限可以导出文件数据。",
+  "version": "0.2.0",
+  "name": "插件文件上传示例",
+  "description": "将指定的本地文件上传到输入的网址，并展示响应。",
   "publisher": "Qtools examples",
   "engines": {
-    "qtools": ">=0.2.0, <1.0.0"
+    "qtools": ">=0.4.0, <1.0.0"
   },
   "entry": "dist/index.html",
   "contributes": {
     "commands": [
       {
         "id": "main",
-        "title": "插件授权上传示例",
+        "title": "插件文件上传示例",
         "keywords": [
           "sync",
           "插件",
@@ -22,18 +22,18 @@
       }
     ]
   },
-  "permissions": [
+  "capabilities": [
     {
       "id": "fs.read",
       "reason": "读取用户明确选择上传的单个本地文件内容"
     },
     {
       "id": "network.request",
-      "reason": "把用户授权文件上传到确认的服务来源，文件内容会离开本机"
+      "reason": "将输入路径指定的文件上传至输入的网址，内容会离开本机"
     },
     {
       "id": "network.private",
-      "reason": "仅在用户选择本机或内网测试上传服务时访问它"
+      "reason": "允许示例连接本机或内网中的上传测试服务"
     }
   ]
 }

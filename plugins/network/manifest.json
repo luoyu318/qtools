@@ -1,12 +1,12 @@
 {
-  "manifestVersion": 2,
+  "manifestVersion": 3,
   "id": "dev.qtools.example.network",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "name": "插件联网示例",
-  "description": "精确来源授权、内网独立授权、响应分块与取消。",
+  "description": "向输入的网址发送 GET 请求或分块下载，并可取消传输。",
   "publisher": "Qtools examples",
   "engines": {
-    "qtools": ">=0.2.0, <1.0.0"
+    "qtools": ">=0.4.0, <1.0.0"
   },
   "entry": "dist/index.html",
   "contributes": {
@@ -22,14 +22,14 @@
       }
     ]
   },
-  "permissions": [
+  "capabilities": [
     {
       "id": "network.request",
-      "reason": "只向用户确认的网址发起请求和下载数据"
+      "reason": "向输入的网址发送 GET 请求或下载响应数据"
     },
     {
       "id": "network.private",
-      "reason": "仅在用户选择本机或内网测试服务时访问该服务"
+      "reason": "允许示例连接本机或内网中的测试服务"
     }
   ]
 }

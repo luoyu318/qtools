@@ -1,0 +1,55 @@
+{
+  "manifestVersion": 3,
+  "id": "dev.qtools.example.node-workbench",
+  "version": "0.4.0",
+  "name": "Node 开发能力示例",
+  "description": "手动验证 Node 后台、文件流、子进程、宿主存储与 UI 通信。",
+  "publisher": "Qtools examples",
+  "engines": {
+    "qtools": ">=0.4.0, <1.0.0",
+    "node": ">=24.0.0, <25.0.0"
+  },
+  "entry": "dist/index.html",
+  "lifecycle": "on-demand",
+  "contributes": {
+    "commands": [
+      {
+        "id": "main",
+        "title": "Node 开发能力示例",
+        "keywords": ["node-workbench", "node", "Node 示例", "开发能力"],
+        "accepts": {
+          "textMimeTypes": [
+            "text/plain"
+          ]
+        }
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "id": "context.text",
+      "reason": "将主动传入的文本显示到编辑区"
+    },
+    {
+      "id": "storage",
+      "reason": "由 UI 保存文本，并在 Node 后台读取同一插件存储"
+    },
+    {
+      "id": "node.runtime",
+      "reason": "在插件数据目录读写文本、写入 8 MiB 文件并运行 Node 子进程"
+    },
+    {
+      "id": "ui.notify",
+      "reason": "点击按钮后展示宿主内提示"
+    },
+    {
+      "id": "ui.dialog",
+      "reason": "点击按钮后展示业务确认对话框"
+    }
+  ],
+  "data": {
+    "version": 1,
+    "compatibleVersions": []
+  },
+  "backend": "backend/index.mjs"
+}

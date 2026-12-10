@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Node 开发能力示例</title>
+  <link rel="stylesheet" href="./plugin.css">
+</head>
+<body data-ready="false">
+  <main>
+    <header><span class="badge">QTOOLS · V3</span><h1>Node 开发能力示例</h1><p>点击按钮验证 UI、Node 后台与宿主 API。结果会显示在下方。</p></header>
+    <label for="editor">测试文本</label>
+    <textarea id="editor" maxlength="8000" placeholder="输入一些文本…">你好，Qtools！</textarea>
+    <section aria-label="Node 后台">
+      <h2>Node 后台</h2>
+      <div class="actions">
+        <button class="action" id="runtime">运行时信息</button>
+        <button class="action" id="echo">文本与 SHA-256</button>
+        <button class="action" id="file">写入并读取文本</button>
+        <button class="action" id="stream">流式写入 8 MiB</button>
+        <button class="action" id="child">启动 Node 子进程</button>
+      </div>
+    </section>
+    <section aria-label="宿主 API">
+      <h2>宿主 API</h2>
+      <div class="actions">
+        <button class="action" id="store">UI 保存文本</button>
+        <button class="action" id="restore">Node 读取存储</button>
+        <button class="action" id="notify">宿主内提示</button>
+        <button class="action" id="confirm">业务确认框</button>
+        <button class="action" id="capabilities">能力信息</button>
+      </div>
+    </section>
+    <div class="result-heading"><h2>执行结果</h2><p id="status" role="status">正在连接后台…</p></div>
+    <pre id="result" tabindex="0" aria-label="执行结果"></pre>
+    <footer>文本与样本文件写入本插件数据目录，返回值中包含完整路径。能力声明用于说明；直接 Node 操作不会全部计入宿主 API 审计。</footer>
+  </main>
+  <script src="./qtools-sdk.js"></script>
+  <script src="./plugin.js"></script>
+</body>
+</html>

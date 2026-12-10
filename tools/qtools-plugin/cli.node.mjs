@@ -50,7 +50,7 @@ test('custom plugin icons survive source builds and archive validation in both m
     for (const location of ['dist/assets/icon.png', 'assets/icon.png']) {
       await t.test(`v${manifestVersion} ${location}`, async child => {
         const root = await temporary(child);
-        await initProject(root, { id: `dev.example.icon-v${manifestVersion}` });
+        await initProject(root, { id: `dev.example.icon-v${manifestVersion}`, manifestVersion: 2 });
         const manifestPath = path.join(root, 'manifest.json');
         const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
         manifest.manifestVersion = manifestVersion;
@@ -96,13 +96,13 @@ test('package paths, duplicate names and corrupt ZIP contents are rejected', () 
 });
 
 test('v1 rejects v2 permission and context declarations; manifest contract rejects unknown fields', async t => {
-  const root = await temporary(t); await initProject(root);
+  const root = await temporary(t); await initProject(root, { manifestVersion: 2 });
   const project = await readProject(root); const files = new Set(project.files.map(file => file.path));
   const copy = () => structuredClone(project.manifest);
   const unknown = copy(); unknown.preload = 'native.js'; assert.throws(() => validateManifest(unknown, files), /unknown field/);
   const unsupported = copy(); unsupported.manifestVersion = 7; assert.throws(() => validateManifest(unsupported, files), /manifestVersion/);
   const permission = copy(); permission.manifestVersion = 1; permission.permissions.push({ id: 'network.request', reason: 'Fetch a user approved service' }); assert.throws(() => validateManifest(permission, files), /Unsupported v1 permission/);
-  const missing = copy(); delete missing.data; missing.permissions = []; assert.throws(() => validateManifest(missing, files), /context.text/);
+  const missing = copy(); delete missing.data; missing.permissions = []; validateManifest(missing, files);
   const version = copy(); version.version = '1.0.0-01'; assert.throws(() => validateManifest(version, files), /SemVer/);
   const incompatible = copy(); incompatible.engines.qtools = '>=9.0.0'; assert.throws(() => validateManifest(incompatible, files), /requires/);
 });
@@ -132,7 +132,7 @@ test('developer server binds loopback, denies arbitrary files and DNS-rebinding 
   const server = await createDevServer(root, { watch: false }); t.after(() => server.close());
   assert.equal(server.address().address, '127.0.0.1');
   const status = await (await fetch(server.url + '/__dev/status')).json();
-  assert.equal(status.protocol, 'qtools.plugin/2');
+  assert.equal(status.protocol, 'qtools.plugin/3');
   const page = await fetch(server.url + '/plugin/dist/index.html');
   assert.equal(page.status, 200); assert.match(page.headers.get('content-security-policy'), /connect-src 'none'/);
   assert.match(await page.text(), /__dev\/state.js/);
@@ -207,14 +207,14 @@ test('versioned schemas expose the exact CLI permission sets', async () => {
 });
 
 test('storage data versions are explicit v2 contracts and reject invalid compatibility lists', async t => {
-  const root = await temporary(t); await initProject(root, { id: 'dev.example.data' });
+  const root = await temporary(t); await initProject(root, { id: 'dev.example.data', manifestVersion: 2 });
   const { manifest, files } = await readProject(root);
   const names = new Set(files.map(file => file.path));
   const validate = data => validateManifest({ ...manifest, data }, names);
   validate({ version: 2, compatibleVersions: [1] });
   for (const data of [null, {}, { version: 0 }, { version: 2147483648 }, { version: 2, compatibleVersions: [1, 1] }, { version: 2, compatibleVersions: [0] }]) assert.throws(() => validate(data));
   assert.throws(() => validateManifest({ ...manifest, manifestVersion: 1 }, names), /data requires/);
-  assert.throws(() => validateManifest({ ...manifest, permissions: [] }, names), /data requires/);
+  validateManifest({ ...manifest, permissions: [] }, names);
 });
 
 test('all examples package from tracked source without a preexisting dist', async t => {
@@ -227,6 +227,73 @@ test('all examples package from tracked source without a preexisting dist', asyn
     const packaged = await pack(target);
     const archive = validateArchive(await fs.readFile(packaged.output));
     assert.ok(archive.files.some(file => file.path === 'dist/plugin.js'));
-    assert.equal(archive.manifest.manifestVersion, name === 'base64' ? 1 : 2);
+    assert.equal(archive.manifest.manifestVersion, name === 'base64' ? 1 : 3);
+  }
+});
+
+test('validate is read-only and custom builds run exactly once for pack', async t => {
+  const root = await temporary(t); await initProject(root);
+  await fs.writeFile(path.join(root, 'src/plugin.js'), 'source-version');
+  await readProject(root);
+  await fs.writeFile(path.join(root, 'dist/plugin.js'), 'custom-output');
+  const checked = await execute(['validate', root]);
+  assert.equal(checked.code, 0, checked.stderr);
+  assert.equal(await fs.readFile(path.join(root, 'dist/plugin.js'), 'utf8'), 'custom-output');
+  const metadata = JSON.parse(await fs.readFile(path.join(root, 'package.json')));
+  metadata.qtools = { build: 'node build.cjs' };
+  await fs.writeFile(path.join(root, 'package.json'), JSON.stringify(metadata));
+  await fs.writeFile(path.join(root, 'build.cjs'), 'const fs=require("node:fs");fs.appendFileSync("build-count.txt","x");fs.writeFileSync("dist/plugin.js","compiled");');
+  await pack(root);
+  assert.equal(await fs.readFile(path.join(root, 'build-count.txt'), 'utf8'), 'x');
+  assert.equal(await fs.readFile(path.join(root, 'dist/plugin.js'), 'utf8'), 'compiled');
+});
+
+test('v3 backend packages include scoped production dependencies and resources without dev dependencies', async t => {
+  const root = await temporary(t);
+  await fs.mkdir(path.join(root, 'backend'), { recursive: true });
+  await fs.mkdir(path.join(root, 'bin'), { recursive: true });
+  await fs.mkdir(path.join(root, 'node_modules/@example/production'), { recursive: true });
+  await fs.mkdir(path.join(root, 'node_modules/dev-only'), { recursive: true });
+  const manifest = { manifestVersion: 3, id: 'dev.example.backend', name: 'Backend', version: '1.0.0', engines: { qtools: '>=0.4.0', node: '>=24.0.0, <25.0.0' }, backend: 'backend/index.cjs', lifecycle: 'persistent', resources: ['bin'], contributes: { commands: [] }, capabilities: [] };
+  await fs.writeFile(path.join(root, 'manifest.json'), JSON.stringify(manifest));
+  await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ private: true, dependencies: { '@example/production': '1.0.0' }, devDependencies: { 'dev-only': '1.0.0' } }));
+  await fs.writeFile(path.join(root, 'backend/index.cjs'), 'module.exports = require("@example/production");');
+  await fs.writeFile(path.join(root, 'bin/helper.exe'), Buffer.from([1, 2, 3]));
+  await fs.writeFile(path.join(root, 'node_modules/@example/production/package.json'), JSON.stringify({ name: '@example/production', version: '1.0.0', main: 'index.cjs' }));
+  await fs.writeFile(path.join(root, 'node_modules/@example/production/index.cjs'), 'module.exports = 42;');
+  await fs.writeFile(path.join(root, 'node_modules/dev-only/package.json'), JSON.stringify({ name: 'dev-only', version: '1.0.0' }));
+  const result = await pack(root);
+  const archive = validateArchive(await fs.readFile(result.output));
+  assert.ok(archive.files.some(file => file.path === 'backend/index.cjs'));
+  assert.ok(archive.files.some(file => file.path === 'node_modules/@example/production/index.cjs'));
+  assert.ok(archive.files.some(file => file.path === 'bin/helper.exe'));
+  assert.equal(archive.files.some(file => file.path.includes('dev-only')), false);
+  assert.equal(archive.manifest.capabilities.length, 0);
+  assert.equal((await execute(['validate', result.output])).code, 0);
+});
+
+test('Node and hybrid templates select v3 and production SDK dependency', async t => {
+  for (const template of ['node', 'hybrid']) {
+    const root = await temporary(t);
+    const initialized = await execute(['init', root, '--template', template]);
+    assert.equal(initialized.code, 0, initialized.stderr);
+    const manifest = JSON.parse(await fs.readFile(path.join(root, 'manifest.json')));
+    assert.equal(manifest.manifestVersion, 3);
+    assert.equal(manifest.backend, 'backend/index.mjs');
+    assert.equal(Boolean(manifest.entry), template === 'hybrid');
+    const metadata = JSON.parse(await fs.readFile(path.join(root, 'package.json')));
+    assert.equal(metadata.dependencies['@qtools/plugin-sdk'], '^0.4.0');
+    const backend = await fs.readFile(path.join(root, 'backend/index.mjs'), 'utf8');
+    assert.match(backend, /createWriteStream/);
+    assert.match(backend, /spawn\(process.execPath/);
+  }
+});
+
+test('UI templates negotiate the protocol for their selected manifest version', async t => {
+  for (const manifestVersion of [2, 3]) {
+    const root = await temporary(t);
+    await initProject(root, { manifestVersion });
+    const script = await fs.readFile(path.join(root, 'src/plugin.js'), 'utf8');
+    assert.match(script, new RegExp(`protocol: 'qtools\\.plugin/${manifestVersion}'`));
   }
 });

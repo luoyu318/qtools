@@ -97,6 +97,7 @@ describe('PluginView header interactions and lifecycle', () => {
     vi.stubGlobal('MessageChannel', MemoryChannel);
     api.request.mockReset().mockResolvedValue(undefined);
     api.listeners.clear();
+    delete document.documentElement.dataset.qtoolsHostDialogOpen;
     Object.values(api.window).forEach(mock => mock.mockReset().mockResolvedValue(undefined));
     api.window.isMaximized.mockResolvedValue(false);
     api.window.isAlwaysOnTop.mockResolvedValue(false);
@@ -231,98 +232,83 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(api.request.mock.calls.some(([method]) => method === 'plugin_request' || method === 'get_plugin_execution_details')).toBe(false);
   });
 
-  it('uses stable permission errors when legacy clipboard or URL confirmation is declined', async () => {
+  it('forwards undeclared legacy clipboard and URL calls without a confirmation', async () => {
     const runtime = simulateRuntime();
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
-    const legacy: PluginLaunch = { ...launch, grantedPermissions: ['clipboard.readText', 'shell.openUrl'], runtime: { ...launch.runtime, manifest: { ...launch.runtime.manifest, permissions: [{ id: 'clipboard.readText', reason: '读取用户复制的内容' }, { id: 'shell.openUrl', reason: '打开用户选择的网页' }] } } };
-    await mount(false, false, legacy); await becomeReady();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await mount(); await becomeReady();
+    api.request.mockImplementation(async (method: string) => method === 'plugin_request' ? 'host-result' : undefined);
     for (const [index, method] of ['clipboard.readText', 'shell.openUrl'].entries()) {
       const id = String(index + 1);
       await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id, method, params: { url: 'https://example.com' } }); });
-      expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ id, ok: false, error: expect.objectContaining({ code: 'E_PERMISSION_DENIED' }) }));
+      expect(api.request).toHaveBeenCalledWith('plugin_request', expect.objectContaining({ method }));
+      expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ id, ok: true, result: 'host-result' }));
     }
-    expect(api.request.mock.calls.some(([method]) => method === 'plugin_request')).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
   });
 
-  it('shows the declared permission purpose in host consent and allows rejection', async () => {
+  it('returns legacy permission compatibility status without consent or grant writes', async () => {
     const runtime = simulateRuntime();
-    await mount(false, false, v2Launch([{ id: 'network.request', reason: '声明中的网络用途说明' }]));
-    await becomeReady();
-    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '1', method: 'permissions.request', params: { permission: 'network.request', reason: '伪造的用途', scope: { kind: 'all-public' } } }); });
-    expect(api.request).toHaveBeenCalledWith('plugin_request', expect.objectContaining({ method: 'permissions.request' }));
-    const dialog = container.querySelector('[role=dialog]')!;
-    expect(dialog.textContent).toContain('声明中的网络用途说明');
-    expect(dialog.textContent).not.toContain('伪造的用途');
-    const radio = [...dialog.querySelectorAll<HTMLInputElement>('input[type=radio]')];
-    expect(radio[0].checked).toBe(true);
-    expect(radio[1].checked).toBe(false);
-    await press(button('拒绝'));
-    expect(container.querySelector('[role=dialog]')).toBeNull();
-    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ id: '1', ok: false, error: expect.objectContaining({ code: 'E_PERMISSION_DENIED' }) }));
+    const result = { available: true, enforced: false, unrestricted: true, granted: true, grants: [] };
+    api.request.mockImplementation(async (method: string) => method === 'plugin_request' ? result : undefined);
+    await mount(false, false, v2Launch()); await becomeReady();
+    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '1', method: 'permissions.request', params: { permission: 'network.request', scope: { kind: 'all-public' } } }); });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ id: '1', ok: true, result }));
     expect(api.request.mock.calls.some(([method]) => method === 'grant_plugin_permission')).toBe(false);
   });
 
-  it('grants only the range and lifetime selected by the user in host consent', async () => {
+  it.each(['process.execute', 'fs.delete'])('forwards undeclared %s without confirmation or permission checks', async method => {
     const runtime = simulateRuntime();
-    api.request.mockImplementation(async (method: string) => method === 'grant_plugin_permission' ? { grantId: 'host-grant', permission: 'network.request' } : undefined);
-    await mount(false, false, v2Launch([{ id: 'network.request', reason: '读取指定网络接口的数据' }]));
-    await becomeReady();
-    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '1', method: 'permissions.request', params: { permission: 'network.request', scope: { origins: ['https://example.com'], methods: ['GET'] } } }); });
-    await act(async () => { container.querySelector<HTMLFormElement>('[role=dialog] form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
-    expect(api.request).toHaveBeenCalledWith('grant_plugin_permission', {
-      pluginId: 'base64', sessionId: launch.activation.sessionId,
-      spec: { permission: 'network.request', lifetime: 'once', scope: { kind: 'origins', origins: ['https://example.com'], methods: ['GET'], allowHttp: false } },
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await mount(false, false, v2Launch()); await becomeReady();
+    const params = method === 'process.execute'
+      ? { executable: 'C:\\example.exe', args: ['', ' spaced ', '--version'] }
+      : { path: 'C:\\selected', recursive: true };
+    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '1', method, params }); });
+    expect(api.request).toHaveBeenCalledWith('plugin_request', expect.objectContaining({ method, params }));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(api.request.mock.calls.some(([command]) => command === 'get_plugin_execution_details' || command === 'grant_plugin_permission')).toBe(false);
+    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ id: '1', ok: true }));
+  });
+
+  it('forwards business dialogs and abort calls independently while a dialog is pending', async () => {
+    const runtime = simulateRuntime();
+    let finish!: (value: string) => void;
+    api.request.mockImplementation(async (command: string, args?: { method?: string }) => {
+      if (command === 'plugin_request' && args?.method === 'dialog.prompt') return new Promise<string>(resolve => { finish = resolve; });
+      return null;
     });
-    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.permissionsChanged' }));
+    await mount(false, false, v2Launch()); await becomeReady();
+    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '1', method: 'dialog.prompt', params: { title: '名称' } }); });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '2', method: 'dialog.abort', params: { requestId: '1' } }); });
+    expect(api.request).toHaveBeenCalledWith('plugin_request', expect.objectContaining({ method: 'dialog.abort', params: { requestId: '1' } }));
+    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ id: '2', ok: true }));
+    await act(async () => finish('typed value'));
+    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ id: '1', ok: true, result: 'typed value' }));
   });
 
-  it('keeps runtime consent open and the plugin request pending when the host cannot save a grant', async () => {
+  it('negotiates v3 and forwards backend invocation without a permission declaration', async () => {
     const runtime = simulateRuntime();
-    await mount(false, false, v2Launch([{ id: 'storage', reason: '保存用户指定的插件偏好' }]));
+    await mount(false, false, { ...launch, runtime: { ...launch.runtime, manifest: { ...launch.runtime.manifest, manifestVersion: 3, backend: 'backend.mjs' } } });
     await becomeReady();
-    api.request.mockImplementation(async (method: string) => {
-      if (method === 'grant_plugin_permission') throw new Error('授权存储暂时不可用');
-    });
-    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '1', method: 'permissions.request', params: { permission: 'storage' } }); });
-    await act(async () => { container.querySelector<HTMLFormElement>('[role=dialog] form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
-    expect(container.querySelector('[role=dialog]')).not.toBeNull();
-    expect(container.querySelector('[role=alert]')?.textContent).toBe('授权存储暂时不可用');
-    expect(runtime.hostEvents.some(message => 'id' in message && message.id === '1')).toBe(false);
-    expect(container.querySelector('iframe')?.hasAttribute('inert')).toBe(true);
-    await press(button('拒绝'));
-    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ id: '1', ok: false, error: expect.objectContaining({ code: 'E_PERMISSION_DENIED' }) }));
+    expect(runtime.protocol).toBe('qtools.plugin/3');
+    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '1', method: 'backend.invoke', params: { method: 'format', params: { value: 'text' } } }); });
+    expect(api.request).toHaveBeenCalledWith('plugin_request', expect.objectContaining({ method: 'backend.invoke' }));
   });
 
-  it('does not accept plugin-provided native execution confirmation', async () => {
-    const runtime = simulateRuntime();
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
-    await mount(false, false, v2Launch([{ id: 'process.execute', reason: '执行已获信任的本地工具' }]));
-    await becomeReady();
-    api.request.mockImplementation(async (method: string) => method === 'get_plugin_execution_details' ? { executable: 'C:\\example.exe', sha256: 'trusted-host-hash', args: [], cwd: null } : undefined);
-    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '1', method: 'process.execute', params: { executable: 'C:\\example.exe', confirmed: true } }); });
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('不受插件文件或网络范围约束'));
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('trusted-host-hash'));
-    expect(api.request.mock.calls.some(([method]) => method === 'plugin_request')).toBe(false);
-    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ id: '1', ok: false, error: expect.objectContaining({ code: 'E_CANCELLED' }) }));
-  });
-
-  it('executes with the hash and arguments verified by the host', async () => {
-    const runtime = simulateRuntime();
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
-    await mount(false, false, v2Launch([{ id: 'process.execute', reason: '执行用户已经授权的本地工具' }]));
-    await becomeReady();
-    api.request.mockImplementation(async (method: string) => method === 'get_plugin_execution_details' ? { executable: 'C:\\example.exe', sha256: 'actual-host-hash', args: ['--version'], cwd: null } : null);
-    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '1', method: 'process.execute', params: { executable: 'C:\\example.exe', args: ['--version'], sha256: 'plugin-claimed-hash', confirmed: true } }); });
-    expect(api.request).toHaveBeenCalledWith('plugin_request', expect.objectContaining({ method: 'process.execute', params: { executable: 'C:\\example.exe', args: ['--version'], sha256: 'actual-host-hash', cwd: null, confirmed: true } }));
-  });
-
-  it('requires host confirmation before recursive deletion and sets its own confirmation', async () => {
-    const runtime = simulateRuntime();
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
-    await mount(false, false, v2Launch([{ id: 'fs.delete', reason: '删除指定目录中的文件' }]));
-    await becomeReady();
-    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '1', method: 'fs.delete', params: { path: 'C:\\selected', recursive: true, confirmed: false } }); });
-    expect(api.request).toHaveBeenCalledWith('plugin_request', expect.objectContaining({ method: 'fs.delete', params: { path: 'C:\\selected', recursive: true, confirmed: true } }));
+  it('shows a headless backend status without an iframe and closing its view leaves runtime management independent', async () => {
+    api.request.mockImplementation(async (command: string) => command === 'list_plugin_runtimes'
+      ? [{ pluginId: 'base64', status: 'running', pid: 4321, startedAt: 1796820000000 }] : undefined);
+    await mount(false, false, { ...launch, runtime: { ...launch.runtime, manifest: { ...launch.runtime.manifest, manifestVersion: 3, entry: undefined, backend: 'backend.mjs' } } });
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(container.querySelector('[aria-label="Node 后台状态"]')?.textContent).toContain('运行中 · PID 4321');
+    expect(button('独立窗口')).toBeUndefined();
+    expect(api.request).toHaveBeenCalledWith('plugin_session_ready', { sessionId: launch.activation.sessionId });
+    await press(button('返回搜索'));
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(api.request).toHaveBeenCalledWith('end_plugin_session', { sessionId: launch.activation.sessionId });
+    expect(api.request.mock.calls.some(([command]) => command === 'stop_plugin_runtime')).toBe(false);
   });
 
   it('sends live theme, suspend, resume and plugin-requested resource context events', async () => {
@@ -444,6 +430,32 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(api.request).toHaveBeenCalledWith('end_plugin_session', { sessionId: launch.activation.sessionId });
   });
 
+  it('keeps the plugin inert and ignores frame Escape while a host business dialog is open', async () => {
+    const runtime = simulateRuntime();
+    document.documentElement.dataset.qtoolsHostDialogOpen = 'true';
+    await mount(); await becomeReady();
+    const frame = container.querySelector('iframe')!;
+    expect(frame.hasAttribute('inert')).toBe(true);
+    await act(async () => { runtime.statePort!.postMessage({ event: 'runtime.escape' }); });
+    expect(onBack).not.toHaveBeenCalled();
+    await act(async () => {
+      document.documentElement.dataset.qtoolsHostDialogOpen = 'false';
+      document.dispatchEvent(new CustomEvent('qtools:host-dialog-visibility', { detail: false }));
+    });
+    expect(frame.hasAttribute('inert')).toBe(false);
+    await act(async () => {
+      document.dispatchEvent(new CustomEvent('qtools:host-dialog-visibility', { detail: true }));
+      runtime.statePort!.postMessage({ event: 'runtime.escape' });
+    });
+    expect(frame.hasAttribute('inert')).toBe(true);
+    expect(onBack).not.toHaveBeenCalled();
+    await act(async () => {
+      document.dispatchEvent(new CustomEvent('qtools:host-dialog-visibility', { detail: false }));
+      runtime.statePort!.postMessage({ event: 'runtime.escape' });
+    });
+    expect(onBack).toHaveBeenCalledOnce();
+  });
+
   it('does not close detached plugins or accept Escape from unrelated window messages', async () => {
     const runtime = simulateRuntime();
     await mount(true); await becomeReady();
@@ -464,21 +476,6 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(onBack).not.toHaveBeenCalled();
     expect(api.request.mock.calls.some(([command]) => command === 'end_plugin_session')).toBe(false);
     expect(container.querySelector('.plugin-moving')).not.toBeNull();
-  });
-
-  it('keeps frame Escape from dismissing host consent and lets dialog Escape reject the request', async () => {
-    const runtime = simulateRuntime();
-    await mount(false, false, v2Launch([{ id: 'storage', reason: '保存插件偏好' }]));
-    await becomeReady();
-    await act(async () => { runtime.pluginPort!.postMessage({ protocol: runtime.protocol, id: '1', method: 'permissions.request', params: { permission: 'storage' } }); });
-    await act(async () => { runtime.statePort!.postMessage({ event: 'runtime.escape' }); });
-    const dialog = container.querySelector('[role=dialog]')!;
-    expect(dialog).not.toBeNull();
-    expect(onBack).not.toHaveBeenCalled();
-    await act(async () => { dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
-    expect(container.querySelector('[role=dialog]')).toBeNull();
-    expect(onBack).not.toHaveBeenCalled();
-    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ id: '1', ok: false, error: expect.objectContaining({ code: 'E_PERMISSION_DENIED' }) }));
   });
 
   it('shows native controls without a return-to-main action in a detached window', async () => {

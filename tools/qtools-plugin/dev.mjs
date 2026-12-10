@@ -29,7 +29,7 @@ document.querySelector('#activate').addEventListener('click',activate);refresh()
 
 export async function createDevServer(root, { port = 0, watch = true, packageOutput } = {}) {
   let project = await readProject(root);
-  let packaged = await pack(root, { output: packageOutput });
+  let packaged = await pack(root, { output: packageOutput, buildSource: false });
   let version = packaged.packageHash;
   let failure = '';
   let fingerprint = project.files.map(file => `${file.path}:${file.data.toString('base64')}`).join('|');
@@ -65,7 +65,7 @@ export async function createDevServer(root, { port = 0, watch = true, packageOut
     try {
       const next = await readProject(root);
       const nextFingerprint = next.files.map(file => `${file.path}:${file.data.toString('base64')}`).join('|');
-      if (nextFingerprint !== fingerprint) { const result = await pack(root, { output: packageOutput }); project = next; packaged = result; fingerprint = nextFingerprint; version = result.packageHash; }
+      if (nextFingerprint !== fingerprint) { const result = await pack(root, { output: packageOutput, buildSource: false }); project = next; packaged = result; fingerprint = nextFingerprint; version = result.packageHash; }
       failure = '';
     } catch (error) { failure = error.message; }
     finally { rebuilding = false; }

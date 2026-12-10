@@ -4,7 +4,7 @@
 
 ## 目录
 
-- `manifest.json`：两条命令、搜索词条、可接受文本类型和最小文本上下文权限。
+- `manifest.json`：两条命令、搜索词条、可接受文本类型及文本上下文能力说明。
 - `src/`：进入 Git 的插件入口、样式和转换源码；自动化测试直接导入这里的转换实现。
 - `dist/`：由 CLI build/pack 从 `src/` 生成，不能作为唯一源码；宿主在 iframe 内施加禁止直接联网的 CSP。
 - `base64.qplugin`：可直接从 Qtools 设置 → 插件安装的示例包。
@@ -16,6 +16,6 @@
 
 从仓库根目录运行 `npm ci`、`npm test -- plugins/base64/base64.test.js`。全新检出不需要预存 `dist`：`npm run plugin -- pack plugins/base64 --out plugins/base64/base64.qplugin` 会从源码重建并校验。开发预览用 `npm run plugin -- dev plugins/base64`；也可先运行 build，再用 Vite 打开 `/plugins/base64/demo.html`。点“搜索激活 · 编码”会把输入当作搜索激活内容；点“超级面板激活 · 解码”会以 `text/plain` 上下文传入。
 
-安装方式：在 Qtools 桌面版打开设置 → 插件 → 选择 `.qplugin` 文件，检查命令并按需授权 `context.text`。安装后可搜索“Base64 编码”或“Base64 解码”；也可在超级面板中选中命令，再把识别到的文本交给对应转换。取消授权后，该插件不再出现在文本上下文候选中。
+安装方式：在 Qtools 桌面版打开设置 → 插件 → 选择 `.qplugin` 文件，查看命令和 `context.text` 能力说明。安装后可搜索“Base64 编码”或“Base64 解码”；也可在超级面板中选中命令，再把识别到的文本交给对应转换。能力说明仅展示插件会使用的接口，不是授权开关。
 
-在仓库根目录运行 `powershell -ExecutionPolicy Bypass -File plugins/base64/package.ps1` 也可重新生成包。该示例保留 v1，兼容 `>=0.1.0, <1.0.0`，用于验证 0.2.0 宿主的兼容性。高权限示例见 [插件开发指南](../../docs/plugins/developer-guide.md)。
+在仓库根目录运行 `powershell -ExecutionPolicy Bypass -File plugins/base64/package.ps1` 也可重新生成包。该示例保留 v1 清单和 `qtools.plugin/1` 协议，用于验证新版宿主对既有 v1 插件的兼容性。其他 API 示例见[插件目录说明](../README.md)和[插件开发指南](../../docs/plugins/developer-guide.md)。

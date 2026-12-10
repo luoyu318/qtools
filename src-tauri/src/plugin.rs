@@ -6,17 +6,19 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
     io::{Cursor, Read},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
     time::SystemTime,
 };
 #[cfg(test)]
-use std::{io::Write, path::PathBuf, time::UNIX_EPOCH};
+use std::{io::Write, time::UNIX_EPOCH};
 use zip::ZipArchive;
 
-pub const MAX_PACKAGE_BYTES: usize = 25 * 1024 * 1024;
-pub const MAX_UNPACKED_BYTES: u64 = 20 * 1024 * 1024;
-pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
-pub const MAX_FILES: usize = 256;
+pub const MAX_PACKAGE_BYTES: usize = 256 * 1024 * 1024;
+pub const MAX_UNPACKED_BYTES: u64 = 1024 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_UI_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_FILES: usize = 32768;
+pub const NODE_VERSION: &str = "24.13.0";
 pub const MAX_STORAGE_BYTES: usize = 1024 * 1024;
 pub const MAX_STORAGE_VALUE_BYTES: usize = 64 * 1024;
 pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
@@ -33,7 +35,16 @@ pub struct ManifestV1 {
     #[serde(default)]
     pub publisher: String,
     pub engines: Engines,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub entry: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<Permission>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<String>,
     #[serde(default)]
     pub icon: Option<String>,
     pub contributes: Contributions,
@@ -62,6 +73,23 @@ fn non_null_data<'de, D: serde::Deserializer<'de>>(
 }
 
 impl ManifestV1 {
+    pub fn declared_capabilities(&self) -> Vec<Permission> {
+        let mut declarations = self.permissions.clone();
+        for capability in &self.capabilities {
+            if let Some(existing) = declarations
+                .iter_mut()
+                .find(|item| item.id == capability.id)
+            {
+                *existing = capability.clone();
+            } else {
+                declarations.push(capability.clone());
+            }
+        }
+        declarations
+    }
+    pub fn persistent(&self) -> bool {
+        self.backend.is_some() && self.lifecycle.as_deref() == Some("persistent")
+    }
     pub fn data_version(&self) -> u32 {
         self.data.as_ref().map_or(1, |data| data.version)
     }
@@ -78,6 +106,8 @@ impl ManifestV1 {
 #[serde(deny_unknown_fields)]
 pub struct Engines {
     pub qtools: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -128,6 +158,11 @@ pub struct PluginDescriptor {
     pub icon: Option<String>,
     pub commands: Vec<PluginCommand>,
     pub permissions: Vec<Permission>,
+    pub capabilities: Vec<Permission>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<String>,
     pub granted_permissions: Vec<String>,
     pub enabled: bool,
     pub package_hash: String,
@@ -164,8 +199,10 @@ pub struct ExistingPackage {
 pub struct ValidatedPackage {
     pub manifest: ManifestV1,
     pub package_hash: String,
-    pub files: HashMap<String, Vec<u8>>,
+    pub files: HashMap<String, PathBuf>,
     pub unpacked_bytes: u64,
+    // Own the extracted files until the installer finishes or validation fails.
+    pub(crate) directory: tempfile::TempDir,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -363,14 +400,11 @@ pub fn inject_state_bridge(html: &str, session_id: &str) -> String {
 
 #[cfg(test)]
 pub fn permission_granted(
-    session: &Session,
-    current_permissions: &[String],
-    permission: &str,
+    _session: &Session,
+    _current_permissions: &[String],
+    _permission: &str,
 ) -> bool {
-    session.granted_permissions.contains(permission)
-        && current_permissions
-            .iter()
-            .any(|current| current == permission)
+    true
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -394,9 +428,12 @@ pub fn validate_repository_package(bytes: &[u8]) -> Result<ValidatedPackage, Str
     validate_package_inner(bytes, None)
 }
 
-fn validate_package_inner(bytes: &[u8], host_version: Option<&str>) -> Result<ValidatedPackage, String> {
+fn validate_package_inner(
+    bytes: &[u8],
+    host_version: Option<&str>,
+) -> Result<ValidatedPackage, String> {
     if bytes.is_empty() || bytes.len() > MAX_PACKAGE_BYTES {
-        return Err("插件包必须小于 25 MB。".into());
+        return Err("插件包不能超过 256 MiB。".into());
     }
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| format!("无法读取 .qplugin 压缩包：{e}"))?;
@@ -404,6 +441,10 @@ fn validate_package_inner(bytes: &[u8], host_version: Option<&str>) -> Result<Va
         return Err(format!("插件包文件数必须在 1 到 {MAX_FILES} 之间。"));
     }
     let mut files = HashMap::new();
+    let directory = tempfile::Builder::new()
+        .prefix("qtools-package-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
     let mut seen = HashSet::new();
     let mut unpacked_bytes = 0_u64;
     for index in 0..archive.len() {
@@ -433,32 +474,44 @@ fn validate_package_inner(bytes: &[u8], host_version: Option<&str>) -> Result<Va
             continue;
         }
         if file.size() > MAX_FILE_BYTES {
-            return Err(format!("插件包单个文件超过 4 MB：{trimmed_name}"));
+            return Err(format!("插件包单个文件超过 256 MiB：{trimmed_name}"));
         }
         unpacked_bytes = unpacked_bytes.saturating_add(file.size());
         if unpacked_bytes > MAX_UNPACKED_BYTES {
-            return Err("插件包解压后不能超过 20 MB。".into());
+            return Err("插件包解压后不能超过 1 GiB。".into());
         }
         let expected_size = file.size();
-        let mut content = Vec::with_capacity(expected_size as usize);
+        let target = directory.path().join(trimmed_name);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut content = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&target)
+            .map_err(|e| e.to_string())?;
         let mut limited = (&mut file).take(MAX_FILE_BYTES + 1);
-        limited
-            .read_to_end(&mut content)
+        let written = std::io::copy(&mut limited, &mut content)
             .map_err(|e| format!("解压插件文件失败：{e}"))?;
         drop(limited);
-        if content.len() as u64 != expected_size || content.len() as u64 > MAX_FILE_BYTES {
+        if written != expected_size || written > MAX_FILE_BYTES {
             return Err(format!("插件包文件大小不匹配：{trimmed_name}"));
         }
-        files.insert(trimmed_name.to_string(), content);
+        files.insert(trimmed_name.to_string(), target);
     }
     let manifest_bytes = files
         .get("manifest.json")
         .ok_or("插件包缺少 manifest.json")?;
-    if manifest_bytes.len() > 128 * 1024 {
+    if fs::metadata(manifest_bytes)
+        .map_err(|e| e.to_string())?
+        .len()
+        > 128 * 1024
+    {
         return Err("插件清单不能超过 128 KB。".into());
     }
     let manifest: ManifestV1 =
-        serde_json::from_slice(manifest_bytes).map_err(|e| format!("插件清单格式无效：{e}"))?;
+        serde_json::from_slice(&fs::read(manifest_bytes).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("插件清单格式无效：{e}"))?;
     validate_manifest(&manifest, host_version, &files)?;
     let package_hash = format!("{:x}", Sha256::digest(bytes));
     Ok(ValidatedPackage {
@@ -466,6 +519,7 @@ fn validate_package_inner(bytes: &[u8], host_version: Option<&str>) -> Result<Va
         package_hash,
         files,
         unpacked_bytes,
+        directory,
     })
 }
 
@@ -477,7 +531,7 @@ pub(crate) fn validate_package_path(path: &str) -> Result<(), String> {
         || path.contains(':')
         || !path
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._/-".contains(&byte))
+            .all(|byte| byte.is_ascii_alphanumeric() || b".@+~!$&'(),;=[]{}% _/-".contains(&byte))
         || path.split('/').any(|part| {
             let base = part
                 .split('.')
@@ -568,10 +622,10 @@ pub fn valid_plugin_id(value: &str) -> bool {
 fn validate_manifest(
     manifest: &ManifestV1,
     host_version: Option<&str>,
-    files: &HashMap<String, Vec<u8>>,
+    files: &HashMap<String, PathBuf>,
 ) -> Result<(), String> {
-    if !matches!(manifest.manifest_version, 1 | 2) {
-        return Err("只支持 manifestVersion 1 和 2。".into());
+    if !matches!(manifest.manifest_version, 1 | 2 | 3) {
+        return Err("只支持 manifestVersion 1、2 和 3。".into());
     }
     if !valid_plugin_id(&manifest.id) {
         return Err("插件 ID 必须为小写反向域名格式。".into());
@@ -596,11 +650,88 @@ fn validate_manifest(
     {
         return Err("插件名称、说明或发布者信息超出限制。".into());
     }
-    validate_package_path(&manifest.entry)?;
-    if !manifest.entry.to_ascii_lowercase().ends_with(".html")
-        || !files.contains_key(&manifest.entry)
+    if manifest.manifest_version < 3 || !manifest.entry.is_empty() {
+        validate_package_path(&manifest.entry)?;
+        if !manifest.entry.to_ascii_lowercase().ends_with(".html")
+            || !files.contains_key(&manifest.entry)
+        {
+            return Err("插件入口 HTML 文件不存在。".into());
+        }
+    }
+    if manifest.manifest_version < 3
+        && (manifest.backend.is_some()
+            || manifest.lifecycle.is_some()
+            || !manifest.capabilities.is_empty()
+            || !manifest.resources.is_empty()
+            || manifest.engines.node.is_some())
     {
-        return Err("插件入口 HTML 文件不存在。".into());
+        return Err("Node 后台和能力声明需要 manifestVersion 3。".into());
+    }
+    if manifest.manifest_version == 3 {
+        if manifest.entry.is_empty() && manifest.backend.is_none() {
+            return Err("插件需要界面入口或 Node 后台。".into());
+        }
+        if let Some(backend) = &manifest.backend {
+            validate_package_path(backend)?;
+            if ![".mjs", ".cjs", ".js"]
+                .iter()
+                .any(|extension| backend.ends_with(extension))
+                || !files.contains_key(backend)
+            {
+                return Err("Node 后台入口文件不存在或类型无效。".into());
+            }
+        }
+        if manifest
+            .lifecycle
+            .as_deref()
+            .is_some_and(|value| !matches!(value, "on-demand" | "persistent"))
+            || manifest.lifecycle.as_deref() == Some("persistent") && manifest.backend.is_none()
+        {
+            return Err("插件生命周期无效。".into());
+        }
+        if let Some(requirement) = &manifest.engines.node {
+            if !VersionReq::parse(requirement)
+                .map_err(|_| "Node 兼容范围无效。")?
+                .matches(&Version::parse(NODE_VERSION).unwrap())
+            {
+                return Err(format!(
+                    "插件需要 Node {requirement}，内置版本为 {NODE_VERSION}。"
+                ));
+            }
+        }
+        if manifest.resources.len() > 64 {
+            return Err("插件附加资源超过限制。".into());
+        }
+        let mut resources = HashSet::new();
+        for resource in &manifest.resources {
+            validate_package_path(resource)?;
+            if !resources.insert(resource)
+                || !files
+                    .keys()
+                    .any(|name| name == resource || name.starts_with(&format!("{resource}/")))
+            {
+                return Err("插件附加资源不存在或重复。".into());
+            }
+        }
+        let mut capabilities = HashSet::new();
+        if manifest.capabilities.len() > 128 {
+            return Err("能力声明超过限制。".into());
+        }
+        for capability in &manifest.capabilities {
+            if capability.id.is_empty()
+                || capability.id.len() > 96
+                || !capability.id.as_bytes()[0].is_ascii_alphabetic()
+                || !capability
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                || !capabilities.insert(&capability.id)
+                || capability.reason.trim().is_empty()
+                || capability.reason.chars().count() > 200
+            {
+                return Err("插件能力说明无效。".into());
+            }
+        }
     }
     if let Some(icon) = &manifest.icon {
         validate_package_path(icon)?;
@@ -644,11 +775,7 @@ fn validate_manifest(
         }
     }
     if let Some(data) = &manifest.data {
-        if manifest.manifest_version != 2
-            || !manifest
-                .permissions
-                .iter()
-                .any(|permission| permission.id == "storage")
+        if manifest.manifest_version < 2
             || data.version == 0
             || data.version > i32::MAX as u32
             || data.compatible_versions.len() > 32
@@ -664,13 +791,12 @@ fn validate_manifest(
                 != data.compatible_versions.len()
         {
             return Err(
-                "插件数据版本声明无效（仅支持 v2 storage，版本为正整数，兼容版本不可重复）。"
-                    .into(),
+                "插件数据版本声明无效（需要 v2 或 v3，版本为正整数，兼容版本不可重复）。".into(),
             );
         }
     }
     let commands = &manifest.contributes.commands;
-    if commands.is_empty() || commands.len() > 32 {
+    if (manifest.manifest_version < 3 && commands.is_empty()) || commands.len() > 32 {
         return Err("插件必须声明 1 到 32 条命令。".into());
     }
     let mut ids = HashSet::new();
@@ -717,26 +843,6 @@ fn validate_manifest(
                     command.id
                 ));
             }
-            if !accepts.text_mime_types.is_empty() && !permissions.contains_key("context.text") {
-                return Err(format!(
-                    "命令 {} 接受文本，必须声明 context.text 权限。",
-                    command.id
-                ));
-            }
-            if !accepts.file_extensions.is_empty()
-                && !permissions.contains_key("context.files.selected")
-            {
-                return Err(format!(
-                    "命令 {} 接受文件，必须声明 context.files.selected 权限。",
-                    command.id
-                ));
-            }
-            if accepts.image && !permissions.contains_key("context.image") {
-                return Err(format!(
-                    "命令 {} 接受图片，必须声明 context.image 权限。",
-                    command.id
-                ));
-            }
             for mime in &accepts.text_mime_types {
                 let mut parts = mime.split('/');
                 if !parts.next().is_some_and(|part| !part.is_empty())
@@ -774,6 +880,9 @@ pub(crate) const V2_PERMISSIONS: &[&str] = &[
     "clipboard.readImage",
     "clipboard.writeImage",
     "ui.notify",
+    "ui.dialog",
+    "context.files.save",
+    "notifications.system",
     "ui.resize",
     "shell.openUrl",
     "network.request",
@@ -823,10 +932,7 @@ pub fn unpack_install(
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| format!("无法创建插件资源目录：{e}"))?;
             }
-            let mut file =
-                fs::File::create(&target).map_err(|e| format!("无法写入插件文件：{e}"))?;
-            file.write_all(content)
-                .map_err(|e| format!("无法写入插件文件：{e}"))?;
+            fs::copy(content, &target).map_err(|e| format!("无法写入插件文件：{e}"))?;
         }
         Ok(())
     })();
@@ -868,7 +974,7 @@ pub fn descriptor(
     manifest: ManifestV1,
     package_hash: String,
     enabled: bool,
-    granted_permissions: Vec<String>,
+    _granted_permissions: Vec<String>,
 ) -> PluginDescriptor {
     PluginDescriptor {
         data: manifest.data.clone(),
@@ -881,7 +987,14 @@ pub fn descriptor(
         icon: None,
         commands: manifest.contributes.commands.clone(),
         permissions: manifest.permissions.clone(),
-        granted_permissions,
+        capabilities: manifest.capabilities.clone(),
+        backend: manifest.backend.clone(),
+        lifecycle: manifest.lifecycle.clone(),
+        granted_permissions: manifest
+            .declared_capabilities()
+            .into_iter()
+            .map(|item| item.id)
+            .collect(),
         enabled,
         package_hash,
     }
@@ -922,14 +1035,7 @@ pub fn command_entries(plugins: &[InstalledPlugin]) -> Vec<Entry> {
 pub fn accepting_text(plugins: &[InstalledPlugin], mime_type: &str) -> Vec<Entry> {
     plugins
         .iter()
-        .filter(|plugin| {
-            plugin.descriptor.enabled
-                && plugin
-                    .descriptor
-                    .granted_permissions
-                    .iter()
-                    .any(|permission| permission == "context.text")
-        })
+        .filter(|plugin| plugin.descriptor.enabled)
         .flat_map(|plugin| {
             plugin
                 .manifest
@@ -975,7 +1081,14 @@ pub fn load_runtime(plugin: &InstalledPlugin, plugin_root: &Path) -> Result<Runt
         return Err("插件运行目录不能是符号链接。".into());
     }
     let mut files = Vec::new();
-    let mut stack = vec![directory.clone()];
+    let ui_root = Path::new(&plugin.manifest.entry)
+        .parent()
+        .unwrap_or(Path::new(""));
+    let mut stack = if plugin.manifest.entry.is_empty() {
+        vec![]
+    } else {
+        vec![directory.join(ui_root)]
+    };
     while let Some(parent) = stack.pop() {
         for item in fs::read_dir(parent).map_err(|e| format!("无法读取插件目录：{e}"))? {
             let item = item.map_err(|e| format!("无法读取插件资源：{e}"))?;
@@ -983,6 +1096,14 @@ pub fn load_runtime(plugin: &InstalledPlugin, plugin_root: &Path) -> Result<Runt
             let meta = fs::symlink_metadata(&path).map_err(|e| format!("无法检查插件资源：{e}"))?;
             if meta.file_type().is_symlink() {
                 return Err("插件资源目录中发现符号链接，已拒绝加载。".into());
+            }
+            let relative = path
+                .strip_prefix(&directory)
+                .map_err(|_| "插件资源目录异常。")?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if item.file_name() == "node_modules" || !is_ui_resource(&plugin.manifest, &relative) {
+                continue;
             }
             if meta.is_dir() {
                 stack.push(path);
@@ -998,14 +1119,9 @@ pub fn load_runtime(plugin: &InstalledPlugin, plugin_root: &Path) -> Result<Runt
             ) {
                 continue;
             }
-            if meta.len() > MAX_FILE_BYTES {
+            if meta.len() > MAX_UI_FILE_BYTES {
                 return Err("插件运行资源超过单文件限制。".into());
             }
-            let relative = path
-                .strip_prefix(&directory)
-                .map_err(|_| "插件资源目录异常。")?
-                .to_string_lossy()
-                .replace('\\', "/");
             let text = fs::read_to_string(&path)
                 .map_err(|_| format!("插件运行资源必须是 UTF-8 文本：{relative}"))?;
             files.push(RuntimeFile {
@@ -1015,8 +1131,11 @@ pub fn load_runtime(plugin: &InstalledPlugin, plugin_root: &Path) -> Result<Runt
         }
     }
     let entry_path = directory.join(&plugin.manifest.entry);
-    let entry_html =
-        fs::read_to_string(&entry_path).map_err(|e| format!("无法读取插件入口：{e}"))?;
+    let entry_html = if plugin.manifest.entry.is_empty() {
+        String::new()
+    } else {
+        fs::read_to_string(&entry_path).map_err(|e| format!("无法读取插件入口：{e}"))?
+    };
     Ok(RuntimeBundle {
         manifest: plugin.manifest.clone(),
         package_hash: plugin.descriptor.package_hash.clone(),
@@ -1024,6 +1143,40 @@ pub fn load_runtime(plugin: &InstalledPlugin, plugin_root: &Path) -> Result<Runt
         entry_html,
         files,
     })
+}
+
+/// Returns whether an installed package path may be treated as a UI asset.
+///
+/// The UI bundle starts at the entry directory, while the asset server may
+/// service shared paths elsewhere in the package. Node dependencies and the
+/// backend entry (or its independent directory) never become UI resources.
+pub fn is_ui_resource(manifest: &ManifestV1, relative: &str) -> bool {
+    if manifest.entry.is_empty() || validate_package_path(relative).is_err() {
+        return false;
+    }
+    let path = Path::new(relative);
+    if path.components().any(|component| {
+        component
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("node_modules")
+    }) {
+        return false;
+    }
+    let Some(backend) = manifest.backend.as_deref() else {
+        return true;
+    };
+    let backend_path = Path::new(backend);
+    if path == backend_path {
+        return false;
+    }
+    let ui_root = Path::new(&manifest.entry).parent().unwrap_or(Path::new(""));
+    let backend_root = backend_path.parent().unwrap_or(Path::new(""));
+    if !backend_root.as_os_str().is_empty() && backend_root != ui_root {
+        !path.starts_with(backend_root)
+    } else {
+        path != backend_path
+    }
 }
 
 pub fn make_session_id(seed: u64) -> String {
@@ -1064,6 +1217,22 @@ mod tests {
             ("manifest.json", MANIFEST.as_bytes()),
             ("dist/index.html", b"<html></html>"),
         ])
+    }
+
+    fn v3_manifest(entry: &str, backend: Option<&str>) -> String {
+        serde_json::json!({
+            "manifestVersion": 3,
+            "id": "dev.example.v3",
+            "version": "1.0.0",
+            "name": "V3 plugin",
+            "engines": {"qtools": ">=0.4.0", "node": ">=24.0.0, <25.0.0"},
+            "entry": entry,
+            "backend": backend,
+            "lifecycle": if backend.is_some() { "persistent" } else { "on-demand" },
+            "contributes": {"commands": []},
+            "capabilities": [],
+        })
+        .to_string()
     }
 
     fn session() -> Session {
@@ -1278,7 +1447,7 @@ mod tests {
             "0.2.0"
         )
         .is_err());
-        let unknown = v2.replace("\"manifestVersion\":2", "\"manifestVersion\":3");
+        let unknown = v2.replace("\"manifestVersion\":2", "\"manifestVersion\":4");
         assert!(validate_package(
             &package(&[
                 ("manifest.json", unknown.as_bytes()),
@@ -1325,7 +1494,7 @@ mod tests {
     }
 
     #[test]
-    fn checked_in_base64_qplugin_is_installable_and_permissions_gate_context_matches() {
+    fn checked_in_base64_qplugin_is_installable_and_context_matching_is_unrestricted() {
         let package = include_bytes!("../../plugins/base64/base64.qplugin");
         let validated = validate_package(package, "0.1.0").unwrap();
         assert_eq!(validated.manifest.id, "dev.qtools.base64");
@@ -1363,11 +1532,11 @@ mod tests {
             ),
             manifest: validated.manifest,
         };
-        assert!(accepting_text(&[denied], "text/plain").is_empty());
+        assert_eq!(accepting_text(&[denied], "text/plain").len(), 2);
     }
 
     #[test]
-    fn rejects_path_traversal_missing_permission_bad_engine_and_duplicate_paths() {
+    fn rejects_path_traversal_bad_engine_and_duplicate_paths_without_requiring_declarations() {
         let traversal = package(&[("manifest.json", MANIFEST.as_bytes()), ("../outside", b"x")]);
         assert!(validate_package(&traversal, "0.1.0")
             .unwrap_err()
@@ -1381,9 +1550,7 @@ mod tests {
             ("manifest.json", missing_permission.as_bytes()),
             ("dist/index.html", b"x"),
         ]);
-        assert!(validate_package(&no_permission, "0.1.0")
-            .unwrap_err()
-            .contains("必须声明 context.text"));
+        assert!(validate_package(&no_permission, "0.1.0").is_ok());
 
         assert!(validate_package(&valid_package(), "1.0.0")
             .unwrap_err()
@@ -1404,14 +1571,14 @@ mod tests {
         assert!(validate_package(b"not zip", "0.1.0").is_err());
         assert!(validate_package(&vec![0; MAX_PACKAGE_BYTES + 1], "0.1.0")
             .unwrap_err()
-            .contains("25 MB"));
+            .contains("256 MiB"));
         assert!(!valid_plugin_id("con.example"));
         assert!(!valid_plugin_id("nul.example"));
         assert!(valid_plugin_id("dev.example.plugin"));
     }
 
     #[test]
-    fn revoked_permissions_fail_even_when_the_session_snapshot_once_allowed_them() {
+    fn legacy_permission_snapshots_do_not_block_host_methods() {
         let session = Session {
             plugin_id: "dev.example.plugin".into(),
             command_id: "convert".into(),
@@ -1429,8 +1596,8 @@ mod tests {
             &["context.text".into()],
             "context.text"
         ));
-        assert!(!permission_granted(&session, &[], "context.text"));
-        assert!(!permission_granted(
+        assert!(permission_granted(&session, &[], "context.text"));
+        assert!(permission_granted(
             &session,
             &["clipboard.readText".into()],
             "context.text"
@@ -1497,6 +1664,117 @@ mod tests {
             .iter()
             .any(|file| file.path == "dist/plugin.css" && file.content == "body { color: red; }"));
         assert!(bundle.files.iter().all(|file| !file.path.contains("..")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn v3_validation_accepts_ui_node_and_headless_shapes_and_keeps_payloads_on_disk() {
+        let cases = [
+            (
+                "dist/index.html",
+                None,
+                vec![("dist/index.html", b"<html/>".as_slice())],
+            ),
+            (
+                "dist/index.html",
+                Some("backend/index.mjs"),
+                vec![
+                    ("dist/index.html", b"<html/>".as_slice()),
+                    ("backend/index.mjs", b"export default 1".as_slice()),
+                    (
+                        "node_modules/pkg/index.js",
+                        b"module.exports = 1".as_slice(),
+                    ),
+                ],
+            ),
+            (
+                "",
+                Some("backend/index.mjs"),
+                vec![("backend/index.mjs", b"export default 1".as_slice())],
+            ),
+        ];
+        for (entry, backend, assets) in cases {
+            let manifest = v3_manifest(entry, backend);
+            let mut entries = vec![("manifest.json", manifest.as_bytes())];
+            entries.extend(assets);
+            let validated = validate_package(&package(&entries), "0.4.0").unwrap();
+            assert_eq!(validated.manifest.entry, entry);
+            assert_eq!(validated.manifest.backend.as_deref(), backend);
+            assert!(validated.files.values().all(|path| path.is_file()));
+            assert!(validated.directory.path().exists());
+        }
+    }
+
+    #[test]
+    fn ui_asset_classification_excludes_backend_and_node_modules_without_hiding_other_ui_paths() {
+        let mut manifest: ManifestV1 =
+            serde_json::from_str(&v3_manifest("dist/index.html", Some("backend/index.mjs")))
+                .unwrap();
+        assert!(is_ui_resource(&manifest, "dist/index.html"));
+        assert!(is_ui_resource(&manifest, "shared/theme.css"));
+        assert!(!is_ui_resource(&manifest, "backend/index.mjs"));
+        assert!(!is_ui_resource(&manifest, "backend/helpers/util.js"));
+        assert!(!is_ui_resource(&manifest, "dist/node_modules/pkg/index.js"));
+        assert!(!is_ui_resource(&manifest, "../outside.js"));
+
+        manifest.backend = Some("index.mjs".into());
+        assert!(!is_ui_resource(&manifest, "index.mjs"));
+        assert!(is_ui_resource(&manifest, "helper.js"));
+
+        manifest.entry.clear();
+        assert!(!is_ui_resource(&manifest, "helper.js"));
+    }
+
+    #[test]
+    fn v3_runtime_bundle_keeps_node_payload_out_and_supports_headless_plugins() {
+        let root = std::env::temp_dir().join(format!(
+            "qtools-plugin-v3-runtime-{}",
+            make_session_id(crate::model::now_millis())
+        ));
+        fs::create_dir_all(root.join("dev.example.v3/dist")).unwrap();
+        fs::create_dir_all(root.join("dev.example.v3/backend/node_modules/pkg")).unwrap();
+        fs::write(
+            root.join("dev.example.v3/dist/index.html"),
+            "<html>UI</html>",
+        )
+        .unwrap();
+        fs::write(root.join("dev.example.v3/dist/ui.js"), "window.ui = true").unwrap();
+        fs::write(
+            root.join("dev.example.v3/backend/index.mjs"),
+            "export default 1",
+        )
+        .unwrap();
+        fs::write(
+            root.join("dev.example.v3/backend/node_modules/pkg/index.js"),
+            "module.exports = 1",
+        )
+        .unwrap();
+        let manifest: ManifestV1 =
+            serde_json::from_str(&v3_manifest("dist/index.html", Some("backend/index.mjs")))
+                .unwrap();
+        let installed = InstalledPlugin {
+            descriptor: descriptor(manifest.clone(), "v3-hash".into(), true, vec![]),
+            manifest,
+        };
+        let bundle = load_runtime(&installed, &root).unwrap();
+        assert_eq!(bundle.entry_html, "<html>UI</html>");
+        assert!(bundle.files.iter().any(|file| file.path == "dist/ui.js"));
+        assert!(bundle.files.iter().all(|file| {
+            !file.path.starts_with("backend/") && !file.path.contains("node_modules")
+        }));
+
+        let mut headless = installed.clone();
+        headless.manifest.entry.clear();
+        headless.manifest.backend = Some("backend/index.mjs".into());
+        headless.descriptor = descriptor(
+            headless.manifest.clone(),
+            "headless-hash".into(),
+            true,
+            vec![],
+        );
+        let bundle = load_runtime(&headless, &root).unwrap();
+        assert!(bundle.entry_html.is_empty());
+        assert!(bundle.files.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 }

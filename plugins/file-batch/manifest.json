@@ -1,12 +1,12 @@
 {
-  "manifestVersion": 2,
+  "manifestVersion": 3,
   "id": "dev.qtools.example.file-batch",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "name": "插件文件批处理示例",
-  "description": "选择文件夹范围，将小型文本复制为大写结果文件。",
+  "description": "列出输入目录，将最多 10 个小型文本复制为大写结果。",
   "publisher": "Qtools examples",
   "engines": {
-    "qtools": ">=0.2.0, <1.0.0"
+    "qtools": ">=0.4.0, <1.0.0"
   },
   "entry": "dist/index.html",
   "contributes": {
@@ -22,14 +22,14 @@
       }
     ]
   },
-  "permissions": [
+  "capabilities": [
     {
       "id": "fs.read",
-      "reason": "读取用户授权目录中的小型文本文件用于转换"
+      "reason": "读取输入目录中小型文本文件以转换内容"
     },
     {
       "id": "fs.write",
-      "reason": "在用户授权目录内写入大写转换的结果副本"
+      "reason": "在输入目录内创建大写转换后的结果副本"
     }
   ]
 }

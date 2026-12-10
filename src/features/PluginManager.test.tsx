@@ -56,10 +56,11 @@ function mockPackages(existing: boolean) {
   });
 }
 
-async function choosePackage() {
+async function choosePackage(size?: number) {
   const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
   input.focus();
   const file = new File(['package'], 'update.qplugin');
+  if (size !== undefined) Object.defineProperty(file, 'size', { value: size });
   Object.defineProperty(file, 'arrayBuffer', { value: async () => new ArrayBuffer(1) });
   Object.defineProperty(input, 'files', { configurable: true, value: [file] });
   await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
@@ -81,24 +82,39 @@ const press = async (key: string, shiftKey = false) => {
 };
 const reviewDialog = () => container.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]');
 
-it('retains existing grants, leaves new grants off, and installs the user-adjusted selection', async () => {
+it('shows declared capabilities as information and installs without granting them', async () => {
   await inspectPackage(true);
-  const boxes = [...container.querySelectorAll<HTMLInputElement>('.plugin-permissions input')];
-  expect(boxes.map(box => box.checked)).toEqual([true, true, false]);
-  expect(container.textContent).toContain('持久资源范围');
-  await act(async () => boxes[1].click());
-  const confirm = [...container.querySelectorAll('button')].find(button => button.textContent === '确认更新')!;
-  await act(async () => confirm.click());
+  const capabilities = container.querySelector('[aria-label="插件能力说明"]')!;
+  expect(capabilities.querySelectorAll('input')).toHaveLength(0);
+  expect(capabilities.querySelectorAll('.plugin-permission')).toHaveLength(3);
+  expect(capabilities.textContent).toContain('network.request');
+  expect(capabilities.textContent).toContain('未声明的调用也可执行');
+  await click(button('确认更新'));
   expect(api.request).toHaveBeenCalledWith('install_plugin', expect.objectContaining({
-    grantedPermissions: ['storage'], resetData: false, expectedHash: 'new',
+    grantedPermissions: [], resetData: false, expectedHash: 'new',
   }));
+  expect(api.request.mock.calls.some(([method]) => method === 'set_plugin_permissions' || method === 'grant_plugin_permission')).toBe(false);
 });
 
-it('leaves every permission off on the first installation', async () => {
+it('displays all declarations without approval controls on first installation', async () => {
   await inspectPackage(false);
-  const boxes = [...container.querySelectorAll<HTMLInputElement>('.plugin-permissions input')];
-  expect(boxes).toHaveLength(3);
-  expect(boxes.every(box => !box.checked)).toBe(true);
+  const capabilities = container.querySelector('[aria-label="插件能力说明"]')!;
+  expect(capabilities.querySelectorAll('.plugin-permission')).toHaveLength(3);
+  expect(capabilities.querySelector('input, select, button')).toBeNull();
+  expect(button('安装插件').disabled).toBe(false);
+});
+
+it('accepts Node packages above the previous size cap and rejects packages larger than 256 MiB before reading', async () => {
+  mockPackages(false);
+  await act(async () => root.render(<PluginManager notify={notify} />));
+  await choosePackage(32 * 1024 * 1024);
+  expect(api.request).toHaveBeenCalledWith('inspect_plugin', expect.anything());
+  expect(reviewDialog()).not.toBeNull();
+  await click(button('取消'));
+  api.request.mockClear();
+  await choosePackage(256 * 1024 * 1024 + 1);
+  expect(api.request).not.toHaveBeenCalledWith('inspect_plugin', expect.anything());
+  expect(notify).toHaveBeenCalledWith('插件包不能超过 256 MiB。');
 });
 
 it('previews and installs a local package over the current repository page without changing its navigation or scroll', async () => {
@@ -190,7 +206,7 @@ it('contains keyboard focus in the preview and uses Escape to dismiss it without
   expect(document.activeElement).toBe(container.querySelector('input[type="file"]'));
 });
 
-it('keeps the preview and permission selection fixed while installation is pending and prevents duplicate installation', async () => {
+it('keeps the capability preview fixed while installation is pending and prevents duplicate installation', async () => {
   await inspectPackage(true);
   let finish!: () => void;
   const pending = new Promise<void>(resolve => { finish = resolve; });
@@ -200,33 +216,29 @@ it('keeps the preview and permission selection fixed while installation is pendi
     return {};
   });
   const dialog = reviewDialog()!;
-  const boxes = [...dialog.querySelectorAll<HTMLInputElement>('.plugin-permissions input')];
-  const selected = boxes.map(box => box.checked);
+  const disclosure = dialog.querySelector('.plugin-permissions')!.textContent;
   const confirm = button('确认更新');
   await click(confirm);
   const close = dialog.querySelector<HTMLButtonElement>('[aria-label="关闭安装预览"]')!;
   expect(close.disabled).toBe(true);
   expect(button('取消').disabled).toBe(true);
   expect(confirm.disabled).toBe(true);
-  expect(boxes.every(box => box.disabled)).toBe(true);
   await click(close);
   await click(button('取消'));
   await click(confirm);
-  await click(boxes[0]);
   await press('Escape');
   expect(reviewDialog()).toBe(dialog);
-  expect(boxes.map(box => box.checked)).toEqual(selected);
+  expect(dialog.querySelector('.plugin-permissions')!.textContent).toBe(disclosure);
   expect(api.request.mock.calls.filter(([method]) => method === 'install_plugin')).toHaveLength(1);
   await act(async () => finish());
   expect(reviewDialog()).toBeNull();
   expect(api.request).toHaveBeenCalledWith('list_plugins');
 });
 
-it('retains the local preview and adjusted grants after installation failure and retries the same package', async () => {
+it('retains the local capability preview after installation failure and retries the same package', async () => {
   await inspectPackage(true);
   const dialog = reviewDialog()!;
-  const boxes = [...dialog.querySelectorAll<HTMLInputElement>('.plugin-permissions input')];
-  await click(boxes[1]);
+  const disclosure = dialog.querySelector('.plugin-permissions')!.textContent;
   let attempts = 0;
   api.request.mockImplementation(async (method: string) => {
     if (method === 'install_plugin' && ++attempts === 1) throw new Error('插件目录暂时不可写');
@@ -235,13 +247,13 @@ it('retains the local preview and adjusted grants after installation failure and
   });
   await click(button('确认更新'));
   expect(reviewDialog()).toBe(dialog);
-  expect(boxes.map(box => box.checked)).toEqual([true, false, false]);
+  expect(dialog.querySelector('.plugin-permissions')!.textContent).toBe(disclosure);
   expect(button('确认更新').disabled).toBe(false);
   expect(notify).toHaveBeenCalledWith(expect.stringContaining('插件目录暂时不可写'));
   await click(button('确认更新'));
   const calls = api.request.mock.calls.filter(([method]) => method === 'install_plugin');
   expect(calls).toHaveLength(2);
   expect(calls[0][1]).toEqual(calls[1][1]);
-  expect(calls[1][1]).toMatchObject({ grantedPermissions: ['storage'], expectedHash: 'new' });
+  expect(calls[1][1]).toMatchObject({ grantedPermissions: [], expectedHash: 'new' });
   expect(reviewDialog()).toBeNull();
 });

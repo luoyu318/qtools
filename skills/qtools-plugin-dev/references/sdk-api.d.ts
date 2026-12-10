@@ -1,14 +1,16 @@
-export type Protocol = 'qtools.plugin/1' | 'qtools.plugin/2';
+export type Protocol = 'qtools.plugin/1' | 'qtools.plugin/2' | 'qtools.plugin/3';
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type PermissionId = 'context.text' | 'context.image' | 'context.files.selected' | 'storage'
   | 'clipboard.readText' | 'clipboard.writeText' | 'clipboard.readImage' | 'clipboard.writeImage'
-  | 'ui.notify' | 'ui.resize' | 'shell.openUrl' | 'network.request' | 'network.private'
+  | 'ui.notify' | 'ui.dialog' | 'context.files.save' | 'notifications.system' | 'ui.resize' | 'shell.openUrl' | 'network.request' | 'network.private'
   | 'credentials.use' | 'fs.read' | 'fs.write' | 'fs.delete' | 'fs.watch' | 'fs.network' | 'process.execute';
+/** @deprecated Legacy compatibility metadata; it does not create or enforce authorization. */
 export type Lifetime = 'once' | 'session' | 'persistent';
 export interface Permission { id: PermissionId; reason: string }
 export interface Command { id: string; title: string; description?: string; keywords: string[]; accepts?: { textMimeTypes?: string[]; fileExtensions?: string[]; image?: boolean } }
 export interface DataCompatibility { version: number; compatibleVersions?: number[] }
-export interface Manifest { manifestVersion: 1 | 2; id: string; version: string; name: string; description?: string; publisher?: string; engines: { qtools: string }; entry: string; icon?: string; contributes: { commands: Command[] }; permissions?: Permission[]; /** v2 storage schema; omitted means version 1. */ data?: DataCompatibility }
+export interface Manifest { manifestVersion: 1 | 2 | 3; id: string; version: string; name: string; description?: string; publisher?: string; engines: { qtools: string; node?: string }; entry?: string; backend?: string; lifecycle?: 'on-demand' | 'persistent'; capabilities?: { id: string; reason: string }[]; resources?: string[]; icon?: string; contributes: { commands: Command[] }; /** Legacy declaration metadata, never an approval requirement. */ permissions?: Permission[]; /** Storage schema; omitted means version 1. */ data?: DataCompatibility }
+/** @deprecated Legacy compatibility metadata; scopes do not grant or restrict calls. */
 export type Scope = { kind: 'paths'; paths: string[]; recursive?: boolean }
   | { kind: 'all-user-accessible'; includeRemovable?: boolean }
   | { kind: 'origins'; origins: string[]; methods?: string[]; allowHttp?: boolean }
@@ -16,7 +18,9 @@ export type Scope = { kind: 'paths'; paths: string[]; recursive?: boolean }
   | { hosts: string[]; ports?: number[] }
   | { executable: string; sha256?: string; args?: string[]; cwd?: string; trusted: true }
   | { credentialIds?: string[] } | Record<string, never>;
+/** @deprecated Input accepted by the legacy adapter; no authorization is requested or stored. */
 export interface GrantSpec { permission: PermissionId; scope: Scope; lifetime: Lifetime; expiresAt?: number }
+/** @deprecated Legacy result shape; current hosts return unrestricted compatibility state, not an enforced grant. */
 export interface Grant extends GrantSpec { grantId: string; pluginId: string; packageHash: string; sessionId?: string; createdAt: number; revision: number }
 export interface TextContext { kind: 'text'; source: 'clipboard' | 'paste' | 'file'; mimeType: string; text: string }
 export interface ResourceRef { ref: string; name: string; mimeType: string; size: number }
@@ -45,6 +49,12 @@ export interface NetworkRequest { url: string; method?: string; headers?: Record
 export interface NetworkResponse { status: number; headers: Record<string, string>; data: string; encoding: 'utf8' | 'base64' }
 export interface ProcessRequest { executable: string; args?: string[]; cwd?: string; timeoutMs?: number; input?: string; taskId?: string }
 export interface ProcessResult { exitCode: number | null; stdout: string; stderr: string; durationMs: number; trustedNative: true; descendantsMayContinue: false }
+export interface SystemNotification { title?: string; message: string }
+export interface SaveFileFilter { name: string; extensions: string[] }
+export interface SaveFileOptions { suggestedName?: string; filters?: SaveFileFilter[] }
+export interface SavedFile { ref: string; name: string }
+export type ByteSource = Uint8Array | ArrayBuffer | Iterable<Uint8Array | ArrayBuffer> | AsyncIterable<Uint8Array | ArrayBuffer>;
+export interface PluginDialogOption { id: string; label: string }
 export interface StateAdapter<T extends Json = Json> { version: number; snapshot: () => T | Promise<T>; restore: (saved: T) => void | Promise<void> }
 type Call<P, R> = (params: P, options?: RequestOptions) => Promise<R>;
 export interface Qtools {
@@ -55,11 +65,24 @@ export interface Qtools {
   on<K extends keyof HostEvents>(event: K, listener: (payload: HostEvents[K]) => void): () => void;
   dispose(): void;
   capabilities(options?: RequestOptions): Promise<Capabilities>;
-  permissions: { query(options?: RequestOptions): Promise<{ grants: Grant[] }>; request(spec: GrantSpec, options?: RequestOptions): Promise<Grant> };
-  context: { selectFiles: Call<Record<string, never>, Context | null>; selectImage: Call<Record<string, never>, Context | null>; readFile: Call<{ ref: string; offset?: number; length?: number }, { dataBase64: string; offset: number; nextOffset: number; eof: boolean; size: number }>; closeFile: Call<{ ref: string }, void>; readChunks(ref: string, options?: RequestOptions): AsyncGenerator<Uint8Array> };
+  backend: { invoke<T = Json>(method: string, params?: object, options?: RequestOptions): Promise<T> };
+  /** @deprecated Informational compatibility adapter; it neither grants permission nor blocks calls. */
+  permissions: {
+    /** @deprecated Returns unrestricted compatibility state (mode: 'unrestricted', enforced: false, grants: []). */
+    query(options?: RequestOptions): Promise<{ grants: Grant[] }>;
+    /** @deprecated Returns unrestricted compatibility state; no approval dialog or authorization record is created. */
+    request(spec: GrantSpec, options?: RequestOptions): Promise<Grant>;
+  };
+  context: { selectFiles: Call<Record<string, never>, Context | null>; selectImage: Call<Record<string, never>, Context | null>; readFile: Call<{ ref: string; offset?: number; length?: number }, { dataBase64: string; offset: number; nextOffset: number; eof: boolean; size: number }>; closeFile: Call<{ ref: string }, void>; readChunks(ref: string, options?: RequestOptions): AsyncGenerator<Uint8Array>; saveFile(options?: SaveFileOptions, requestOptions?: RequestOptions): Promise<SavedFile | null>; writeFile(ref: string, data: ByteSource, options?: RequestOptions): Promise<{ bytesWritten: number }> };
   storage: { get<T = Json>(key: string, options?: RequestOptions): Promise<T | null>; set(key: string, value: Json, options?: RequestOptions): Promise<void>; delete(key: string, options?: RequestOptions): Promise<void> };
   clipboard: { readText(options?: RequestOptions): Promise<string | null>; writeText(text: string, options?: RequestOptions): Promise<void>; readImage(options?: RequestOptions): Promise<Context | null>; writeImage(image: { dataBase64: string } | { ref: string }, options?: RequestOptions): Promise<void> };
   ui: { notify(message: string, title?: string, options?: RequestOptions): Promise<void>; resize: Call<{ width: number; height: number }, unknown> };
+  notifications: { show: Call<SystemNotification, void> };
+  dialog: {
+    confirm(params: { title: string; message: string; confirmLabel?: string; cancelLabel?: string }, options?: RequestOptions): Promise<boolean>;
+    select(params: { title: string; message?: string; options: PluginDialogOption[] }, options?: RequestOptions): Promise<string | null>;
+    prompt(params: { title: string; message?: string; placeholder?: string; defaultValue?: string; maxLength?: number }, options?: RequestOptions): Promise<string | null>;
+  };
   shell: { openUrl(url: string, options?: RequestOptions): Promise<void> };
   network: { request: Call<NetworkRequest, NetworkResponse>; upload: Call<NetworkRequest & { path: string }, NetworkResponse>; download: Call<NetworkRequest, Transfer & { status: number; headers: Record<string, string> }>; abort: Call<{ taskId: string }, unknown>; readChunk: Call<{ transferId: string; offset: number; length: number }, FileChunk>; close: Call<{ transferId: string }, void>; downloadChunks(params: NetworkRequest, options?: RequestOptions): AsyncGenerator<Uint8Array> };
   fs: {

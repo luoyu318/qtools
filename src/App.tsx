@@ -6,6 +6,7 @@ import { WindowFrame } from './components/WindowFrame';
 import { Launcher } from './features/Launcher';
 import { SettingsView } from './features/Settings';
 import { PluginView } from './features/PluginView';
+import { PluginHostDialogs } from './features/PluginHostDialogs';
 import { desktop, errorText, request } from './services/api';
 import { useEvent, useTheme } from './hooks';
 import type { Bootstrap, PluginLaunch, Preferences } from './types';
@@ -53,12 +54,13 @@ export function App() {
   const toastView = toast && <div className="toast" role="status"><span>{toast}</span><button aria-label="关闭提示" onClick={() => setToast('')}><X size={14} /></button></div>;
   if (detachedPluginSessionId) return <WindowFrame>{pluginLaunch
     ? <PluginView launch={pluginLaunch} detached onBack={() => { void getCurrentWindow().close().catch(() => {}); }} onError={notify} />
-    : <div className="startup-state">正在准备插件窗口…</div>}{toastView}</WindowFrame>;
+    : <div className="startup-state">正在准备插件窗口…</div>}{toastView}<PluginHostDialogs onError={notify} /></WindowFrame>;
   const content = <>
     {!desktop && !isSettings && <header className="preview-heading"><BrandLogo /><strong>Qtools</strong><span>浏览器预览 · 桌面功能请运行桌面版</span></header>}
     {isSettings ? <SettingsView bootstrap={bootstrap} notify={notify} onBack={!desktop ? () => setPreviewPage('launcher') : undefined} />
       : <Launcher bootstrap={bootstrap} notify={notify} onPreviewSettings={() => setPreviewPage('settings')} />}
     {toastView}
+    <PluginHostDialogs onError={notify} />
   </>;
   return desktop && isSettings ? <WindowFrame>{content}</WindowFrame> : content;
 }

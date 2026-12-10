@@ -1,14 +1,19 @@
 # 插件示例
 
-所有示例源码都进入 Git。根目录执行 `npm ci` 后，运行 `npm run plugin:examples` 同步 SDK、验证并打包 v2 示例。Base64 单独运行 `npm run plugin -- pack plugins/base64 --out plugins/base64/base64.qplugin`。设置 → 插件中选择生成的 `.qplugin`，检查用途并授权；安装和激活都不会自动执行文件操作、上传或本机程序。
+以下目录中的源码都纳入仓库。安装依赖后，在根目录运行 `npm run plugin:examples` 打包五个 manifest v3 示例；Base64 示例继续使用 v1 清单，可单独运行 `npm run plugin -- pack plugins/base64 --out plugins/base64/base64.qplugin`。
 
-| 示例 | 内容 | 额外授权 |
+Node 混合示例使用同一 CLI 单独打包：`npm run plugin -- pack plugins/node-workbench --out plugins/node-workbench/node-workbench.qplugin`。此包包含生产 SDK，供桌面测试 Node 后台能力。
+
+在设置 → 插件中安装生成的 `.qplugin`，查看每个插件声明的能力用途，再手动运行相应命令。能力声明用于展示插件使用的宿主 API。示例将文件、联网和进程操作放在明确的按钮后，便于手动测试。
+
+| 示例 | 内容 | 展示的能力 |
 | --- | --- | --- |
-| `base64/` | v1 兼容、Unicode 文本编解码 | 明确传入文本 |
-| `preferences/` | SDK、插件存储、复杂状态迁移 | storage |
-| `network/` | 固定来源联网、下载分块与取消 | network.request；本机测试另外 network.private/HTTP |
-| `file-batch/` | 列目录、读写转换、冲突与拒绝 | 分别选择 fs.read/fs.write 范围 |
-| `sync/` | 本地文件经授权上传 | fs.read + network.request（可外传数据） |
-| `native-tool/` | 可信本机程序、argv、超时取消 | process.execute 完全信任模式 |
+| `base64/` | v1 兼容、Unicode 文本编解码 | `context.text` |
+| `preferences/` | 插件存储、主题与自定义状态迁移 | `storage` |
+| `network/` | GET 请求、分块下载与取消 | `network.request`、`network.private` |
+| `file-batch/` | 列目录、读取文本并创建转换副本 | `fs.read`、`fs.write` |
+| `sync/` | 上传指定的本地文件 | `fs.read`、`network.request`、`network.private` |
+| `native-tool/` | 指定程序、参数、工作目录与停止操作 | `process.execute` |
+| `node-workbench/` | UI 与 Node 通信、文件流、子进程、跨 UI/后台存储 | `node.runtime`、`storage`、`ui.notify`、`ui.dialog` |
 
-模板生成的项目含 Node 测试。每个示例的打包检查验证声明、源码资源和协议；真实权限、拒绝、撤销、文件及原生执行的端到端验收由宿主回归完成。示例返回的结果与错误都显示在界面，便于手动比对，不能把预览的模拟结果作为真实能力验收。
+manifest v3 示例面向 Qtools `0.4.0` 及以上版本，并使用 `qtools.plugin/3` UI 协议。Base64 保留 v1 协议以覆盖旧清单兼容路径。打包验证声明、资源和协议；文件、网络、原生进程以及窗口迁移应在桌面宿主中验证。开发说明见[插件开发指南](../docs/plugins/developer-guide.md)。

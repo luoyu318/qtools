@@ -3,6 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ArrowLeft, Check, ChevronRight, Command, Database, Folder, Keyboard, LoaderCircle, Palette, Plus, Puzzle, RefreshCw, Search, Settings2, Trash2, X } from 'lucide-react';
 import { AppIcon } from '../components/AppIcon';
 import { BrandLogo } from '../components/BrandLogo';
+import { GiteeIcon } from '../components/GiteeIcon';
 import { WindowControls } from '../components/WindowControls';
 import { desktop, errorText, request } from '../services/api';
 import { useEvent } from '../hooks';
@@ -16,7 +17,7 @@ const pages = [
   { id: 'appearance', title: '主题与外观', icon: Palette, description: '更换界面风格与主题颜色。' },
   { id: 'search', title: '搜索', icon: Search, description: '管理应用、搜索别名和可见性。' },
   { id: 'shortcuts', title: '快捷入口', icon: Folder, description: '把常用文件、目录和网址变成可搜索入口。' },
-  { id: 'plugins', title: '插件管理', icon: Puzzle, description: '安装本地插件，并管理它们的权限和运行状态。' },
+  { id: 'plugins', title: '插件管理', icon: Puzzle, description: '安装本地插件，查看能力声明、宿主 API 使用和后台运行状态。' },
   { id: 'about', title: '数据与关于', icon: Database, description: '你的设置、历史和插件数据保存在本机。' },
 ] as const;
 
@@ -214,6 +215,7 @@ export function SettingsView({ bootstrap, notify, onBack }: {
       {page === 'plugins' && <PluginManager notify={notify} onBack={onBack} onDetailChange={setPluginDetailOpen} onModalChange={setPluginModalOpen} />}
       {page === 'about' && <>
         <div className="about-brand"><BrandLogo large /><h2>Qtools</h2><span>版本 {bootstrap.version}</span><p>想到，即可到达。</p></div>
+        <Row title="Gitee 开源仓库" description="查看源代码、提交问题或了解项目更新。"><button className="button small about-repository-link" type="button" onClick={() => void request('open_project_repository').catch(error => notify(errorText(error)))}><GiteeIcon />在 Gitee 查看<ChevronRight size={13} /></button></Row>
         <Row title="历史记录" description="只保存已执行入口的使用次数与时间，不保存原始搜索词。"><button className="button small" onClick={() => setConfirmClear(true)}><Trash2 size={14} />清空记录</button></Row>
         <Row title="本地数据" description="设置、快捷入口、使用记录和插件数据保存在本机 SQLite 数据库。"><span className="badge"><Check size={12} />本地优先</span></Row>
         <Row title="退出 Qtools" description="退出后全局快捷键和托盘入口将停止工作。"><button className="button small" onClick={() => void request('quit').catch(error => notify(errorText(error)))}>退出<ChevronRight size={14} /></button></Row>
