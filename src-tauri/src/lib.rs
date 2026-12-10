@@ -2347,7 +2347,15 @@ pub fn run() {
     // portable deployments without touching the default user profile.
     let data_directory = std::env::var_os("QTOOLS_DATA_DIR")
         .filter(|directory| !directory.is_empty())
-        .map(PathBuf::from);
+        .map(PathBuf::from)
+        .or_else(|| {
+            let executable = std::env::current_exe().ok()?;
+            let directory = executable.parent()?;
+            directory
+                .join(".qtools-portable")
+                .is_file()
+                .then(|| directory.join("data"))
+        });
     #[cfg(debug_assertions)]
     let data_directory = data_directory.or_else(|| {
         std::env::var_os("QTOOLS_TEST_DATA_DIR")

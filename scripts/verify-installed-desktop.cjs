@@ -10,14 +10,20 @@ const executable = path.resolve(process.argv[2] || '');
 const evidenceDirectory = path.resolve(process.argv[3] || '');
 const expectedVersion = process.env.QTOOLS_TEST_VERSION || JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version;
 const port = Number(process.argv[4] || 9361);
+const portableMode = process.argv.includes('--portable');
 if (!fs.existsSync(executable)) throw new Error('Installed executable not found: ' + executable);
 if (!fs.existsSync(evidenceDirectory)) fs.mkdirSync(evidenceDirectory, { recursive: true });
 const profile = path.join(evidenceDirectory, 'webview-profile');
 fs.mkdirSync(profile, { recursive: true });
-const roamingDirectory = path.join(evidenceDirectory, 'roaming');
-const localDirectory = path.join(evidenceDirectory, 'local');
-fs.mkdirSync(roamingDirectory, { recursive: true });
-fs.mkdirSync(localDirectory, { recursive: true });
+const roamingDirectory = portableMode ? path.join(path.dirname(executable), 'data') : path.join(evidenceDirectory, 'roaming');
+const localDirectory = portableMode ? path.join(roamingDirectory, 'cache') : path.join(evidenceDirectory, 'local');
+if (portableMode) {
+  if (!fs.existsSync(path.join(path.dirname(executable), '.qtools-portable'))) throw new Error('Portable marker missing');
+  if (fs.existsSync(roamingDirectory)) throw new Error('Portable verification requires a fresh unpacked directory');
+} else {
+  fs.mkdirSync(roamingDirectory, { recursive: true });
+  fs.mkdirSync(localDirectory, { recursive: true });
+}
 const quote = JSON.stringify;
 const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -64,10 +70,16 @@ async function quitAndWait(child, requestQuit, timeout = 15000) {
 
 async function main() {
   await assertFreePort();
+  const environment = { ...process.env, WEBVIEW2_USER_DATA_FOLDER: profile,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1` };
+  if (portableMode) {
+    delete environment.QTOOLS_DATA_DIR; delete environment.QTOOLS_CACHE_DIR; delete environment.QTOOLS_TEST_DATA_DIR;
+  } else {
+    environment.QTOOLS_DATA_DIR = roamingDirectory; environment.QTOOLS_CACHE_DIR = localDirectory;
+  }
   const child = spawn(executable, [], {
     cwd: path.dirname(executable), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, QTOOLS_DATA_DIR: roamingDirectory, QTOOLS_CACHE_DIR: localDirectory, WEBVIEW2_USER_DATA_FOLDER: profile,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1` },
+    env: environment,
   });
   const logPath = path.join(evidenceDirectory, 'installed-app.log');
   const log = fs.createWriteStream(logPath); child.stdout.pipe(log); child.stderr.pipe(log);
@@ -108,8 +120,9 @@ async function main() {
     }
     const databasePath = path.join(roamingDirectory, 'qtools.db');
     await waitFor(async () => fs.existsSync(databasePath), 'Installed app did not use the isolated roaming profile');
+    if (!fs.existsSync(path.join(localDirectory, 'icons'))) throw new Error('Expected isolated cache directory missing');
     const shutdown = await quitAndWait(child, () => invoke('quit'));
-    const result = { passed: true, version: bootstrap.version, executable, executableSha256: crypto.createHash('sha256').update(fs.readFileSync(executable)).digest('hex'), testedAt: new Date().toISOString(), targetUrl: target.url, title, searchMounted, bootstrapStatus: bootstrap.status, databasePath, shutdown };
+    const result = { passed: true, portableMode, version: bootstrap.version, executable, executableSha256: crypto.createHash('sha256').update(fs.readFileSync(executable)).digest('hex'), testedAt: new Date().toISOString(), targetUrl: target.url, title, searchMounted, bootstrapStatus: bootstrap.status, databasePath, cacheDirectory: localDirectory, shutdown };
     fs.writeFileSync(path.join(evidenceDirectory, 'result.json'), JSON.stringify(result, null, 2));
     console.log(JSON.stringify(result, null, 2));
   } finally {

@@ -4,7 +4,7 @@
 
 一个以搜索框为入口的 Windows 桌面效率工具，让应用、文件和小工具随叫随到。
 
-Windows x64 · v0.4.0 · 本地优先 · UI / Node 插件
+Windows x64 · v0.4.1 · 本地优先 · UI / Node 插件
 
 **[下载 Windows 版](#下载) · [下载插件](https://gitee.com/luoyu318/qtools-plugins/releases) · [快速开始](#快速开始) · [功能一览](#功能一览) · [插件扩展](#插件扩展) · [开发与文档](#开发与文档)**
 
@@ -12,18 +12,18 @@ Windows x64 · v0.4.0 · 本地优先 · UI / Node 插件
 
 ## 下载
 
-当前版本：[v0.4.0](https://gitee.com/luoyu318/qtools/releases/tag/v0.4.0)，适用于 Windows x64。查看[本次更新](docs/releases/v0.4.0.md)。
+当前版本：[v0.4.1](https://gitee.com/luoyu318/qtools/releases/tag/v0.4.1)，适用于 Windows x64。查看[本次更新](docs/releases/v0.4.1.md)。
 
-| 下载 | 适合谁 | 大小 |
-| --- | --- | --- |
-| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/Qtools_0.4.0_x64-setup.exe) | 希望通过安装程序完成安装。 | 26.42 MiB |
-| [免安装 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/Qtools-0.4.0-portable-win-x64.zip) | 希望解压后直接运行。 | 39.85 MiB |
+| 下载 | 适合谁 |
+| --- | --- |
+| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.4.1/Qtools_0.4.1_x64-setup.exe) | 希望通过安装程序完成安装。 |
+| [便携版 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.4.1/Qtools-0.4.1-portable-win-x64.zip) | 希望解压运行，并将数据保存在解压目录。 |
 
-[SHA256 校验文件](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/SHA256SUMS.txt) · [构建信息](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/build-info.json) · [发行说明](https://gitee.com/luoyu318/qtools/releases/tag/v0.4.0)
+[发行说明、文件大小与 SHA256](https://gitee.com/luoyu318/qtools/releases/tag/v0.4.1)
 
-本版随应用交付 Node.js 24.13.0，插件后台不依赖用户另装 Node，因此桌面安装包和免安装包体积有所增加。[7 个示例插件合集](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/Qtools-0.4.0-plugins.zip)包含可手动测试 Node 后台能力的 `node-workbench.qplugin`。
+本版随应用交付 Node.js 24.13.0，插件后台不依赖用户另装 Node。发行附件只包含安装版与便携版；插件请从[插件仓库](https://gitee.com/luoyu318/qtools-plugins/releases)获取。
 
-完整测试材料：[SDK 0.4.0](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/qtools-plugin-sdk-0.4.0.tgz) · [插件 CLI 0.4.0](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/qtools-plugin-0.4.0.tgz) · [开发 skill](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/qtools-plugin-dev-0.4.0.zip) · [Node 示例源码](https://gitee.com/luoyu318/qtools/releases/download/v0.4.0/node-workbench-source-0.4.0.zip)。也可在发行页下载单个示例插件。
+SDK、CLI、开发 skill 和插件示例保留在源码仓库，开发方式见[插件开发指南](docs/plugins/developer-guide.md)。
 
 ## 界面预览
 
@@ -65,6 +65,8 @@ Windows x64 · v0.4.0 · 本地优先 · UI / Node 插件
 在 [下载](#下载) 中选择安装版或免安装版。升级前先退出旧版 Qtools。安装版双击 EXE 完成安装；免安装版完整解压后，运行文件夹中的 `qtools.exe`。
 
 运行需要 WebView2。免安装版请保留 EXE 旁的完整 `node/` 目录、`Everything64.dll` 和许可证文件，分别供插件后台与文件搜索使用；不要只复制 EXE。
+
+便携版同时保留 `.qtools-portable` 标记，数据和缓存保存在解压目录的 `data/` 中。请解压到可写目录；升级时保留自己的 `data/`。旧版免安装程序的系统用户目录数据不会自动迁移。
 
 ### 2. 呼出、搜索、打开
 
