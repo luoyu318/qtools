@@ -1,23 +1,25 @@
 # Qtools 插件开发指南
 
-适用：Qtools 0.4.0 / Windows。新插件使用 manifest v3，支持浏览器 UI、独立 Node 后台和无界面后台。v1/v2 插件继续加载；它们的 `permissions` 仅保留为能力说明，不再触发授权或限制调用。
+适用：Qtools 0.4.1 / Windows；当前 SDK/CLI 仍为 0.4.0，宿主内置 Node 24.13.0。新插件使用 manifest v3，支持浏览器 UI、独立 Node 后台和无界面后台。v1/v2 插件继续加载；在 0.4.x 宿主中它们的 `permissions` 仅保留为能力说明，不再触发授权或限制调用。维护仍兼容 0.2.x 的插件时保留旧宿主的真实兼容路径。
+
+Agent 开发使用仓库内的 [qtools-plugin-dev 技能](../../skills/qtools-plugin-dev/SKILL.md)。完整目录包含可独立使用的 SDK/CLI tarball、类型、Schema、工作区约定与验证说明，随 Git 和源码归档分发，不需要单独发行附件。主仓库维护者通过 [技能同步与检查](../../skills/qtools-plugin-dev/references/maintaining.md) 刷新资源；不要覆盖用户已安装的全局 skill。
 
 ## 创建与构建
 
-从仓库源码生成本地 SDK/CLI 包，在空目录创建 hybrid 插件，并安装其开发工具和生产 SDK：
+以下使用随仓库分发的本地包，在空目录创建 hybrid 插件，并安装其开发工具和生产 SDK：
 
 ```powershell
-New-Item -ItemType Directory -Force .\releases\0.4.0\developer-tools | Out-Null
-npm pack --workspace @qtools/plugin-sdk --pack-destination .\releases\0.4.0\developer-tools
-npm pack --workspace qtools-plugin --pack-destination .\releases\0.4.0\developer-tools
 npm run plugin -- init ../my-plugin --id dev.example.my-plugin --template hybrid
-$sdkPackage = (Resolve-Path .\releases\0.4.0\developer-tools\qtools-plugin-sdk-0.4.0.tgz).Path.Replace('\', '/')
-$cliPackage = (Resolve-Path .\releases\0.4.0\developer-tools\qtools-plugin-0.4.0.tgz).Path.Replace('\', '/')
-npm --prefix ..\my-plugin pkg set "dependencies.@qtools/plugin-sdk=file:$sdkPackage" "devDependencies.qtools-plugin=file:$cliPackage"
+$sdkPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-sdk-0.4.0.tgz).Path
+$cliPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-0.4.0.tgz).Path
+New-Item -ItemType Directory -Force ..\my-plugin\tooling | Out-Null
+Copy-Item -LiteralPath $sdkPackage, $cliPackage -Destination ..\my-plugin\tooling
+npm --prefix ..\my-plugin pkg set "dependencies.@qtools/plugin-sdk=file:tooling/qtools-plugin-sdk-0.4.0.tgz" "devDependencies.qtools-plugin=file:tooling/qtools-plugin-0.4.0.tgz"
+npm --prefix ..\my-plugin pkg set "scripts.build=qtools-plugin build ." "scripts.validate=qtools-plugin validate . --host-version 0.4.1" "scripts.dev=qtools-plugin dev ." "scripts.pack=qtools-plugin pack . --host-version 0.4.1"
 npm install --prefix ..\my-plugin --ignore-scripts --no-audit --no-fund
 npm run plugin -- build ../my-plugin
-npm run plugin -- validate ../my-plugin
-npm run plugin -- pack ../my-plugin --out ../my-plugin.qplugin
+npm run plugin -- validate ../my-plugin --host-version 0.4.1
+npm run plugin -- pack ../my-plugin --out ../my-plugin.qplugin --host-version 0.4.1
 ```
 
 `--template ui` 创建 UI 插件，`hybrid` 创建 UI + Node，`node` 创建持久后台。init 只接受空目录；旧插件不重新 init。可用 `--manifest-version 2` 创建旧版 UI 结构，Node 模板需要 v3。CLI 和 SDK 可通过本地 npm pack 生成的 0.4.0 压缩包安装；同时指定两个本地依赖后再安装，避免 npm 提前从公共 registry 查找尚未发布的包。

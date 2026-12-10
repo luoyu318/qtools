@@ -1,0 +1,37 @@
+{
+  "qtoolsVersion": "0.4.1",
+  "packages": [
+    {
+      "name": "@qtools/plugin-sdk",
+      "version": "0.4.0",
+      "file": "qtools-plugin-sdk-0.4.0.tgz",
+      "bytes": 13976,
+      "sha256": "1e102e9b9201285c2fe4bd4a4d55713200bfe932528322924220dae90ce2000e",
+      "files": [
+        "README.md",
+        "index.d.ts",
+        "index.js",
+        "node.cjs",
+        "node.d.ts",
+        "node.js",
+        "package.json",
+        "runtime.js"
+      ]
+    },
+    {
+      "name": "qtools-plugin",
+      "version": "0.4.0",
+      "file": "qtools-plugin-0.4.0.tgz",
+      "bytes": 18623,
+      "sha256": "534b554c5b7477f625bacfb5b8d3c7f1ef9e2762862d609a5c1d9466116857b4",
+      "files": [
+        "README.md",
+        "bin/qtools-plugin.mjs",
+        "dev.mjs",
+        "lib.mjs",
+        "package.json",
+        "templates.mjs"
+      ]
+    }
+  ]
+}

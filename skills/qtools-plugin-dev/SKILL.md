@@ -1,29 +1,32 @@
 ---
 name: qtools-plugin-dev
-description: "为 Qtools 新建、修改、调试和打包 .qplugin 插件，使用实际 SDK/CLI 接入 UI、Node 后台、文件、网络和状态迁移。Use for Qtools plugin development and installable plugin delivery; host platform development is outside this skill's scope."
+description: "开发、维护、调试和打包 Qtools 的 UI、Node 与混合 .qplugin 插件，使用随附 SDK/CLI 和真实宿主合同。适用于插件交付；不用于 Qtools 宿主平台开发。"
 metadata:
-  qtools-version: "0.4.0"
+  qtools-version: "0.4.1"
+  tooling-version: "0.4.0"
 ---
 
 # Qtools 插件开发
 
-交付可维护源码、有效 .qplugin 和实际验证记录。新增插件默认 manifest v3；UI、UI + Node、无界面后台使用同一包格式。旧 v1/v2 继续加载，permissions 只作为能力说明。capabilities 声明不授予或拒绝调用，不再申请 once/session/persistent grant。
+交付可维护源码、可安装的 `.qplugin` 和实际验证记录。本技能对应 Qtools 0.4.1，SDK/CLI 的真实版本仍为 0.4.0；完整目录可独立复制使用，不需要主仓库或全局安装的技能。
 
 ## 开始工作
 
-先检查已有项目 ID、命令、数据、构建链和目标宿主版本，保留已有约定。仓库内以 tools/qtools-plugin、packages/plugin-sdk 和 docs/plugins/developer-guide.md 为准；脱离仓库时使用本技能 assets/tooling 内附带的 0.4.0 SDK/CLI。先读 [工具链与清单](references/tooling-and-manifest.md)；清单结构查 [v3 Schema](references/manifest-v3.schema.json)，UI/Node 精确接口分别查 [浏览器类型](references/sdk-api.d.ts) 和 [Node 类型](references/node-api.d.ts)。
+阅读工作区约定、目标插件 README、manifest、package/lockfile、测试与验证记录。维护既有插件时保留插件 ID、命令 ID、数据与最低宿主兼容性，不因新模板而重建项目或强制迁移 v2。新插件默认 manifest v3，按需要选择 `ui`、`hybrid` 或 `node` 模板。能力模型按目标宿主判断：0.4.x 的声明只说明用途；仍支持 0.2.x 的插件必须保留并验证旧宿主授权路径。
+
+创建、依赖安装、清单和构建先读 [工具链与清单](references/tooling-and-manifest.md)。精确字段查 [v3 Schema](references/manifest-v3.schema.json) 或 [v2 Schema](references/manifest-v2.schema.json)，API 查 [UI 类型](references/sdk-api.d.ts) 与 [Node 类型](references/node-api.d.ts)。不要猜接口。
 
 ## 实施
 
-1. 使用实际 CLI init；ui、hybrid、node 模板分别对应 UI、混合与持久后台。已有项目不重新 init。
-2. UI 使用普通脚本 runtime.js 或浏览器入口；Node 使用 import { qtools } from '@qtools/plugin-sdk/node' 或对应 require。UI 不直接访问 Node、Tauri 或父页面 DOM。
-3. Node 通过 qtools.backend.handle 注册方法；UI 用 backend.invoke(method,params) 调用。后台按当前操作系统用户权限使用 fs、网络、npm、原生模块与子进程。关闭 UI 不表示后台停止；用 lifecycle.onStop 清理资源。
-4. 用 capabilities [{id,reason}] 如实说明用途。未声明调用仍执行；不要添加授权弹窗或循环 permissions.request。操作系统 ACL/UAC 和宿主参数、资源、生命周期校验继续有效。
-5. 开发机准备生产依赖和 native/平台资源，用户安装时不执行 npm install。框架编译放入 package.json 的 qtools.build；validate 只读，pack 构建一次。不要用旧静态复制流程覆盖框架输出。
-6. 选择目录或已有文件并获取真实路径使用 context.selectPaths({directory?,multiple?})，取消返回 null；selectFiles/selectImage 仍返回文件引用。保存大文件使用 Node fs 流；UI saveFile 返回 {ref,name,path}，ref/base64 分块接口只是便捷方式。精确参数见类型，不猜接口。业务确认、选择、输入对话框不属于权限管理。
-7. UI 窗口迁移用 state.register 保存有限 JSON；不要复制句柄、秘密、函数或活动任务。
-8. 运行真实业务测试、构建、只读校验、打包、归档校验和所需桌面验证，见 [验证流程](references/verification.md)。浏览器 mock 与 dev --once 只能证明预览可启动；宿主 API 与生命周期细节见 [宿主与 Node API](references/host-apis.md)。
+- UI 使用生成的普通 SDK 脚本，或经构建器处理的 `@qtools/plugin-sdk/browser`。只创建一个客户端，先订阅事件、注册状态适配器，再等待激活；UI 不直接访问 Node、Tauri 或父页面 DOM。
+- Node 使用 `@qtools/plugin-sdk/node`，通过 `qtools.backend.handle` 注册方法，UI 用 `qtools.backend.invoke` 调用。Node 可以使用当前系统用户有权访问的文件、网络、npm、原生模块和子进程；关闭 UI 不会停止后台，停止时用 `lifecycle.onStop` 清理资源。详见 [运行边界与 API](references/host-apis.md)。
+- Qtools 0.4.x 的 `capabilities: [{id,reason}]` 和旧 `permissions` 不授予或拒绝调用；用 `qtools.capabilities().methods` 检查实现，不新建 once/session/persistent 授权流程。声明不替代参数校验、会话校验、操作系统权限或业务确认。
+- 开发机准备生产依赖和平台资源，用户安装时不执行 npm install。框架编译放入 `package.json` 的 `qtools.build`；CLI 默认静态复制不编译 TS/JSX 或裸 npm import。交付脚本与 `file:` 依赖不能绑定开发机路径。
+- 路径选择、文件引用、保存、业务对话框、网络及 UI/Node 生命周期的参数与差异见 [运行边界与 API](references/host-apis.md)。UI 迁移使用 `state.register` 保存有限 JSON，持久数据兼容由插件实现，不能只改版本声明。
+- 把业务解析/转换与 DOM、SDK 适配分开；输入无效时清理旧结果，异步操作防止迟到覆盖。输入通过文本显示，绝不执行用户文本。按功能设置上限，提供取消、错误和手动降级；日志不记录正文、密钥或完整路径。
 
 ## 交付
 
-给出源码和 README、归档路径、SHA-256、最低宿主版本、能力说明及实际验证。不要记录文档/剪贴板正文、凭据、HTTP 正文或整个环境变量。能力面板只统计宿主 API，不承诺完整审计直接 Node/native/子进程行为。缺少真实 Windows 宿主验证时精确列出未验证项，不编造通过结果。
+在 Qtools-Plugins 集合中工作时，另读 [插件工作区约定](references/plugin-workspace.md)；其中是该集合的维护、界面和交付规则，不约束其他作者的发布方式。按 [验证流程](references/verification.md) 运行业务测试、构建、只读校验、打包、归档校验，记录 SHA-256；区分 mock、CLI 预览与真实宿主证据。
+
+交付源码、README、包的实际位置/获取方式、插件版本、最低宿主、能力用途和验证结果。发布到何处以当前任务和所在仓库约定为准；文档修改不触发重发已有安装包，也不自动授权上传或发布。技能自身随 Qtools Git/源码分发，不增加应用发行附件；维护方式见 [技能同步与检查](references/maintaining.md)。

@@ -23,7 +23,7 @@ Windows x64 · v0.4.1 · 本地优先 · UI / Node 插件
 
 本版随应用交付 Node.js 24.13.0，插件后台不依赖用户另装 Node。发行附件只包含安装版与便携版；插件请从[插件仓库](https://gitee.com/luoyu318/qtools-plugins/releases)获取。
 
-SDK、CLI、开发 skill 和插件示例保留在源码仓库，开发方式见[插件开发指南](docs/plugins/developer-guide.md)。
+SDK、CLI、开发 skill 和插件示例保留在源码仓库，开发方式见[插件开发指南](docs/plugins/developer-guide.md)。Agent 可直接使用 [qtools-plugin-dev 技能](skills/qtools-plugin-dev/SKILL.md)：复制完整目录即可获得指南、类型、Schema 与本地 SDK/CLI 工具包，无需另一个插件工作区；它随 Git/源码归档分发，不增加发行附件。
 
 ## 界面预览
 
