@@ -8,7 +8,8 @@ import { createDevServer } from '../dev.mjs';
 import { runHostDev } from '../host-dev.mjs';
 import { decodePngScreenshot, waitForSessionDescriptor, SessionClient } from '../session-client.mjs';
 
-const usage = `Qtools plugin CLI 0.6.0 (Node >=20)
+const packageMetadata = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
+const usage = `Qtools plugin CLI ${packageMetadata.version} (Node >=20)
   qtools-plugin init <directory> [--id dev.example.tool] [--name Name] [--template ui|react|vue|node|hybrid] [--manifest-version 2|3]
   qtools-plugin build [directory]
   qtools-plugin validate [directory|file.qplugin] [--host-version 0.4.2]

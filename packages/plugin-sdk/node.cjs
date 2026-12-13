@@ -81,4 +81,4 @@ function createNodeClient(transport) {
 }
 
 const qtools = createNodeClient();
-module.exports = { qtools, createNodeClient, SDK_VERSION: '0.5.0' };
+module.exports = { qtools, createNodeClient, SDK_VERSION: '0.7.0-rc.1' };

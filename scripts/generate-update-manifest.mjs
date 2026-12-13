@@ -5,12 +5,15 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import semver from 'semver';
 
 const root = path.resolve(import.meta.dirname, '..');
 const releaseDir = path.resolve(process.argv[2] || '');
 if (!process.argv[2]) throw new Error('Pass the prepared release directory.');
 const packageJson = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
 const version = packageJson.version;
+if (semver.prerelease(version)) throw new Error('Stable update manifests cannot be generated from a prerelease version.');
+execFileSync(process.execPath, ['scripts/versioning.mjs', 'check'], { cwd: root, stdio: 'inherit', windowsHide: true });
 const info = JSON.parse(await fs.readFile(path.join(releaseDir, 'build-info.json'), 'utf8'));
 if (info.version !== version) throw new Error(`build-info version ${info.version} does not match ${version}.`);
 

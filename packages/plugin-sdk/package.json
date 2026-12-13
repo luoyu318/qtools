@@ -1,12 +1,37 @@
 {
   "name": "@qtools/plugin-sdk",
-  "version": "0.5.0",
+  "version": "0.7.0-rc.1",
   "type": "module",
   "description": "Qtools plugin SDK for browser views and Node backends",
   "main": "index.js",
   "types": "index.d.ts",
-  "exports": { ".": { "types": "./index.d.ts", "import": "./index.js" }, "./browser": { "types": "./index.d.ts", "import": "./index.js" }, "./node": { "types": "./node.d.ts", "import": "./node.js", "require": "./node.cjs" }, "./runtime.js": "./runtime.js" },
-  "files": ["index.js", "index.d.ts", "runtime.js", "node.js", "node.cjs", "node.d.ts", "README.md"],
-  "scripts": { "test": "node --test sdk.node.mjs node-sdk.test.mjs" },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    },
+    "./browser": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    },
+    "./node": {
+      "types": "./node.d.ts",
+      "import": "./node.js",
+      "require": "./node.cjs"
+    },
+    "./runtime.js": "./runtime.js"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "runtime.js",
+    "node.js",
+    "node.cjs",
+    "node.d.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test sdk.node.mjs node-sdk.test.mjs"
+  },
   "license": "MIT"
 }

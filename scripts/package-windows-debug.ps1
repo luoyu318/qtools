@@ -8,10 +8,17 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $metadata = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $version = $metadata.version
+$sourceCommit = (& git -C $root rev-parse HEAD)
+if ($LASTEXITCODE -ne 0) { throw 'Unable to determine the source commit.' }
+$sourceCommit = $sourceCommit.Trim()
+$shortCommit = $sourceCommit.Substring(0, 12)
 $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
-$packageName = "Qtools-$version-debug-win-x64-$timestamp"
+$packageName = "Qtools-$version-debug-$shortCommit-win-x64-$timestamp"
 $buildCommand = 'npm run desktop:build -- --debug --no-bundle'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+
+& node (Join-Path $root 'scripts/versioning.mjs') check
+if ($LASTEXITCODE -ne 0) { throw 'Release component versions are not synchronized.' }
 
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $output = Join-Path $root ".test-data/debug-packages/$packageName"
@@ -27,8 +34,6 @@ if ((Get-Content -LiteralPath (Join-Path $root 'src-tauri/tauri.conf.json') -Raw
 
 Push-Location -LiteralPath $root
 try {
-    $sourceCommit = (git rev-parse HEAD)
-    if ($LASTEXITCODE -ne 0) { throw 'Unable to determine the source commit.' }
     $sourceStatus = @(git status --porcelain --untracked-files=normal)
     if ($LASTEXITCODE -ne 0) { throw 'Unable to determine source status.' }
     $sourceDirty = $sourceStatus.Count -gt 0

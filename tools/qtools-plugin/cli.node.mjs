@@ -14,6 +14,7 @@ import { createHostWatcher, startHost } from './host-dev.mjs';
 import { decodePngScreenshot, findSessionDescriptor, projectKey, safeDescriptor, SessionClient } from './session-client.mjs';
 
 const cli = fileURLToPath(new URL('./bin/qtools-plugin.mjs', import.meta.url));
+const cliMetadata = JSON.parse(await fs.readFile(new URL('./package.json', import.meta.url), 'utf8'));
 const temporary = async (testContext, beforeRemove = async () => {}) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'qtools-plugin-cli-'));
   testContext.after(async () => { await beforeRemove(); await fs.rm(root, { recursive: true, force: true }); });
@@ -444,7 +445,7 @@ test('Node and hybrid templates select v3 and production SDK dependency', async 
     assert.equal(manifest.backend, 'backend/index.mjs');
     assert.equal(Boolean(manifest.entry), template === 'hybrid');
     const metadata = JSON.parse(await fs.readFile(path.join(root, 'package.json')));
-    assert.equal(metadata.dependencies['@qtools/plugin-sdk'], '^0.5.0');
+    assert.equal(metadata.dependencies['@qtools/plugin-sdk'], `^${cliMetadata.dependencies['@qtools/plugin-sdk']}`);
     const backend = await fs.readFile(path.join(root, 'backend/index.mjs'), 'utf8');
     assert.match(backend, /createWriteStream/);
     assert.match(backend, /spawn\(process.execPath/);

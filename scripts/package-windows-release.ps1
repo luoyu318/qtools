@@ -4,7 +4,9 @@ $root = Split-Path $PSScriptRoot -Parent
 Set-Location -LiteralPath $root
 if ((git status --porcelain)) { throw 'Commit release source before packaging.' }
 $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-if ((Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version -ne $version) { throw 'Version mismatch.' }
+if ($version -match '-') { throw 'Stable release packaging requires a stable SemVer; use the debug package flow for candidates.' }
+& node (Join-Path $root 'scripts/versioning.mjs') check
+if ($LASTEXITCODE -ne 0) { throw 'Release component versions are not synchronized.' }
 if ([string]::IsNullOrWhiteSpace($env:QTOOLS_UPDATER_PUBLIC_KEY)) { throw 'Set QTOOLS_UPDATER_PUBLIC_KEY before building; unsigned update clients are disabled.' }
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw 'Output directory already exists; refusing to overwrite.' }

@@ -6,6 +6,8 @@ import { createRequire } from 'node:module';
 // Resolve the declared package rather than a checkout-relative sibling, so
 // init also works when the CLI is installed from its npm tarball.
 const sdkRuntime = createRequire(import.meta.url).resolve('@qtools/plugin-sdk/runtime.js');
+const sdkMetadata = JSON.parse(await fs.readFile(path.join(path.dirname(sdkRuntime), 'package.json'), 'utf8'));
+const cliMetadata = JSON.parse(await fs.readFile(new URL('./package.json', import.meta.url), 'utf8'));
 export async function initProject(target, { id, name, manifestVersion, template = 'ui' } = {}) {
   if (!['ui', 'react', 'vue', 'node', 'hybrid'].includes(template)) throw new Error('template must be ui, react, vue, node or hybrid.');
   const framework = ['react', 'vue'].includes(template);
@@ -158,8 +160,8 @@ qtools.backend.handle('child', async () => {
 qtools.lifecycle.onStop(() => { console.log('Plugin backend stopped'); });
 `;
     const projectPackage = JSON.parse(source['package.json']);
-    projectPackage.dependencies = { '@qtools/plugin-sdk': '^0.5.0' };
-    projectPackage.devDependencies = { 'qtools-plugin': '^0.6.0' };
+    projectPackage.dependencies = { '@qtools/plugin-sdk': `^${sdkMetadata.version}` };
+    projectPackage.devDependencies = { 'qtools-plugin': `^${cliMetadata.version}` };
     projectPackage.scripts = { build: 'qtools-plugin build .', validate: 'qtools-plugin validate .', dev: 'qtools-plugin dev .', pack: 'qtools-plugin pack .' };
     source['package.json'] = JSON.stringify(projectPackage, null, 2) + '\n';
     source['README.md'] = `# ${name || slug}\n\nQtools ${template === 'node' ? 'Node backend' : 'UI and Node backend'} plugin. Install the production SDK and development CLI dependencies on your development machine first. When these packages have not been published to a registry, install the local SDK/CLI tarballs supplied with the Qtools source repository, then run \`npm install\`.\n\nImport this directory in Qtools Settings → Developer Center, then click Run. ${template === 'node' ? 'This template has no UI; inspect its backend lifecycle and output through the project logs. The developer center supplies a development command for starting this backend.' : 'The UI opens in the main launcher window and loads src/index.html directly. Its upper-right header provides reload, developer tools and a separate-window button. Window moves use qtools.state.register to preserve editor state.'} Click the project card to expand or collapse its settings, logs and packaging directly beneath it. Development registration is kept after Qtools restarts. Source, manifest or backend edits reload the development session and reactivate the current command and input; activation handlers should account for repeated side effects.\n\nAfter running in Qtools, CLI and AI agents can attach to the same session with \`qtools-plugin session status --project . --json\`; the CLI never starts another host. Run \`npm run build\`, \`npm run validate\` and \`npm run pack\` before distributing a release. Packaging includes installed production dependencies and omits development settings. Qtools does not install dependencies or run install scripts on the user machine. The CLI's plain \`dev\` command is a browser preview with mock APIs; use the desktop developer center for real Qtools and Node APIs.\n`;

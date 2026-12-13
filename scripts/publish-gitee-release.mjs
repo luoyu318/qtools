@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import semver from 'semver';
 
 const root = path.resolve(import.meta.dirname, '..');
 const directory = path.resolve(process.argv[2] || '');
@@ -12,6 +13,8 @@ if (!token || !process.argv[2]) throw new Error('Set GITEE_ACCESS_TOKEN and pass
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const readJson = async file => JSON.parse((await fs.readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
 const { version } = await readJson(path.join(root, 'package.json'));
+if (semver.prerelease(version)) throw new Error('Stable publishing cannot use a prerelease version.');
+execFileSync(process.execPath, ['scripts/versioning.mjs', 'check'], { cwd: root, stdio: 'inherit', windowsHide: true });
 const info = await readJson(path.join(directory, 'build-info.json'));
 const tag = `v${version}`;
 const commit = git('rev-parse', 'HEAD');
