@@ -14,7 +14,8 @@ const packageJson = JSON.parse(await fs.readFile(path.join(root, 'package.json')
 const version = packageJson.version;
 if (semver.prerelease(version)) throw new Error('Stable update manifests cannot be generated from a prerelease version.');
 execFileSync(process.execPath, ['scripts/versioning.mjs', 'check'], { cwd: root, stdio: 'inherit', windowsHide: true });
-const info = JSON.parse(await fs.readFile(path.join(releaseDir, 'build-info.json'), 'utf8'));
+const infoText = await fs.readFile(path.join(releaseDir, 'build-info.json'), 'utf8');
+const info = JSON.parse(infoText.replace(/^\uFEFF/, ''));
 if (info.version !== version) throw new Error(`build-info version ${info.version} does not match ${version}.`);
 
 const names = {

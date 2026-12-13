@@ -1,6 +1,6 @@
 # 工具链与清单
 
-本快照核对 Qtools、SDK 与 CLI 当前统一为 0.7.0；宿主提供 Node 24.13.0，开发 CLI 需要 Node >=20。技能附带 `assets/tooling/qtools-plugin-sdk-0.7.0.tgz` 和 `assets/tooling/qtools-plugin-0.7.0.tgz`，版本与 SHA-256 见 [分发清单](../assets/tooling/bundle.json)。平台组件按统一版本同步；插件清单中的最低宿主兼容版本按实际 API 单独填写。不要假定这些包已在公共 registry 发布。
+本快照核对 Qtools、SDK 与 CLI 当前统一为 0.7.1；宿主提供 Node 24.13.0，开发 CLI 需要 Node >=20。技能附带 `assets/tooling/qtools-plugin-sdk-0.7.1.tgz` 和 `assets/tooling/qtools-plugin-0.7.1.tgz`，版本与 SHA-256 见 [分发清单](../assets/tooling/bundle.json)。平台组件按统一版本同步；插件清单中的最低宿主兼容版本按实际 API 单独填写。不要假定这些包已在公共 registry 发布。
 
 既有 Qtools-Plugins 七款 UI 插件仍使用 manifest v2、协议 `qtools.plugin/2`、本地 0.2.0 SDK/CLI，最低宿主 `>=0.2.0, <1.0.0`。维护时使用项目自己的 lockfile、tooling 和脚本。新建面向 0.4.x 的插件使用下面的 v3 工具链；需要旧宿主支持时先确认真实能力，不擅自提高最低版本。
 
@@ -22,8 +22,8 @@ npm run plugin -- init ..\my-plugin --template hybrid --id dev.example.my-plugin
 $skillRoot = (Resolve-Path './qtools-plugin-dev').Path
 $toolRoot = Join-Path (Get-Location) 'qtools-dev-tools'
 $projectRoot = Join-Path (Get-Location) 'my-plugin'
-$sdkPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-sdk-0.7.0.tgz').Replace('\', '/')
-$cliPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-0.7.0.tgz').Replace('\', '/')
+$sdkPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-sdk-0.7.1.tgz').Replace('\', '/')
+$cliPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-0.7.1.tgz').Replace('\', '/')
 npm install --prefix "$toolRoot" --ignore-scripts --no-audit --no-fund "$sdkPackage" "$cliPackage"
 $pluginCli = Join-Path $toolRoot 'node_modules/qtools-plugin/bin/qtools-plugin.mjs'
 node "$pluginCli" init "$projectRoot" --template hybrid --id dev.example.my-plugin
@@ -31,7 +31,7 @@ node "$pluginCli" init "$projectRoot" --template hybrid --id dev.example.my-plug
 # 源码包自带工具包，以相对 file: 依赖移交。
 New-Item -ItemType Directory -Force (Join-Path $projectRoot 'tooling') | Out-Null
 Copy-Item -LiteralPath $sdkPackage, $cliPackage -Destination (Join-Path $projectRoot 'tooling')
-npm --prefix "$projectRoot" pkg set "dependencies.@qtools/plugin-sdk=file:tooling/qtools-plugin-sdk-0.7.0.tgz" "devDependencies.qtools-plugin=file:tooling/qtools-plugin-0.7.0.tgz"
+npm --prefix "$projectRoot" pkg set "dependencies.@qtools/plugin-sdk=file:tooling/qtools-plugin-sdk-0.7.1.tgz" "devDependencies.qtools-plugin=file:tooling/qtools-plugin-0.7.1.tgz"
 npm --prefix "$projectRoot" pkg set "scripts.build=qtools-plugin build ." "scripts.validate=qtools-plugin validate . --host-version 0.4.2" "scripts.dev=qtools-plugin dev ." "scripts.pack=qtools-plugin pack . --host-version 0.4.2"
 npm install --prefix "$projectRoot" --ignore-scripts --no-audit --no-fund
 npm run --prefix "$projectRoot" build

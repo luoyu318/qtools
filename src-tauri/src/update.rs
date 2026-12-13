@@ -1054,13 +1054,25 @@ async fn fetch_stable_manifest() -> Result<Value, UpdateError> {
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
-    if !content_type.to_ascii_lowercase().contains("json") {
+    if !is_manifest_json_content_type(content_type) {
         return Err(UpdateError::InvalidManifest(
             "更新源未返回 JSON，可能是错误页面或登录页".into(),
         ));
     }
     let bytes = read_response_limited(response, MAX_MANIFEST_BYTES as u64, None).await?;
     serde_json::from_slice(&bytes).map_err(UpdateError::Json)
+}
+
+fn is_manifest_json_content_type(content_type: &str) -> bool {
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    media_type == "application/json"
+        || media_type == "text/plain"
+        || (media_type.starts_with("application/") && media_type.ends_with("+json"))
 }
 
 fn secure_http_client() -> Result<reqwest::Client, UpdateError> {
@@ -2087,6 +2099,16 @@ fn wait_for_process(pid: u32, timeout: std::time::Duration) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_gitee_raw_plain_text_manifest_content_type() {
+        assert!(is_manifest_json_content_type("text/plain; charset=utf-8"));
+        assert!(is_manifest_json_content_type("application/json"));
+        assert!(is_manifest_json_content_type("application/vnd.qtools+json"));
+        assert!(!is_manifest_json_content_type("text/html; charset=utf-8"));
+        assert!(!is_manifest_json_content_type("application/octet-stream"));
+        assert!(!is_manifest_json_content_type(""));
+    }
 
     fn fixture_journal(
         root: &Path,

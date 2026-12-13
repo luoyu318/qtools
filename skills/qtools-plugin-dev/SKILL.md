@@ -2,14 +2,14 @@
 name: qtools-plugin-dev
 description: "开发、维护、调试和打包 Qtools 的 UI、Node 与混合 .qplugin 插件，使用随附 SDK/CLI 和真实宿主合同。适用于插件交付；不用于 Qtools 宿主平台开发。"
 metadata:
-  qtools-version: "0.7.0"
-  sdk-version: "0.7.0"
-  tooling-version: "0.7.0"
+  qtools-version: "0.7.1"
+  sdk-version: "0.7.1"
+  tooling-version: "0.7.1"
 ---
 
 # Qtools 插件开发
 
-交付可维护源码、可安装的 `.qplugin` 和实际验证记录。本技能核对 Qtools 当前开发源码，应用、SDK 与 CLI 版本均为 0.7.0。开发者中心和源码会话属于当前开发版本，已发布的 0.4.1 不包含这些入口。完整目录附带可独立使用的 SDK/CLI 工具包。
+交付可维护源码、可安装的 `.qplugin` 和实际验证记录。本技能核对 Qtools 当前开发源码，应用、SDK 与 CLI 版本均为 0.7.1。开发者中心和源码会话属于当前开发版本，已发布的 0.4.1 不包含这些入口。完整目录附带可独立使用的 SDK/CLI 工具包。
 
 ## 开始工作
 
