@@ -1,6 +1,6 @@
 # 宿主与 Node API
 
-本页面向 Qtools 当前开发源码 / SDK 0.7.0-rc.1。精确接口见 [UI 类型](sdk-api.d.ts) 和 [Node 类型](node-api.d.ts)。正式插件和静态源码 UI 在 `sandbox="allow-scripts"` 的隔离 iframe 中运行，不带 allow-same-origin，不依赖 localStorage、父页面 DOM、Tauri、CDN、直接 fetch/WebSocket。UI 业务联网用 SDK，完整 Node 功能放后台。
+本页面向 Qtools 当前开发源码 / SDK 0.7.0。精确接口见 [UI 类型](sdk-api.d.ts) 和 [Node 类型](node-api.d.ts)。正式插件和静态源码 UI 在 `sandbox="allow-scripts"` 的隔离 iframe 中运行，不带 allow-same-origin，不依赖 localStorage、父页面 DOM、Tauri、CDN、直接 fetch/WebSocket。UI 业务联网用 SDK，完整 Node 功能放后台。
 
 本地开发服务模式为框架资源与 HMR 提供回环 HTTP/WebSocket 代理，并允许该开发 iframe 保持自己的来源。它只用于开发者中心登记的回环服务，不改变正式安装包的 UI 边界，也不提供 Node、Tauri 或宿主 DOM 访问。发布前仍需构建 dist 并在真实宿主安装验证。
 
