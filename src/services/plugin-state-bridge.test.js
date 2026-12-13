@@ -29,14 +29,14 @@ function fakePort() {
   };
 }
 
-function bridge(html = '', connect = true, escapeToHost = false) {
+function bridge(html = '', connect = true, escapeToHost = false, developmentConsole = false, restoreWindowFrame = false) {
   const window = new Window();
   windows.push(window);
   const document = window.document;
   document.body.innerHTML = html;
   vm.runInNewContext(source, { window, document, TextEncoder, queueMicrotask, setTimeout, clearTimeout });
   const sendInit = (type, port, sourceWindow = window.parent) => {
-    window.dispatchEvent(new window.MessageEvent('message', { source: sourceWindow, data: { type, escapeToHost }, ports: [port] }));
+    window.dispatchEvent(new window.MessageEvent('message', { source: sourceWindow, data: { type, escapeToHost, developmentConsole, restoreWindowFrame }, ports: [port] }));
   };
   const statePort = fakePort();
   if (connect) sendInit('qtools:state-init', statePort);
@@ -62,6 +62,34 @@ afterEach(() => {
 });
 
 describe('sandboxed plugin form-state bridge', () => {
+  it('relays the frame recovery shortcut only when the detached host enables it', () => {
+    for (const enabled of [false, true]) {
+      const context = bridge('<input>', true, false, false, enabled);
+      const input = context.document.querySelector('input');
+      let pluginKeys = 0;
+      input.addEventListener('keydown', () => { pluginKeys++; });
+      const event = new context.window.KeyboardEvent('keydown', {
+        key: 'F12', ctrlKey: true, altKey: true, shiftKey: true, bubbles: true, cancelable: true,
+      });
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(enabled);
+      expect(pluginKeys).toBe(enabled ? 0 : 1);
+      expect(context.statePort.replies).toEqual(enabled ? [{ event: 'runtime.restore-window-frame' }] : []);
+    }
+  });
+
+  it('leaves ordinary debugger keys and composition untouched during frame recovery', () => {
+    const context = bridge('<input>', true, false, false, true);
+    for (const options of [{ shiftKey: false }, { altKey: false }, { ctrlKey: false }, { isComposing: true }, { keyCode: 229 }]) {
+      const event = new context.window.KeyboardEvent('keydown', {
+        key: 'F12', ctrlKey: true, altKey: true, shiftKey: true, bubbles: true, cancelable: true, ...options,
+      });
+      context.document.querySelector('input').dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(context.statePort.replies).toEqual([]);
+  });
+
   it('relays Escape from a focused embedded plugin control before plugin handlers can swallow it', () => {
     const context = bridge('<textarea id="editor">draft</textarea>', true, true);
     const editor = context.document.querySelector('#editor');
@@ -154,6 +182,30 @@ describe('sandboxed plugin form-state bridge', () => {
     expect(JSON.stringify(reports)).not.toMatch(/secret|password|private body|localhost/);
     for (let count = 0; count < 100; count++) context.window.console.log('ignored');
     expect(context.statePort.replies.filter(reply => reply.event === 'runtime.report').length).toBe(30);
+  });
+
+  it('includes bounded console text only when the host enables source development logging', () => {
+    const context = bridge('', true, false, true);
+    const cyclic = { value: 42 }; cyclic.self = cyclic;
+    context.window.console.info('source log', cyclic, 9n);
+    context.window.console.warn('x'.repeat(8000));
+    context.window.dispatchEvent(new context.window.ErrorEvent('error', { error: new TypeError('source failure'), filename: 'plugin.js' }));
+    const reports = context.statePort.replies.filter(reply => reply.event === 'runtime.report');
+    expect(reports[0].payload.developmentMessage).toContain('source log {"value":42,"self":"[circular]"} "9"');
+    expect(reports[1].payload.developmentMessage).toHaveLength(4096);
+    expect(reports[2].payload.developmentMessage).toContain('source failure');
+  });
+
+  it('routes developer shortcuts from inside the frame only for source projects', () => {
+    for (const enabled of [false, true]) {
+      const context = bridge('', true, false, enabled);
+      for (const key of [new context.window.KeyboardEvent('keydown', { key: 'r', ctrlKey: true, cancelable: true }),
+        new context.window.KeyboardEvent('keydown', { key: 'I', ctrlKey: true, shiftKey: true, cancelable: true })]) {
+        context.window.dispatchEvent(key);
+        expect(key.defaultPrevented).toBe(enabled);
+      }
+      expect(context.statePort.replies).toEqual(enabled ? [{ event: 'runtime.development-reload' }, { event: 'runtime.development-debug' }] : []);
+    }
   });
 
   it('accepts v2 activation before restoring state', async () => {

@@ -4,16 +4,19 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { crc32, createZip, validateArchive, validateManifest, pack, readProject, packagePath, V1_PERMISSIONS, V2_PERMISSIONS } from './lib.mjs';
+import { crc32, createZip, validateArchive, validateManifest, splitSourceManifest, pack, readProject, packagePath, V1_PERMISSIONS, V2_PERMISSIONS } from './lib.mjs';
 import { initProject } from './templates.mjs';
 import { createDevServer } from './dev.mjs';
+import { createHostWatcher, startHost } from './host-dev.mjs';
+import { decodePngScreenshot, findSessionDescriptor, projectKey, safeDescriptor, SessionClient } from './session-client.mjs';
 
 const cli = fileURLToPath(new URL('./bin/qtools-plugin.mjs', import.meta.url));
-const temporary = async testContext => {
+const temporary = async (testContext, beforeRemove = async () => {}) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'qtools-plugin-cli-'));
-  testContext.after(() => fs.rm(root, { recursive: true, force: true }));
+  testContext.after(async () => { await beforeRemove(); await fs.rm(root, { recursive: true, force: true }); });
   return root;
 };
 async function execute(args, cwd) {
@@ -42,6 +45,120 @@ test('fresh template supports build, test, validate and deterministic packaging'
   await fs.rm(path.join(root, 'dist'), { recursive: true });
   assert.equal((await execute(['pack', root, '--out', path.join(root, 'rebuilt.qplugin')])).code, 0);
   assert.equal((await execute(['init', root])).code, 1);
+});
+
+test('desktop development requires an active ordinary host and rejects the removed executable override', async t => {
+  const root = await temporary(t);
+  await assert.rejects(startHost(root), /Import this directory.*Developer Center and click Run/);
+  const result = await execute(['dev', root, '--host', '--once'], root);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /No active Qtools developer session/);
+  assert.equal(await fs.stat(path.join(root, '.qtools')).catch(() => null), null);
+  const removed = await execute(['dev', root, '--host', '--host-path', 'unused.exe'], root);
+  assert.equal(removed.code, 1);
+  assert.match(removed.stderr, /Unknown option --host-path/);
+});
+
+test('independent-window declarations preserve optional host/custom selection and enforce dimension contracts', () => {
+  const base = { manifestVersion: 3, id: 'dev.example.window-panel', name: 'Window panel', version: '1.0.0', engines: { qtools: '>=0.4.2, <1.0.0' }, entry: 'dist/index.html', contributes: { commands: [{ id: 'main', title: 'Window', keywords: ['window'] }] } };
+  const files = new Set(['dist/index.html', 'backend/index.mjs']);
+  const valid = [
+    {}, { frame: 'host' }, { frame: 'host', minWidth: 520, minHeight: 380, width: 520, height: 380 },
+    { frame: 'custom', width: 64, height: 64, minWidth: 64, minHeight: 64, maxWidth: 8192, maxHeight: 8192 },
+    { frame: 'custom', width: 720, height: 600, minWidth: 300, minHeight: 200, maxWidth: 1600, maxHeight: 1200, resizable: true, maximizable: false, transparent: true, shadow: false, position: 'remember' },
+    { frame: 'custom', minWidth: 1200, minHeight: 900, position: 'center' },
+  ];
+  assert.equal(validateManifest(structuredClone(base), files).window, undefined);
+  for (const window of valid) {
+    const manifest = { ...structuredClone(base), window };
+    assert.deepEqual(validateManifest(manifest, files).window, window);
+    const legacy = { ...manifest, manifestVersion: 2 };
+    assert.deepEqual(validateManifest(legacy, files).window, window);
+  }
+  for (const window of [null, [], true, { unknown: true }, { frame: null }, { frame: 'native' }, { position: 'mouse' },
+    { resizable: 'true' }, { maximizable: null }, { transparent: 1 }, { shadow: 'false' },
+    { width: 0 }, { width: '720' }, { height: Infinity }, { maxHeight: NaN }, { minWidth: -1 },
+    { frame: 'host', minWidth: 519 }, { frame: 'host', height: 379 }, { frame: 'custom', width: 63 }, { frame: 'custom', width: 8193 },
+    { frame: 'custom', minWidth: 600, maxWidth: 500 }, { frame: 'custom', width: 400, minWidth: 500 },
+    { frame: 'custom', height: 601, maxHeight: 600 }]) {
+    assert.throws(() => validateManifest({ ...structuredClone(base), window }, files), /window/, JSON.stringify(window));
+  }
+  assert.throws(() => validateManifest({ ...base, manifestVersion: 1, window: {} }, files), /v2\/v3 UI/);
+  assert.throws(() => validateManifest({ ...base, entry: undefined, backend: 'backend/index.mjs', window: {} }, files), /v2\/v3 UI/);
+  assert.throws(() => validateManifest({ ...base, window: {} }, files, '0.4.1'), /requires Qtools/);
+});
+
+test('window and native-drop example packs with its declared minimum host and keeps source-only settings out', async t => {
+  const root = await temporary(t);
+  const example = fileURLToPath(new URL('../../plugins/window-drop-panel/', import.meta.url));
+  const result = await pack(example, { output: path.join(root, 'window-drop-panel.qplugin'), hostVersion: '0.4.2' });
+  const bytes = await fs.readFile(result.output);
+  const archive = validateArchive(bytes, '0.4.2');
+  assert.equal(archive.manifest.window.frame, 'custom');
+  assert.equal(archive.manifest.window.transparent, true);
+  assert.equal('development' in archive.manifest, false);
+  assert.ok(archive.files.some(item => item.path === 'dist/qtools-sdk.js'));
+  const script = archive.files.find(item => item.path === 'dist/plugin.js').data.toString();
+  assert.match(script, /onFileDragDrop/);
+  assert.match(script, /getBoundingClientRect/);
+  assert.throws(() => validateArchive(bytes, '0.4.1'), /requires Qtools/);
+});
+
+test('source-only development entries are checked and omitted from release archives', async t => {
+  const root = await temporary(t);
+  await initProject(root, { id: 'dev.example.source-entry' });
+  const manifestFile = path.join(root, 'manifest.json');
+  const sourceText = await fs.readFile(manifestFile, 'utf8');
+  const source = JSON.parse(sourceText);
+  assert.equal(source.development.entry, 'src/index.html');
+
+  const project = await readProject(root);
+  assert.deepEqual(project.development, { entry: 'src/index.html' });
+  assert.equal('development' in project.manifest, false);
+  const releaseManifest = JSON.parse(project.files.find(file => file.path === 'manifest.json').data);
+  assert.equal('development' in releaseManifest, false);
+  const packaged = await pack(root);
+  assert.equal('development' in validateArchive(await fs.readFile(packaged.output)).manifest, false);
+  assert.equal(await fs.readFile(manifestFile, 'utf8'), sourceText);
+
+  for (const entry of ['http://127.0.0.1:5173/', 'http://localhost:4173/editor', 'http://[::1]:5173/']) {
+    assert.deepEqual(splitSourceManifest({ ...source, development: { entry } }).development, { entry });
+  }
+  for (const development of [null, {}, { entry: '../outside.html' }, { entry: 'src/main.js' },
+    { entry: 'http://example.com/' }, { entry: 'https://127.0.0.1/' }, { entry: 'http://user@localhost/' },
+    { entry: 'http://localhost/#secret' }, { entry: 'src/index.html', command: 'arbitrary' }]) {
+    await fs.writeFile(manifestFile, JSON.stringify({ ...source, development }));
+    await assert.rejects(readProject(root, { buildSource: false }));
+  }
+  const rawArchive = createZip(project.files.map(file => file.path === 'manifest.json' ? { ...file, data: Buffer.from(sourceText) } : file));
+  assert.throws(() => validateArchive(rawArchive), /unknown field development/);
+});
+
+test('React and Vue templates initialize before dependency installation and separate development from release builds', async t => {
+  for (const template of ['react', 'vue']) {
+    await t.test(template, async child => {
+      const root = await temporary(child);
+      const initialized = await execute(['init', root, '--template', template, '--id', `dev.example.${template}-starter`]);
+      assert.equal(initialized.code, 0, initialized.stderr);
+      const source = JSON.parse(await fs.readFile(path.join(root, 'manifest.json'), 'utf8'));
+      assert.equal(source.entry, 'dist/index.html');
+      assert.equal(source.development.entry, 'http://127.0.0.1:5173/');
+      assert.equal(await fs.stat(path.join(root, 'dist')).then(() => true).catch(() => false), false);
+      assert.ok((await fs.readFile(path.join(root, 'public/qtools-sdk.js'), 'utf8')).includes('createQtools'));
+      const metadata = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
+      assert.equal(metadata.qtools.build, 'npm run build');
+      assert.equal(metadata.scripts.dev, 'vite --host 127.0.0.1');
+      assert.equal(metadata.scripts.build, 'vite build');
+      assert.ok(metadata.devDependencies[`@vitejs/plugin-${template}`]);
+      assert.ok(metadata.dependencies[template]);
+      const app = await fs.readFile(path.join(root, template === 'react' ? 'src/App.jsx' : 'src/App.vue'), 'utf8');
+      assert.match(app, /host\.activate/);
+      assert.match(app, /qtools\.storage\.set/);
+      assert.match(app, /qtools\.state\.register/);
+      assert.equal((await execute(['test', root])).code, 0);
+      assert.equal((await execute(['init', root, '--template', template])).code, 1);
+    });
+  }
 });
 
 test('custom plugin icons survive source builds and archive validation in both manifest versions', async t => {
@@ -136,6 +253,7 @@ test('path selection declarations survive v2 and v3 package validation and are r
     manifest.manifestVersion = 1;
     manifest.permissions = [declaration];
     delete manifest.data;
+    delete manifest.development;
     await fs.writeFile(manifestPath, JSON.stringify(manifest));
 
     const bytes = createZip([
@@ -326,7 +444,7 @@ test('Node and hybrid templates select v3 and production SDK dependency', async 
     assert.equal(manifest.backend, 'backend/index.mjs');
     assert.equal(Boolean(manifest.entry), template === 'hybrid');
     const metadata = JSON.parse(await fs.readFile(path.join(root, 'package.json')));
-    assert.equal(metadata.dependencies['@qtools/plugin-sdk'], '^0.4.0');
+    assert.equal(metadata.dependencies['@qtools/plugin-sdk'], '^0.5.0');
     const backend = await fs.readFile(path.join(root, 'backend/index.mjs'), 'utf8');
     assert.match(backend, /createWriteStream/);
     assert.match(backend, /spawn\(process.execPath/);
@@ -340,4 +458,320 @@ test('UI templates negotiate the protocol for their selected manifest version', 
     const script = await fs.readFile(path.join(root, 'src/plugin.js'), 'utf8');
     assert.match(script, new RegExp(`protocol: 'qtools\\.plugin/${manifestVersion}'`));
   }
+});
+
+test('session client reads only its protected Qtools profile token and authenticates each request', async t => {
+  const root = await temporary(t);
+  const previousLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = path.join(root, 'local');
+  t.after(() => { if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = previousLocalAppData; });
+  const projectRoot = path.join(root, 'project');
+  await fs.mkdir(projectRoot, { recursive: true });
+  const profileRoot = path.join(process.env.LOCALAPPDATA, 'Qtools', 'developer', 'projects', projectKey(projectRoot));
+  await fs.mkdir(profileRoot, { recursive: true });
+  const token = 'test-session-secret';
+  const tokenPath = path.join(profileRoot, 'token.txt');
+  await fs.writeFile(tokenPath, token);
+  const sessionId = 'dev-0123456789abcdef01234567';
+  const pipe = process.platform === 'win32' ? `\\\\.\\pipe\\qtools-dev-${sessionId}` : path.join(profileRoot, 'session.sock');
+  const received = [];
+  const sockets = new Set();
+  const server = net.createServer(socket => {
+    sockets.add(socket); socket.once('close', () => sockets.delete(socket));
+    socket.setEncoding('utf8'); let buffer = '';
+    socket.on('data', chunk => {
+      buffer += chunk;
+      for (let index = buffer.indexOf('\n'); index >= 0; index = buffer.indexOf('\n')) {
+        const request = JSON.parse(buffer.slice(0, index)); buffer = buffer.slice(index + 1); received.push(request);
+        const response = JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { state: 'project.loaded', generation: 7 } }) + '\n';
+        socket.write(response.slice(0, 12)); setTimeout(() => { socket.end(response.slice(12)); }, 2);
+      }
+    });
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(pipe, resolve); });
+  t.after(() => { for (const socket of sockets) socket.destroy(); return new Promise(resolve => server.close(resolve)); });
+  const descriptor = { protocolVersion: 1, sessionId, pid: process.pid, processStartTime: Date.now(), projectRoot, profileRoot, tokenPath, pipe };
+  const descriptorFile = path.join(descriptor.projectRoot, '.qtools', 'dev', 'session.json');
+  await fs.mkdir(path.dirname(descriptorFile), { recursive: true });
+  await fs.writeFile(descriptorFile, JSON.stringify(descriptor));
+  assert.equal((await findSessionDescriptor({ projectRoot: descriptor.projectRoot })).sessionId, descriptor.sessionId);
+  const client = await SessionClient.fromDescriptor(descriptor);
+  await client.connect();
+  assert.deepEqual(await client.request('status'), { state: 'project.loaded', generation: 7 });
+  assert.equal(received[0].auth, token);
+  assert.equal(received[0].method, 'status');
+  assert.equal(JSON.stringify(safeDescriptor(descriptor)).includes(token), false);
+  assert.equal(JSON.stringify(safeDescriptor(descriptor)).includes('tokenPath'), false);
+  await client.close();
+});
+
+test('session descriptor cannot direct token reads outside the current user Qtools profile', async t => {
+  const root = await temporary(t);
+  const previousLocalAppData = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = path.join(root, 'local');
+  t.after(() => { if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = previousLocalAppData; });
+  await fs.mkdir(path.join(process.env.LOCALAPPDATA, 'Qtools', 'developer', 'projects'), { recursive: true });
+  const profileRoot = path.join(root, 'untrusted', 'profile');
+  await fs.mkdir(profileRoot, { recursive: true });
+  await fs.writeFile(path.join(profileRoot, 'token.txt'), 'secret');
+  const descriptor = { sessionId: 'dev-0123456789abcdef01234567', projectRoot: path.join(root, 'project'), profileRoot, tokenPath: path.join(profileRoot, 'token.txt'), pipe: process.platform === 'win32' ? '\\\\.\\pipe\\qtools-dev-dev-0123456789abcdef01234567' : path.join(root, 'pipe') };
+  await assert.rejects(SessionClient.fromDescriptor(descriptor), /outside the Qtools developer/);
+});
+
+test('same-ID source projects discover only their own runtime session and preserve both identities', async t => {
+  const root = await temporary(t);
+  const sourcePluginId = 'dev.example.same-source';
+  const descriptors = await Promise.all(['first', 'second'].map(async (directory, index) => {
+    const projectRoot = path.join(root, directory);
+    await fs.mkdir(projectRoot, { recursive: true });
+    const sessionId = `dev-${String(index + 1).repeat(24)}`;
+    const profileRoot = path.join(root, 'profiles', projectKey(projectRoot));
+    const descriptor = {
+      protocolVersion: 1, sessionId, pid: process.pid, processStartTime: Date.now(),
+      projectRoot, profileRoot, tokenPath: path.join(profileRoot, 'token.txt'),
+      pipe: process.platform === 'win32' ? `\\\\.\\pipe\\qtools-dev-${sessionId}` : path.join(profileRoot, 'session.sock'),
+      pluginId: `dev.qtools.local.${projectKey(projectRoot)}`, sourcePluginId,
+    };
+    const descriptorFile = path.join(projectRoot, '.qtools', 'dev', 'session.json');
+    await fs.mkdir(path.dirname(descriptorFile), { recursive: true });
+    await fs.writeFile(descriptorFile, JSON.stringify(descriptor));
+    return { descriptor, descriptorFile };
+  }));
+  for (const { descriptor } of descriptors) {
+    const discovered = await findSessionDescriptor({ projectRoot: descriptor.projectRoot });
+    assert.equal(discovered.sessionId, descriptor.sessionId);
+    assert.equal(discovered.pluginId, descriptor.pluginId);
+    assert.equal(discovered.sourcePluginId, sourcePluginId);
+    assert.equal(safeDescriptor(discovered).pluginId, descriptor.pluginId);
+    assert.equal(safeDescriptor(discovered).sourcePluginId, sourcePluginId);
+  }
+  await fs.writeFile(descriptors[1].descriptorFile, JSON.stringify(descriptors[0].descriptor));
+  assert.equal(await findSessionDescriptor({ projectRoot: descriptors[1].descriptor.projectRoot }), null);
+  assert.equal((await findSessionDescriptor({ projectRoot: descriptors[0].descriptor.projectRoot })).sessionId, descriptors[0].descriptor.sessionId);
+});
+
+test('PNG screenshot payloads are validated before writing and preserve their bytes', async () => {
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2, 3]);
+  assert.deepEqual(decodePngScreenshot({ mimeType: 'image/png', data: png.toString('base64') }), png);
+  assert.throws(() => decodePngScreenshot({ mimeType: 'image/jpeg', data: png.toString('base64') }), /invalid or oversized PNG/);
+  assert.throws(() => decodePngScreenshot({ mimeType: 'image/png', data: Buffer.from('not png').toString('base64') }), /invalid or oversized PNG/);
+});
+
+test('session screenshot writes the host PNG to --out and reports only the saved path', async t => {
+  const root = await temporary(t);
+  const previousLocalAppData = process.env.LOCALAPPDATA;
+  const localAppData = path.join(root, 'local');
+  const projectRoot = path.join(root, 'project');
+  const sessionId = 'dev-0123456789abcdef01234567';
+  const profileRoot = path.join(localAppData, 'Qtools', 'developer', 'projects', projectKey(projectRoot));
+  const tokenPath = path.join(profileRoot, 'token.txt');
+  const pipe = process.platform === 'win32' ? `\\\\.\\pipe\\qtools-dev-${sessionId}` : path.join(profileRoot, 'session.sock');
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 9, 8, 7]);
+  process.env.LOCALAPPDATA = localAppData;
+  t.after(() => { if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = previousLocalAppData; });
+  await fs.mkdir(profileRoot, { recursive: true });
+  await fs.mkdir(projectRoot, { recursive: true });
+  await fs.writeFile(tokenPath, 'screenshot-test-token');
+  const server = net.createServer(socket => {
+    socket.setEncoding('utf8'); let buffer = '';
+    socket.on('data', chunk => {
+      buffer += chunk;
+      for (let index = buffer.indexOf('\n'); index >= 0; index = buffer.indexOf('\n')) {
+        const request = JSON.parse(buffer.slice(0, index)); buffer = buffer.slice(index + 1);
+        const result = request.method === 'status'
+          ? { generation: 4, activeView: { viewId: 'view-4' }, state: 'ready', viewReady: true, runtimeReady: true, manifest: { entry: 'dist/index.html' } }
+          : { mimeType: 'image/png', data: png.toString('base64') };
+        socket.write(`${JSON.stringify({ jsonrpc: '2.0', id: request.id, result })}\n`);
+      }
+    });
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(pipe, resolve); });
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const descriptor = { protocolVersion: 1, sessionId, pid: process.pid, processStartTime: Date.now(), projectRoot, profileRoot, tokenPath, pipe };
+  const descriptorFile = path.join(projectRoot, '.qtools', 'dev', 'session.json');
+  await fs.mkdir(path.dirname(descriptorFile), { recursive: true });
+  await fs.writeFile(descriptorFile, JSON.stringify(descriptor));
+  const output = path.join(root, 'artifacts', 'view.png');
+  const child = spawn(process.execPath, [cli, 'session', 'screenshot', '--project', projectRoot, '--out', output, '--json'], { cwd: root, windowsHide: true, env: { ...process.env, LOCALAPPDATA: localAppData } });
+  let stdout = ''; let stderr = '';
+  child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
+  const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(await fs.readFile(output), png);
+  const result = JSON.parse(stdout);
+  assert.equal(result.path, output);
+  assert.equal(result.bytes, png.length);
+  assert.equal('data' in result, false);
+});
+
+test('real-host watcher commits immutable generations, preserves last success on build error and never replays commands', async t => {
+  let watcher;
+  const root = await temporary(t, () => watcher?.close()); await initProject(root);
+  const events = []; const calls = [];
+  let generation = 0;
+  const connection = {
+    descriptor: { protocolVersion: 1, sessionId: 'watcher-test', projectRoot: root, profileRoot: path.join(root, '.profile'), pipe: 'pipe' },
+    client: { async request(method, params) { calls.push({ method, params }); if (method === 'load') return { generation: ++generation, manifest: { id: 'dev.example.test' } }; if (method === 'stop') return { stopped: true }; return { generation }; }, async close() {} },
+  };
+  watcher = await createHostWatcher(root, { connection, watchIntervalMs: 35, onResult: event => events.push(event), log() {} });
+  const waitFor = async predicate => {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) { const found = events.find(predicate); if (found) return found; await new Promise(resolve => setTimeout(resolve, 20)); }
+    assert.fail(`Timed out waiting for host watcher event: ${JSON.stringify(events)}`);
+  };
+  assert.equal(watcher.generation(), 1);
+  assert.equal(events[0].state, 'project.loaded');
+  assert.equal('pluginId' in events[0], false);
+  assert.equal('sourcePluginId' in events[0], false);
+  const validManifest = await fs.readFile(path.join(root, 'manifest.json'), 'utf8');
+  await fs.writeFile(path.join(root, 'manifest.json'), '{broken');
+  const failed = await waitFor(event => event.event === 'build.failed');
+  assert.equal(failed.generation, 1);
+  assert.equal(watcher.generation(), 1);
+  assert.equal(calls.filter(call => call.method === 'load').length, 1);
+  const diagnostic = calls.find(call => call.method === 'log');
+  assert.equal(diagnostic?.params.source, 'build');
+  assert.equal(diagnostic?.params.level, 'error');
+  assert.equal(diagnostic?.params.message, failed.message);
+  await fs.writeFile(path.join(root, 'manifest.json'), validManifest);
+  await waitFor(event => event.event === 'project.loaded' && event.generation === 2);
+  assert.deepEqual(calls.map(call => call.method), ['load', 'log', 'load']);
+  assert.ok(calls.every(call => call.method !== 'run'));
+  const firstPackage = calls[0].params.packagePath; const secondPackage = calls[2].params.packagePath;
+  assert.notEqual(firstPackage, secondPackage);
+  assert.ok((await fs.stat(firstPackage)).size > 0);
+  assert.ok((await fs.stat(secondPackage)).size > 0);
+});
+
+test('source-capable desktop sessions mount once and observe host reloads without packaging or duplicating the watcher', async t => {
+  let watcher;
+  const root = await temporary(t, () => watcher?.close());
+  await initProject(root, { id: 'dev.example.source' });
+  const sourceManifest = await fs.readFile(path.join(root, 'manifest.json'), 'utf8');
+  const identity = { pluginId: `dev.qtools.local.${projectKey(root)}`, sourcePluginId: 'dev.example.source' };
+  const calls = []; const events = [];
+  let generation = 3;
+  const connection = {
+    descriptor: { projectRoot: root, capabilities: ['load-source', 'status'], sessionId: 'source-session', ...identity },
+    client: {
+      async request(method, params) { calls.push({ method, params }); return { generation, state: 'ready', ...identity, manifest: { id: identity.pluginId } }; },
+      async close() {},
+    },
+  };
+  watcher = await createHostWatcher(root, {
+    connection, watchIntervalMs: 25, onResult: event => events.push(event), log() {},
+    async packProject() { assert.fail('Source sessions must not package a release.'); },
+  });
+  assert.deepEqual(calls[0], { method: 'load-source', params: { projectRoot: root } });
+  assert.equal(watcher.generation(), 3);
+  await fs.appendFile(path.join(root, 'src/plugin.js'), '\n// Source refresh is owned by the desktop host.\n');
+  generation = 4;
+  const deadline = Date.now() + 2_000;
+  while (watcher.generation() < generation && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(watcher.generation(), 4);
+  assert.equal(calls.filter(call => call.method === 'load-source').length, 1);
+  assert.ok(calls.every(call => ['load-source', 'status'].includes(call.method)));
+  assert.equal(await fs.stat(path.join(root, '.qtools/dev/artifacts')).then(() => true).catch(() => false), false);
+  assert.deepEqual(events.map(event => event.generation), [3, 4]);
+  assert.ok(events.every(event => event.pluginId === identity.pluginId && event.sourcePluginId === identity.sourcePluginId));
+  assert.ok(events.every(event => event.manifest.id === identity.pluginId));
+  assert.equal(await fs.readFile(path.join(root, 'manifest.json'), 'utf8'), sourceManifest);
+});
+
+test('host watcher retries source fixed while the first failed build is still running', async t => {
+  let watcher;
+  const root = await temporary(t, () => watcher?.close()); await initProject(root);
+  const manifestPath = path.join(root, 'manifest.json');
+  const validManifest = await fs.readFile(manifestPath, 'utf8');
+  await fs.writeFile(manifestPath, '{broken');
+  const events = []; const calls = [];
+  let attempts = 0; let generation = 0;
+  let markFirstBuildStarted; let releaseFirstBuild;
+  const firstBuildStarted = new Promise(resolve => { markFirstBuildStarted = resolve; });
+  const firstBuildReleased = new Promise(resolve => { releaseFirstBuild = resolve; });
+  const connection = {
+    descriptor: { protocolVersion: 1, sessionId: 'watcher-build-race', projectRoot: root, pipe: 'pipe' },
+    client: {
+      async request(method, params) {
+        calls.push({ method, params });
+        return method === 'load' ? { generation: ++generation, manifest: { id: 'dev.example.test' } } : {};
+      },
+      async close() {},
+    },
+  };
+  const startingWatcher = createHostWatcher(root, {
+    connection, watchIntervalMs: 20, onResult: event => events.push(event), log() {},
+    async packProject(projectRoot, options) {
+      if (++attempts === 1) {
+        assert.equal(await fs.readFile(manifestPath, 'utf8'), '{broken');
+        markFirstBuildStarted();
+        await firstBuildReleased;
+        throw new Error('The first build failed for the broken source it had already read.');
+      }
+      return pack(projectRoot, options);
+    },
+  });
+  // The source watcher interval starts only after this initial build returns,
+  // so it cannot have queued a rebuild before the corrected source is saved.
+  await firstBuildStarted;
+  await fs.writeFile(manifestPath, validManifest);
+  releaseFirstBuild();
+  watcher = await startingWatcher;
+  assert.equal(events[0].event, 'build.failed');
+  assert.equal(events[0].generation, 0);
+  const deadline = Date.now() + 2_000;
+  while (watcher.generation() < 1 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(watcher.generation(), 1, 'The corrected source must retry without another file edit.');
+  assert.equal(attempts, 2);
+  assert.deepEqual(events.map(event => event.event), ['build.failed', 'project.loaded']);
+  assert.deepEqual(calls.map(call => call.method), ['log', 'load']);
+});
+
+test('host watcher stops rebuilding when its real session connection closes', async t => {
+  let watcher;
+  const root = await temporary(t, () => watcher?.close()); await initProject(root);
+  const calls = []; const sockets = new Set();
+  const server = net.createServer(socket => {
+    sockets.add(socket); socket.once('close', () => sockets.delete(socket));
+    socket.setEncoding('utf8'); let buffer = '';
+    socket.on('data', chunk => {
+      buffer += chunk;
+      for (let index = buffer.indexOf('\n'); index >= 0; index = buffer.indexOf('\n')) {
+        const request = JSON.parse(buffer.slice(0, index)); buffer = buffer.slice(index + 1);
+        calls.push(request);
+        socket.write(`${JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { generation: 1, manifest: { id: 'dev.example.test' } } })}\n`);
+      }
+    });
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => { for (const socket of sockets) socket.destroy(); return new Promise(resolve => server.close(resolve)); });
+  const descriptor = { projectRoot: root, pipe: `tcp://127.0.0.1:${server.address().port}` };
+  const client = new SessionClient(descriptor, 'watcher-disconnect-test');
+  await client.connect();
+  let closedEvents = 0; let removedEvents = 0;
+  client.onClose(() => { closedEvents++; });
+  const unsubscribe = client.onClose(() => { removedEvents++; });
+  unsubscribe();
+  watcher = await createHostWatcher(root, { connection: { descriptor, client }, watchIntervalMs: 20, log() {} });
+  assert.equal(watcher.generation(), 1);
+  assert.equal(calls.length, 1);
+
+  for (const socket of sockets) socket.end();
+  let timeout;
+  try {
+    await Promise.race([
+      watcher.closed,
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Watcher did not close with its host connection.')), 2_000); }),
+    ]);
+  } finally { clearTimeout(timeout); }
+  assert.equal(closedEvents, 1);
+  assert.equal(removedEvents, 0);
+
+  await fs.appendFile(path.join(root, 'src/plugin.js'), '\n// Changed after the host was closed.');
+  await watcher.build();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(watcher.generation(), 1);
+  assert.deepEqual(calls.map(request => request.method), ['load']);
 });

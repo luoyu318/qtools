@@ -5,7 +5,7 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import semver from 'semver';
 import { spawn } from 'node:child_process';
 
-export const HOST_VERSION = '0.4.0';
+export const HOST_VERSION = '0.4.2';
 export const NODE_VERSION = '24.13.0';
 export const LIMITS = Object.freeze({ package: 256 * 1024 * 1024, unpacked: 1024 * 1024 * 1024, file: 256 * 1024 * 1024, files: 32768, manifest: 128 * 1024 });
 export const V1_PERMISSIONS = Object.freeze(['context.text', 'clipboard.readText', 'storage', 'ui.notify', 'shell.openUrl']);
@@ -28,9 +28,51 @@ export function packagePath(value) {
   return value;
 }
 
+export function splitSourceManifest(source) {
+  if (!object(source)) fail('manifest must be an object.');
+  if (!Object.hasOwn(source, 'development')) return { manifest: source, development: undefined };
+  const { development, ...manifest } = source;
+  fields(development, ['entry'], 'development');
+  text(development.entry, 2048, 'development.entry', 1);
+  const entry = development.entry;
+  if (/^https?:/i.test(entry)) {
+    let url;
+    try { url = new URL(entry); } catch { fail('development.entry must be a valid local HTTP URL.'); }
+    if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+      || url.username || url.password || url.hash) fail('development.entry must use a loopback HTTP URL without credentials or a fragment.');
+  } else {
+    packagePath(entry);
+    if (!entry.toLowerCase().endsWith('.html')) fail('development.entry must reference an HTML file or a loopback HTTP URL.');
+  }
+  return { manifest, development: { entry } };
+}
+
+function validateWindow(manifest) {
+  if (!Object.hasOwn(manifest, 'window')) return;
+  if (manifest.manifestVersion === 1 || !manifest.entry) fail('window requires a v2/v3 UI entry.');
+  const options = manifest.window;
+  fields(options, ['frame', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight', 'resizable', 'maximizable', 'transparent', 'shadow', 'position'], 'window');
+  if (options.frame !== undefined && !['host', 'custom'].includes(options.frame)) fail('window.frame must be host or custom.');
+  if (options.position !== undefined && !['center', 'remember'].includes(options.position)) fail('window.position must be center or remember.');
+  for (const field of ['resizable', 'maximizable', 'transparent', 'shadow']) {
+    if (options[field] !== undefined && typeof options[field] !== 'boolean') fail(`window.${field} must be boolean.`);
+  }
+  for (const field of ['width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight']) {
+    if (options[field] !== undefined && (typeof options[field] !== 'number' || !Number.isFinite(options[field]) || options[field] < 64 || options[field] > 8192)) fail(`window.${field} must be a finite number from 64 to 8192.`);
+  }
+  const custom = options.frame === 'custom';
+  for (const [size, minimum, maximum, hostMinimum] of [['width', 'minWidth', 'maxWidth', 520], ['height', 'minHeight', 'maxHeight', 380]]) {
+    const lower = options[minimum] ?? (custom ? 64 : hostMinimum);
+    const upper = options[maximum] ?? 8192;
+    if (!custom && lower < hostMinimum) fail(`window.${minimum} must be at least ${hostMinimum} with the host frame.`);
+    if (lower > upper) fail(`window.${minimum} must not exceed window.${maximum}.`);
+    if (options[size] !== undefined && (options[size] < lower || options[size] > upper)) fail(`window.${size} must be within its minimum and maximum.`);
+  }
+}
+
 export function validateManifest(manifest, fileNames, hostVersion = HOST_VERSION) {
   const v3 = manifest?.manifestVersion === 3;
-  fields(manifest, ['manifestVersion', 'id', 'version', 'name', 'description', 'publisher', 'engines', 'entry', 'icon', 'contributes', 'permissions', 'data', ...(v3 ? ['backend', 'lifecycle', 'capabilities', 'resources'] : [])], 'manifest');
+  fields(manifest, ['manifestVersion', 'id', 'version', 'name', 'description', 'publisher', 'engines', 'entry', 'icon', 'contributes', 'permissions', 'data', 'window', ...(v3 ? ['backend', 'lifecycle', 'capabilities', 'resources'] : [])], 'manifest');
   if (![1, 2, 3].includes(manifest.manifestVersion)) fail('manifestVersion must be 1, 2 or 3.');
   if (typeof manifest.id !== 'string' || manifest.id.length < 5 || manifest.id.length > 128 || !/^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+$/.test(manifest.id) || reserved.test(manifest.id)) fail('Plugin id must be a lower-case reverse-domain id.');
   if (typeof manifest.version !== 'string' || !semver.valid(manifest.version, { loose: false }) || manifest.version.startsWith('v') || manifest.version.length > 64) fail('version must be strict SemVer.');
@@ -80,6 +122,7 @@ export function validateManifest(manifest, fileNames, hostVersion = HOST_VERSION
       text(capability.reason, 200, `capability ${capability.id} reason`, 1);
     }
   }
+  validateWindow(manifest);
   if (manifest.icon !== undefined && !fileNames.has(packagePath(manifest.icon))) fail('icon file is missing.');
   fields(manifest.contributes, ['commands'], 'contributes');
   const commands = manifest.contributes.commands;
@@ -182,14 +225,15 @@ async function productionDependencies(root) {
   return files;
 }
 
-export async function build(root) {
+export async function build(root, { onOutput } = {}) {
   const projectPackage = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8').catch(error => { if (error.code === 'ENOENT') return '{}'; throw error; }));
   // An explicit build command owns its output. Do not replace a framework build
   // with the legacy static-file copier or recursively invoke this CLI.
   const command = projectPackage.qtools?.build;
   if (command !== undefined) {
     if (typeof command !== 'string' || !command.trim()) fail('package.json qtools.build must be a command string.');
-    const child = spawn(command, { cwd: root, stdio: 'inherit', shell: true, windowsHide: true });
+    const child = spawn(command, { cwd: root, stdio: onOutput ? ['ignore', 'pipe', 'pipe'] : 'inherit', shell: true, windowsHide: true });
+    if (onOutput) for (const stream of [child.stdout, child.stderr]) stream?.on('data', chunk => onOutput(chunk.toString()));
     const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', value => resolve(value)); });
     if (code !== 0) fail(`Plugin build failed with exit code ${code}.`);
     return true;
@@ -215,17 +259,19 @@ export async function build(root) {
   return true;
 }
 
-export async function readProject(root, { hostVersion = HOST_VERSION, buildSource = true } = {}) {
+export async function readProject(root, { hostVersion = HOST_VERSION, buildSource = true, onBuildOutput } = {}) {
   root = path.resolve(root);
-  if (buildSource) await build(root);
   for (const relative of ['manifest.json', 'README.md']) {
     const metadata = await fs.lstat(path.join(root, relative)).catch(error => { if (error.code === 'ENOENT' && relative === 'README.md') return null; throw error; });
     if (metadata?.isSymbolicLink() || metadata && !metadata.isFile()) fail(`${relative} must be a real file, not a symbolic link.`);
   }
-  const manifestData = await fs.readFile(path.join(root, 'manifest.json'));
-  if (manifestData.length > LIMITS.manifest) fail('manifest.json exceeds 128 KiB.');
-  let manifest;
-  try { manifest = JSON.parse(manifestData.toString('utf8')); } catch { fail('manifest.json is not valid UTF-8 JSON.'); }
+  const sourceManifestData = await fs.readFile(path.join(root, 'manifest.json'));
+  if (sourceManifestData.length > LIMITS.manifest) fail('manifest.json exceeds 128 KiB.');
+  let sourceManifest;
+  try { sourceManifest = JSON.parse(sourceManifestData.toString('utf8')); } catch { fail('manifest.json is not valid UTF-8 JSON.'); }
+  const { manifest, development } = splitSourceManifest(sourceManifest);
+  if (buildSource) await build(root, { onOutput: onBuildOutput });
+  const manifestData = development ? Buffer.from(JSON.stringify(manifest, null, 2) + '\n') : sourceManifestData;
   const files = [{ path: 'manifest.json', data: manifestData }];
   const readme = await fs.readFile(path.join(root, 'README.md')).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
   if (readme) files.push({ path: 'README.md', data: readme });
@@ -272,7 +318,7 @@ export async function readProject(root, { hostVersion = HOST_VERSION, buildSourc
       if (!files.some(item => item.path === resolved)) fail(`Missing local resource ${resolved} referenced by ${file.path}.`);
     }
   }
-  return { root, manifest, files: files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0), unpackedBytes: files.reduce((sum, file) => sum + file.data.length, 0) };
+  return { root, manifest, development, files: files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0), unpackedBytes: files.reduce((sum, file) => sum + file.data.length, 0) };
 }
 
 function validateFiles(files) {

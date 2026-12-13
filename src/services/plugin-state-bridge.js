@@ -8,6 +8,8 @@
   const excludedInputTypes = new Set(['password', 'file']);
   let statePort;
   let escapeToHost = false;
+  let developmentConsole = false;
+  let restoreWindowFrame = false;
   let composing = false;
   let customAdapter;
   let activated = false;
@@ -21,6 +23,22 @@
   window.addEventListener('compositionstart', () => { composing = true; }, true);
   window.addEventListener('compositionend', () => { composing = false; }, true);
   window.addEventListener('keydown', event => {
+    if (restoreWindowFrame && statePort && event.ctrlKey && event.altKey && event.shiftKey
+      && event.key === 'F12' && !event.isComposing && !composing && event.keyCode !== 229) {
+      event.preventDefault();
+      event.stopPropagation();
+      statePort.postMessage({ event: 'runtime.restore-window-frame' });
+      return;
+    }
+    if (developmentConsole && statePort && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+      const key = event.key.toLowerCase();
+      if (key === 'r' || key === 'i' && event.shiftKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        statePort.postMessage({ event: key === 'r' ? 'runtime.development-reload' : 'runtime.development-debug' });
+        return;
+      }
+    }
     if (!escapeToHost || !statePort || event.key !== 'Escape' || event.isComposing || composing || event.keyCode === 229) return;
     event.preventDefault();
     event.stopPropagation();
@@ -28,6 +46,106 @@
   }, true);
 
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const devReply = (request, result, error) => {
+    window.parent.postMessage({
+      type: 'qtools:dev-result',
+      requestId: request.requestId,
+      generation: request.generation,
+      viewId: request.viewId,
+      ...(error ? { error: String(error).slice(0, 512) } : { result }),
+    }, '*');
+  };
+  const inspectPage = () => {
+    const elements = [...document.querySelectorAll('button, a[href], input:not([type="password"]):not([type="file"]), textarea, select, [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [tabindex]:not([tabindex="-1"])')]
+      .filter(element => {
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+      }).slice(0, 500);
+    const ids = new Map();
+    for (const element of document.querySelectorAll('[id]')) if (element.id) ids.set(element.id, (ids.get(element.id) || 0) + 1);
+    const selectorFor = element => {
+      if (element.id && ids.get(element.id) === 1) return `#${CSS.escape(element.id)}`;
+      const parts = [];
+      for (let current = element; current && current !== document.documentElement && parts.length < 6; current = current.parentElement) {
+        let part = current.tagName.toLowerCase();
+        if (current.id && ids.get(current.id) === 1) { parts.unshift(`#${CSS.escape(current.id)}`); break; }
+        const siblings = current.parentElement ? [...current.parentElement.children].filter(item => item.tagName === current.tagName) : [];
+        if (siblings.length > 1) part += `:nth-of-type(${siblings.indexOf(current) + 1})`;
+        parts.unshift(part);
+      }
+      return parts.join(' > ');
+    };
+    return {
+      title: document.title.slice(0, 256),
+      url: location.pathname.slice(0, 1024),
+      elements: elements.map(element => {
+        const rect = element.getBoundingClientRect();
+        const label = element.getAttribute('aria-label') || element.getAttribute('title') || element.innerText || element.textContent || '';
+        return {
+          target: selectorFor(element),
+          tag: element.tagName.toLowerCase(),
+          role: (element.getAttribute('role') || '').slice(0, 64),
+          name: label.replace(/\s+/g, ' ').trim().slice(0, 240),
+          disabled: Boolean(element.disabled || element.getAttribute('aria-disabled') === 'true'),
+          bounds: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
+        };
+      }),
+    };
+  };
+  const performDevAction = request => {
+    const target = typeof request.params?.target === 'string' ? request.params.target : '';
+    if (!target || target.length > 512) throw new Error('目标选择器必须是 1 到 512 个字符。');
+    let element;
+    try { element = document.querySelector(target); } catch { throw new Error('目标 CSS 选择器无效。'); }
+    if (!(element instanceof HTMLElement)) throw new Error('没有找到可操作的页面元素。');
+    if (request.params.action === 'click') {
+      if (element.matches(':disabled, [aria-disabled="true"]')) throw new Error('目标控件当前不可用。');
+      element.click();
+      return { action: 'click', target };
+    }
+    if (request.params.action === 'fill') {
+      if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName)
+        || element instanceof HTMLInputElement && ['password', 'file'].includes(element.type.toLowerCase())) {
+        throw new Error('fill 只允许普通文本框、文本域或下拉框。');
+      }
+      const value = request.params.value;
+      if (typeof value !== 'string' || value.length > 16_384) throw new Error('填入内容必须是 16 KiB 以内的文本。');
+      const prototype = element.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype
+        : element.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
+      if (!setter) throw new Error('目标控件无法设置文本。');
+      setter.call(element, value);
+      element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+      return { action: 'fill', target, characters: value.length };
+    }
+    if (request.params.action === 'key') {
+      const key = request.params.value;
+      if (typeof key !== 'string' || !/^[\w -]{1,40}$/.test(key)) throw new Error('按键名称无效。');
+      element.focus();
+      const init = { key, bubbles: true, cancelable: true };
+      element.dispatchEvent(new KeyboardEvent('keydown', init));
+      element.dispatchEvent(new KeyboardEvent('keyup', init));
+      return { action: 'key', target, key };
+    }
+    throw new Error('不支持的开发操作。');
+  };
+  const handleDevMessage = event => {
+    const request = event.data;
+    if (event.source !== window.parent || event.ports.length !== 0 || !object(request)
+      || request.type !== 'qtools:dev-control' || typeof request.requestId !== 'string'
+      || !/^[\w-]{1,80}$/.test(request.requestId) || !Number.isSafeInteger(request.generation)
+      || typeof request.viewId !== 'string' || request.viewId.length > 160) return;
+    try {
+      if (request.operation === 'inspect') devReply(request, inspectPage());
+      else if (request.operation === 'action') devReply(request, performDevAction(request));
+      else devReply(request, null, '不支持的开发界面操作。');
+    } catch (error) {
+      devReply(request, null, error && typeof error.message === 'string' ? error.message : '开发界面操作失败。');
+    }
+  };
+  window.addEventListener('message', handleDevMessage);
   const integer = value => Number.isSafeInteger(value) && value >= 0;
   const position = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e9;
   const scrollState = value => object(value) && position(value.top) && position(value.left);
@@ -70,13 +188,33 @@
   };
   const errorName = value => ['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError', 'AggregateError'].includes(value) ? value : 'Error';
   const sourceName = value => typeof value === 'string' ? value.split(/[?#]/)[0].split('/').at(-1).replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 96) : '';
-  window.addEventListener('error', event => report({ kind: 'error', name: errorName(event.error?.name), source: sourceName(event.filename), line: event.lineno || 0, column: event.colno || 0 }));
-  window.addEventListener('unhandledrejection', event => report({ kind: 'unhandledrejection', name: errorName(event.reason?.name) }));
+  const developmentText = values => {
+    const seen = new WeakSet();
+    return values.slice(0, 20).map(value => {
+      if (typeof value === 'string') return value.slice(0, 4096);
+      try {
+        if (value && typeof value === 'object' && typeof value.message === 'string' && typeof value.stack === 'string') return value.stack.slice(0, 4096);
+        let count = 0;
+        return JSON.stringify(value, (_key, item) => {
+          if (++count > 100) return '[truncated]';
+          if (typeof item === 'bigint') return String(item);
+          if (item && typeof item === 'object') {
+            if (seen.has(item)) return '[circular]';
+            seen.add(item);
+          }
+          return typeof item === 'string' ? item.slice(0, 4096) : item;
+        })?.slice(0, 4096) ?? String(value).slice(0, 4096);
+      } catch { return '[unavailable]'; }
+    }).join(' ').slice(0, 4096);
+  };
+  const developmentMessage = values => developmentConsole ? { developmentMessage: developmentText(values) } : {};
+  window.addEventListener('error', event => report({ kind: 'error', name: errorName(event.error?.name), source: sourceName(event.filename), line: event.lineno || 0, column: event.colno || 0, ...developmentMessage([event.error || event.message]) }));
+  window.addEventListener('unhandledrejection', event => report({ kind: 'unhandledrejection', name: errorName(event.reason?.name), ...developmentMessage([event.reason]) }));
   if (window.console) for (const level of ['debug', 'info', 'log', 'warn', 'error']) {
     const original = window.console[level];
     if (typeof original !== 'function') continue;
     window.console[level] = function (...args) {
-      report({ kind: 'console', level, argumentCount: Math.min(args.length, 100) });
+      report({ kind: 'console', level, argumentCount: Math.min(args.length, 100), ...developmentMessage(args) });
       return original.apply(this, args);
     };
   }
@@ -228,6 +366,8 @@
     if (event.data.type !== 'qtools:state-init' || statePort) return;
     statePort = event.ports[0];
     escapeToHost = event.data.escapeToHost === true;
+    developmentConsole = event.data.developmentConsole === true;
+    restoreWindowFrame = event.data.restoreWindowFrame === true;
     for (const payload of reports.splice(0)) statePort.postMessage({ event: 'runtime.report', payload });
     statePort.onmessage = async ({ data }) => {
       if (!object(data) || typeof data.id !== 'string' || !data.id.length || data.id.length > 64) return;

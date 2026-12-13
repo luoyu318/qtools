@@ -7,9 +7,10 @@ import { createRequire } from 'node:module';
 // init also works when the CLI is installed from its npm tarball.
 const sdkRuntime = createRequire(import.meta.url).resolve('@qtools/plugin-sdk/runtime.js');
 export async function initProject(target, { id, name, manifestVersion, template = 'ui' } = {}) {
-  if (!['ui', 'node', 'hybrid'].includes(template)) throw new Error('template must be ui, node or hybrid.');
+  if (!['ui', 'react', 'vue', 'node', 'hybrid'].includes(template)) throw new Error('template must be ui, react, vue, node or hybrid.');
+  const framework = ['react', 'vue'].includes(template);
   manifestVersion ??= 3;
-  if (template !== 'ui' && Number(manifestVersion) !== 3) throw new Error('Node and hybrid templates require manifest v3.');
+  if (template !== 'ui' && Number(manifestVersion) !== 3) throw new Error('Framework, Node and hybrid templates require manifest v3.');
   target = path.resolve(target);
   const slug = path.basename(target).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'my-plugin';
   id ||= `dev.example.${slug}`;
@@ -26,12 +27,13 @@ export async function initProject(target, { id, name, manifestVersion, template 
       ? { capabilities: [{ id: 'context.text', reason: 'Read only the text explicitly passed to this plugin command' }, { id: 'storage', reason: 'Save this plugin own editor content between activations' }] }
       : { permissions: [{ id: 'context.text', reason: 'Read only the text explicitly passed to this plugin command' }, { id: 'storage', reason: 'Save this plugin own editor content between activations' }] }),
     data: { version: 1, compatibleVersions: [] },
+    development: { entry: framework ? 'http://127.0.0.1:5173/' : 'src/index.html' },
   };
   const source = {
     'manifest.json': JSON.stringify(manifest, null, 2) + '\n',
     'package.json': JSON.stringify({ name: slug, private: true, type: 'module', scripts: { build: `node ${JSON.stringify(cli)} build .`, validate: `node ${JSON.stringify(cli)} validate .`, dev: `node ${JSON.stringify(cli)} dev .`, test: 'node --test plugin.test.mjs', pack: `node ${JSON.stringify(cli)} pack .` } }, null, 2) + '\n',
-    '.gitignore': 'dist/\n*.qplugin\n',
-    'README.md': `# ${name || slug}\n\nQtools plugin v${manifestVersion}. From this directory run \`npm test\`, \`npm run validate\`, \`npm run dev\`, then \`npm run pack\`. A v3 package may include a Node backend and production npm dependencies; Qtools supplies its tested Node runtime on the end user's machine.\n\nThe dev preview uses mock storage and does not represent direct Node fs/network/process behavior. Install the generated package in Qtools for real host integration. Source lives in src/.\n`,
+    '.gitignore': 'dist/\nnode_modules/\n.qtools/\n*.qplugin\n',
+    'README.md': `# ${name || slug}\n\nQtools plugin v${manifestVersion}. Import this directory in Qtools Settings → Developer Center, then click Run to open its UI in the main launcher window. The static UI reads src/ directly. Saving source reloads the session and reactivates the current command and input, so activation handlers should account for repeated side effects. Development registration is kept after Qtools restarts. No npm install is needed for the static UI template.\n\nClick the project card to expand or collapse its settings directly beneath it, including command input, development entry, logs and packaging. The plugin header offers reload, developer tools and a separate-window button at the upper right. Window moves use qtools.state.register to preserve editor state. The production entry remains dist/index.html; development.entry only selects local source or a loopback development server and is omitted from release archives.\n\nAfter running in Qtools, CLI and AI agents can attach to the same session with \`qtools-plugin session status --project . --json\`. The CLI never starts another host. Run \`npm test\`, \`npm run build\`, \`npm run validate\` and \`npm run pack\` before distributing a release. The CLI's plain \`dev\` command is a browser preview with mock APIs; use the desktop developer center for real Qtools APIs.\n`,
     'src/index.html': '<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Qtools plugin</title><link rel="stylesheet" href="./plugin.css"></head><body><main><h1 id="title">Qtools plugin</h1><p id="status" role="status">Waiting for Qtools…</p><textarea id="editor" aria-label="Text"></textarea><button id="save">Save plugin preference</button></main><script src="./qtools-sdk.js"></script><script src="./plugin.js"></script></body></html>\n',
     'src/plugin.css': ':root{color-scheme:light dark;font-family:system-ui,sans-serif}body{margin:0;padding:20px}main{max-width:800px;margin:auto}textarea{display:block;box-sizing:border-box;width:100%;height:180px;margin:16px 0;padding:12px}button{padding:8px 16px}p{min-height:1.5em}\n',
     'src/plugin.js': `const qtools = QtoolsPlugin.createQtools({ protocol: 'qtools.plugin/${manifestVersion}' });
@@ -52,7 +54,79 @@ test('template contributes a text command and declares the capabilities it uses'
   assert.deepEqual(declared.map(capability => capability.id), ['context.text', 'storage']);
 });\n`,
   };
-  if (template !== 'ui') {
+  if (framework) {
+    for (const filename of Object.keys(source)) if (filename.startsWith('src/')) delete source[filename];
+    const projectPackage = JSON.parse(source['package.json']);
+    projectPackage.scripts = {
+      ...projectPackage.scripts, dev: 'vite --host 127.0.0.1', build: 'vite build',
+    };
+    projectPackage.qtools = { build: 'npm run build' };
+    projectPackage.dependencies = template === 'react' ? { react: '^19.0.0', 'react-dom': '^19.0.0' } : { vue: '^3.5.0' };
+    projectPackage.devDependencies = { vite: '^7.0.0', [template === 'react' ? '@vitejs/plugin-react' : '@vitejs/plugin-vue']: template === 'react' ? '^5.0.0' : '^6.0.0' };
+    source['package.json'] = JSON.stringify(projectPackage, null, 2) + '\n';
+    const extension = template === 'react' ? 'jsx' : 'js';
+    source['index.html'] = `<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Qtools plugin</title></head><body><div id="app"></div><script src="./qtools-sdk.js"></script><script type="module" src="/src/main.${extension}"></script></body></html>\n`;
+    source['vite.config.js'] = `import { defineConfig } from 'vite';\nimport ${template} from '@vitejs/plugin-${template}';\n\nexport default defineConfig({\n  base: './',\n  plugins: [${template}()],\n  server: { host: '127.0.0.1', port: 5173, strictPort: true, cors: true, hmr: { host: '127.0.0.1', port: 5173, clientPort: 5173 } },\n});\n`;
+    source['src/qtools.js'] = `export const qtools = QtoolsPlugin.createQtools({ protocol: 'qtools.plugin/3' });\n`;
+    source['src/style.css'] = ':root{font-family:system-ui,sans-serif;color-scheme:light dark}body{margin:0;padding:24px}main{max-width:800px;margin:auto}textarea{display:block;box-sizing:border-box;width:100%;height:180px;margin:16px 0;padding:12px}button{padding:8px 16px}p{min-height:1.5em}\n';
+    if (template === 'react') {
+      source['src/main.jsx'] = `import React from 'react';\nimport { createRoot } from 'react-dom/client';\nimport App from './App.jsx';\nimport './style.css';\n\ncreateRoot(document.querySelector('#app')).render(<App />);\n`;
+      source['src/App.jsx'] = `import { useEffect, useRef, useState } from 'react';
+import { qtools } from './qtools.js';
+
+export default function App() {
+  const [text, setText] = useState('');
+  const [status, setStatus] = useState('Waiting for Qtools…');
+  const currentText = useRef(text);
+  const activationApplied = useRef(false);
+  currentText.current = text;
+  useEffect(() => {
+    const activate = activation => { activationApplied.current = true; setText(activation.context?.kind === 'text' ? activation.context.text : activation.query); setStatus('Ready'); };
+    const off = qtools.on('host.activate', activate);
+    if (qtools.activation && !activationApplied.current) activate(qtools.activation);
+    const offTheme = qtools.on('host.themeChanged', theme => { document.documentElement.style.colorScheme = theme.theme; });
+    const unregister = qtools.state.register({ version: 1, snapshot: () => ({ text: currentText.current }), restore: state => { setText(state.text || ''); } });
+    return () => { off(); offTheme(); unregister(); };
+  }, []);
+  const save = async () => {
+    try { await qtools.storage.set('text', text); setStatus('Saved in this plugin namespace'); }
+    catch (error) { setStatus(error.message); }
+  };
+  return <main><h1>Qtools React plugin</h1><p role="status">{status}</p><textarea aria-label="Text" value={text} onChange={event => setText(event.target.value)} /><button onClick={save}>Save plugin preference</button></main>;
+}
+`;
+    } else {
+      source['src/main.js'] = `import { createApp } from 'vue';\nimport App from './App.vue';\nimport './style.css';\n\ncreateApp(App).mount('#app');\n`;
+      source['src/App.vue'] = `<script setup>
+import { ref, onMounted, onUnmounted } from 'vue';
+import { qtools } from './qtools.js';
+
+const text = ref('');
+const status = ref('Waiting for Qtools…');
+let cleanup = () => {};
+onMounted(() => {
+  const activate = activation => { text.value = activation.context?.kind === 'text' ? activation.context.text : activation.query; status.value = 'Ready'; };
+  const off = qtools.on('host.activate', activate);
+  if (qtools.activation) activate(qtools.activation);
+  const offTheme = qtools.on('host.themeChanged', theme => { document.documentElement.style.colorScheme = theme.theme; });
+  const unregister = qtools.state.register({ version: 1, snapshot: () => ({ text: text.value }), restore: state => { text.value = state.text || ''; } });
+  cleanup = () => { off(); offTheme(); unregister(); };
+});
+onUnmounted(() => cleanup());
+const save = async () => {
+  try { await qtools.storage.set('text', text.value); status.value = 'Saved in this plugin namespace'; }
+  catch (error) { status.value = error.message; }
+};
+</script>
+
+<template>
+  <main><h1>Qtools Vue plugin</h1><p role="status">{{ status }}</p><textarea v-model="text" aria-label="Text"></textarea><button @click="save">Save plugin preference</button></main>
+</template>
+`;
+    }
+    source['README.md'] = `# ${name || slug}\n\nQtools ${template === 'react' ? 'React' : 'Vue'} plugin. Run \`npm install\`, then \`npm run dev\`. Keep this terminal running, import this directory in Qtools Settings → Developer Center, then click Run to open its UI in the main launcher window. The host connects to development.entry and Vite updates the visible plugin after source edits, normally preserving the current session and editor state.\n\nThe default server uses http://127.0.0.1:5173/ with a fixed port. If the port changes, update both development.entry in manifest.json and server.port / server.hmr in vite.config.js. Use separate ports when developing several projects simultaneously.\n\nClick the project card to expand or collapse its settings and logs directly beneath it. The plugin header offers reload, developer tools and a separate-window button at the upper right. Window moves use qtools.state.register to preserve editor state. After running in Qtools, CLI and AI agents can attach to the same session with \`qtools-plugin session status --project . --json\`; the CLI never starts another host. Manifest changes or explicit reloads can reactivate the current command and input, so activation handlers should account for repeated side effects.\n\nRun \`npm test\`, \`npm run build\`, \`npm run validate\`, then \`npm run pack\` for a release. Packaging omits development settings and uses dist/index.html. Qtools supplies the Node runtime for host tools; install Node 20.19+ or 22.12+ for this Vite 7 project on your development machine.\n`;
+  }
+  if (['node', 'hybrid'].includes(template)) {
     manifest.backend = 'backend/index.mjs';
     manifest.capabilities.push({ id: 'node.runtime', reason: 'Use Node files, streams and child processes in the local plugin backend' });
     source['backend/index.mjs'] = `import { qtools } from '@qtools/plugin-sdk/node';
@@ -84,13 +158,14 @@ qtools.backend.handle('child', async () => {
 qtools.lifecycle.onStop(() => { console.log('Plugin backend stopped'); });
 `;
     const projectPackage = JSON.parse(source['package.json']);
-    projectPackage.dependencies = { '@qtools/plugin-sdk': '^0.4.0' };
-    projectPackage.devDependencies = { 'qtools-plugin': '^0.4.0' };
+    projectPackage.dependencies = { '@qtools/plugin-sdk': '^0.5.0' };
+    projectPackage.devDependencies = { 'qtools-plugin': '^0.6.0' };
     projectPackage.scripts = { build: 'qtools-plugin build .', validate: 'qtools-plugin validate .', dev: 'qtools-plugin dev .', pack: 'qtools-plugin pack .' };
     source['package.json'] = JSON.stringify(projectPackage, null, 2) + '\n';
-    source['README.md'] += '\nPrepare production dependencies on the build machine with npm ci (or install local SDK/CLI tarballs), then build and pack. Qtools does not run install scripts on the user machine. Install the package in Qtools for backend lifecycle and desktop API checks.\n';
+    source['README.md'] = `# ${name || slug}\n\nQtools ${template === 'node' ? 'Node backend' : 'UI and Node backend'} plugin. Install the production SDK and development CLI dependencies on your development machine first. When these packages have not been published to a registry, install the local SDK/CLI tarballs supplied with the Qtools source repository, then run \`npm install\`.\n\nImport this directory in Qtools Settings → Developer Center, then click Run. ${template === 'node' ? 'This template has no UI; inspect its backend lifecycle and output through the project logs. The developer center supplies a development command for starting this backend.' : 'The UI opens in the main launcher window and loads src/index.html directly. Its upper-right header provides reload, developer tools and a separate-window button. Window moves use qtools.state.register to preserve editor state.'} Click the project card to expand or collapse its settings, logs and packaging directly beneath it. Development registration is kept after Qtools restarts. Source, manifest or backend edits reload the development session and reactivate the current command and input; activation handlers should account for repeated side effects.\n\nAfter running in Qtools, CLI and AI agents can attach to the same session with \`qtools-plugin session status --project . --json\`; the CLI never starts another host. Run \`npm run build\`, \`npm run validate\` and \`npm run pack\` before distributing a release. Packaging includes installed production dependencies and omits development settings. Qtools does not install dependencies or run install scripts on the user machine. The CLI's plain \`dev\` command is a browser preview with mock APIs; use the desktop developer center for real Qtools and Node APIs.\n`;
     if (template === 'node') {
       delete manifest.entry;
+      delete manifest.development;
       manifest.contributes.commands = [];
       manifest.lifecycle = 'persistent';
       for (const filename of Object.keys(source)) if (filename.startsWith('src/')) delete source[filename];
@@ -111,8 +186,13 @@ document.querySelector('#save').addEventListener('click', async () => {
     }
     source['manifest.json'] = JSON.stringify(manifest, null, 2) + '\n';
   }
+  source['manifest.json'] = JSON.stringify(manifest, null, 2) + '\n';
   await fs.mkdir(path.join(target, 'src'), { recursive: true });
   for (const [name, content] of Object.entries(source)) { await fs.mkdir(path.dirname(path.join(target, name)), { recursive: true }); await fs.writeFile(path.join(target, name), content, { flag: 'wx' }); }
-  if (template !== 'node') await fs.copyFile(sdkRuntime, path.join(target, 'src', 'qtools-sdk.js'));
+  if (template !== 'node') {
+    const sdkDirectory = path.join(target, framework ? 'public' : 'src');
+    await fs.mkdir(sdkDirectory, { recursive: true });
+    await fs.copyFile(sdkRuntime, path.join(sdkDirectory, 'qtools-sdk.js'));
+  }
   return { root: target, manifest };
 }

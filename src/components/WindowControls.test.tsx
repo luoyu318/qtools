@@ -178,6 +178,62 @@ it('serializes rapid clicks and keeps the old pressed state until the pending na
   expect(api.window.setAlwaysOnTop).toHaveBeenNthCalledWith(2, false);
 });
 
+it('follows SDK pin snapshots and toggles the current native state', async () => {
+  await act(async () => root.render(<WindowControls allowAlwaysOnTop nativeState={{ alwaysOnTop: false }} onError={onError} />));
+  await act(async () => root.render(<WindowControls allowAlwaysOnTop nativeState={{ alwaysOnTop: true }} onError={onError} />));
+  expect(pin().getAttribute('aria-pressed')).toBe('true');
+  expect(pin().getAttribute('aria-label')).toBe('取消置顶');
+  await clickPin();
+  expect(api.window.setAlwaysOnTop).toHaveBeenCalledExactlyOnceWith(false);
+  expect(pin().getAttribute('aria-pressed')).toBe('false');
+});
+
+it('ignores a late initial read without unlocking a newer native write', async () => {
+  const initial = deferred<boolean>();
+  const write = deferred<void>();
+  api.window.isAlwaysOnTop.mockReturnValueOnce(initial.promise);
+  api.window.setAlwaysOnTop.mockReturnValueOnce(write.promise);
+  await render();
+  await act(async () => root.render(<WindowControls allowAlwaysOnTop nativeState={{ alwaysOnTop: true }} onError={onError} />));
+  expect(pin().disabled).toBe(false);
+  await clickPin();
+  expect(api.window.setAlwaysOnTop).toHaveBeenCalledExactlyOnceWith(false);
+  await act(async () => initial.resolve(false));
+  expect(pin().getAttribute('aria-pressed')).toBe('true');
+  expect(pin().disabled).toBe(true);
+  await clickPin();
+  expect(api.window.setAlwaysOnTop).toHaveBeenCalledTimes(1);
+  await act(async () => write.resolve());
+  expect(pin().getAttribute('aria-pressed')).toBe('false');
+  expect(pin().disabled).toBe(false);
+});
+
+it('preserves a newer native snapshot when an older pin write completes', async () => {
+  const write = deferred<void>();
+  const onStateChanged = vi.fn();
+  api.window.setAlwaysOnTop.mockReturnValueOnce(write.promise);
+  await act(async () => root.render(<WindowControls allowAlwaysOnTop nativeState={{ alwaysOnTop: false }} onStateChanged={onStateChanged} />));
+  await clickPin();
+  await act(async () => root.render(<WindowControls allowAlwaysOnTop nativeState={{ alwaysOnTop: false }} onStateChanged={onStateChanged} />));
+  expect(pin().disabled).toBe(true);
+  await act(async () => write.resolve());
+  expect(pin().getAttribute('aria-pressed')).toBe('false');
+  expect(pin().disabled).toBe(false);
+  expect(onStateChanged).toHaveBeenCalledOnce();
+  await clickPin();
+  expect(api.window.setAlwaysOnTop).toHaveBeenNthCalledWith(2, true);
+});
+
+it('accepts another native snapshot with the same value after an optimistic local toggle', async () => {
+  await act(async () => root.render(<WindowControls allowAlwaysOnTop nativeState={{ alwaysOnTop: false }} />));
+  await clickPin();
+  expect(pin().getAttribute('aria-pressed')).toBe('true');
+  await act(async () => root.render(<WindowControls allowAlwaysOnTop nativeState={{ alwaysOnTop: false }} />));
+  expect(pin().getAttribute('aria-pressed')).toBe('false');
+  await clickPin();
+  expect(api.window.setAlwaysOnTop).toHaveBeenNthCalledWith(2, true);
+});
+
 it.each([false, true])('retains the actual state and reports a rejected native toggle when initially pinned=%s', async initial => {
   api.window.isAlwaysOnTop.mockResolvedValue(initial);
   api.window.setAlwaysOnTop.mockRejectedValueOnce(new Error('窗口已被系统锁定'));

@@ -1,5 +1,6 @@
 import { Channel, convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { Bootstrap, Entry, FileSearchResponse, IndexStatus, Preferences, SearchResponse } from '../types';
 import { imageDataUrl } from './icon-source';
 
@@ -80,7 +81,9 @@ export async function request<T>(command: string, args: Record<string, unknown> 
 }
 
 export async function subscribe<T>(event: string, callback: (payload: T) => void): Promise<() => void> {
-  if (desktop) return listen<T>(event, message => callback(message.payload));
+  if (desktop) return listen<T>(event, message => callback(message.payload), {
+    target: { kind: 'WebviewWindow', label: getCurrentWindow().label },
+  });
   const wrapped = (payload: unknown) => callback(payload as T);
   if (!callbacks.has(event)) callbacks.set(event, new Set());
   callbacks.get(event)!.add(wrapped);

@@ -1,6 +1,6 @@
 {
   "name": "qtools",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -22,7 +22,8 @@
     "plugin:skill:sync": "node scripts/plugin-skill.mjs sync",
     "plugin:skill:check": "node scripts/plugin-skill.mjs check",
     "plugin:skill:test": "node scripts/verify-plugin-skill.mjs",
-    "runtime:prepare": "node scripts/prepare-node-runtime.mjs"
+    "runtime:prepare": "node scripts/prepare-node-runtime.mjs",
+    "devtools:prepare": "node scripts/prepare-plugin-tooling.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

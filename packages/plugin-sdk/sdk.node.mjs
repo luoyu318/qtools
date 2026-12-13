@@ -43,6 +43,56 @@ test('handshake mismatch fails explicitly and rejects pending activation', async
   assert.equal(f.closed, true);
 });
 
+test('window methods bind to the authenticated UI request channel and preserve parameters', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  const state = { mode: 'detached', frame: 'custom', width: 720, height: 600, x: -500, y: 30, scaleFactor: 1.5, minimized: false, maximized: false, alwaysOnTop: false, resizable: true, maximizable: true, transparent: true, shadow: false };
+  try {
+    const calls = [
+      ['getState', undefined, state], ['startDragging'], ['startResize', { direction: 'SouthEast' }],
+      ['minimize'], ['maximize'], ['restore'], ['close'], ['setSize', { width: 640, height: 480 }],
+      ['setPosition', { x: -500, y: 30 }], ['setTitle', { title: 'Custom panel' }], ['setAlwaysOnTop', { alwaysOnTop: true }],
+    ];
+    for (const [name, params, result = null] of calls) {
+      const pending = params === undefined ? f.qtools.window[name]() : f.qtools.window[name](params);
+      await new Promise(resolve => setImmediate(resolve));
+      const message = f.sent.at(-1);
+      assert.equal(message.method, `window.${name}`);
+      assert.deepEqual(message.params, params ?? {});
+      f.receive({ id: message.id, ok: true, result });
+      assert.deepEqual(await pending, result);
+    }
+    assert.equal(Object.isFrozen(f.qtools.window), true);
+    const rejected = f.qtools.window.maximize();
+    await new Promise(resolve => setImmediate(resolve));
+    f.receive({ id: f.sent.at(-1).id, ok: false, error: { code: 'E_UNSUPPORTED', message: 'Use an independent window.' } });
+    await assert.rejects(rejected, { code: 'E_UNSUPPORTED' });
+  } finally { f.qtools.dispose(); }
+});
+
+test('file drag and window subscriptions support independent listeners, unsubscription and disposal', () => {
+  const f = fixture(); f.offer(); f.activate();
+  const phases = [], second = [], states = [];
+  const offFirst = f.qtools.ui.onFileDragDrop(event => phases.push(event));
+  f.qtools.ui.onFileDragDrop(event => second.push(event.phase));
+  const offWindow = f.qtools.window.onStateChanged(state => states.push(state));
+  const enter = { phase: 'enter', position: { x: 3.5, y: 20 } };
+  const drop = { phase: 'drop', position: { x: 4, y: 21 }, items: [{ path: 'D:\\测试\\报告.txt', name: '报告.txt', kind: 'file', size: 0 }], errors: [{ index: 1, code: 'E_NOT_FOUND', message: 'Missing item.' }] };
+  f.receive({ event: 'host.fileDragDrop', payload: enter });
+  f.receive({ event: 'host.fileDragDrop', payload: drop });
+  f.receive({ event: 'host.windowStateChanged', payload: { mode: 'embedded', frame: 'host' } });
+  assert.deepEqual(phases, [enter, drop]);
+  assert.deepEqual(second, ['enter', 'drop']);
+  assert.deepEqual(states, [{ mode: 'embedded', frame: 'host' }]);
+  offFirst(); offFirst(); offWindow();
+  f.receive({ event: 'host.fileDragDrop', payload: { phase: 'leave', position: null, reason: 'cancelled' } });
+  f.receive({ event: 'host.windowStateChanged', payload: { mode: 'detached', frame: 'custom' } });
+  assert.equal(phases.length, 2); assert.equal(states.length, 1);
+  assert.deepEqual(second, ['enter', 'drop', 'leave']);
+  f.qtools.dispose();
+  f.receive({ event: 'host.fileDragDrop', payload: enter });
+  assert.equal(second.length, 3);
+});
+
 test('system notifications use the dedicated notifications.show host method', async () => {
   const f = fixture(); f.offer(); f.activate();
   const notification = f.qtools.notifications.show({ title: 'Finished', message: 'The export is ready.' });

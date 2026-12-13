@@ -1,4 +1,5 @@
 node_modules/
+.qtools/
 dist/
 src-tauri/target/
 src-tauri/gen/
@@ -6,7 +7,9 @@ src-tauri/gen/
 *.log
 .test-data/
 test-artifacts/
-releases/
+/releases/
 .DS_Store
 src-tauri/vendor/node/node.exe
+src-tauri/vendor/qtools-plugin/
+src-tauri/vendor/.qtools-plugin-*/
 /test-build/

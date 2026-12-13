@@ -15,18 +15,30 @@ const { version } = await readJson(path.join(root, 'package.json'));
 const info = await readJson(path.join(directory, 'build-info.json'));
 const tag = `v${version}`;
 const commit = git('rev-parse', 'HEAD');
-if (git('status', '--porcelain', '--untracked-files=no') || info.sourceCommit !== commit || info.version !== version) throw new Error('Build must match a clean committed source tree.');
+if (git('status', '--porcelain') || info.sourceCommit !== commit || info.version !== version) throw new Error('Build must match a clean committed source tree.');
 if (git('rev-parse', `${tag}^{commit}`) !== commit) throw new Error('Local tag does not match the build commit.');
 const remote = git('ls-remote', 'origin', `refs/tags/${tag}^{}`);
 if (!remote.startsWith(commit + '\t')) throw new Error('Remote annotated tag does not match build commit.');
 const names = [`Qtools_${version}_x64-setup.exe`, `Qtools-${version}-portable-win-x64.zip`];
 if (info.packages.length !== 2 || names.some(name => !info.packages.some(file => file.name === name))) throw new Error('Expected exactly installer and portable package metadata.');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const manifestFile = path.join(directory, 'stable.json');
+const manifestBytes = await fs.readFile(manifestFile);
+const manifest = JSON.parse(manifestBytes.toString('utf8').replace(/^\uFEFF/, ''));
+if (manifest.version !== version || manifest.qtools?.schemaVersion !== 1 || manifest.qtools?.channel !== 'stable' || !Number.isSafeInteger(manifest.qtools?.sequence) || manifest.qtools.sequence < 1) {
+  throw new Error('stable.json has invalid version, schema, channel, or sequence.');
+}
 const files = [];
 for (const name of names) {
   const bytes = await fs.readFile(path.join(directory, name));
   const expected = info.packages.find(file => file.name === name);
   if (bytes.length !== expected.bytes || sha256(bytes) !== expected.sha256) throw new Error(`Local package changed: ${name}`);
+  const target = name.endsWith('.zip') ? 'windows-x86_64-portable' : 'windows-x86_64-nsis';
+  const platform = manifest.platforms?.[target];
+  const expectedUrl = `https://gitee.com/luoyu318/qtools/releases/download/v${version}/${encodeURIComponent(name)}`;
+  if (!platform || platform.url !== expectedUrl || platform.bytes !== bytes.length || platform.sha256?.toLowerCase() !== sha256(bytes) || !platform.signature?.trim()) {
+    throw new Error(`stable.json metadata does not match ${name}.`);
+  }
   files.push({ ...expected, bytes });
 }
 const apiRoot = 'https://gitee.com/api/v5/repos/luoyu318/qtools';
@@ -39,6 +51,35 @@ async function request(endpoint, method = 'GET', body) {
   });
   if (!response.ok) throw new Error(`Gitee ${method} ${endpoint}: HTTP ${response.status}; read remote state before retrying.`);
   return response.json();
+}
+async function requestAllowMissing(endpoint) {
+  const response = await fetch(apiRoot + endpoint, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(180000),
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Gitee GET ${endpoint}: HTTP ${response.status}; read remote state before retrying.`);
+  return response.json();
+}
+const branch = 'updates';
+const updateBranchEndpoint = `/branches/${encodeURIComponent(branch)}`;
+let updateBranch = await requestAllowMissing(updateBranchEndpoint);
+if (!updateBranch) {
+  try {
+    const form = new FormData();
+    form.set('refs', commit);
+    form.set('branch_name', branch);
+    await request('/branches', 'POST', form);
+  } catch (error) {
+    // Another publisher may have created the branch between the read and
+    // create calls. Continue only if the branch is now readable.
+    updateBranch = await requestAllowMissing(updateBranchEndpoint);
+    if (!updateBranch) throw error;
+  }
+  updateBranch = await requestAllowMissing(updateBranchEndpoint);
+  if (!updateBranch || updateBranch.name !== branch) {
+    throw new Error('Could not verify the Gitee updates branch after creation.');
+  }
 }
 let notes = await fs.readFile(path.join(root, `docs/releases/${tag}.md`), 'utf8');
 notes += `\n\n来源提交：\`${commit}\`\n\n| 文件 | 字节 | SHA256 |\n| --- | ---: | --- |\n`;
@@ -82,6 +123,43 @@ for (const asset of assets) {
 if (release.prerelease) release = await request(`/releases/${release.id}`, 'PATCH', { tag_name: tag, name: `Qtools ${tag} · Windows x64`, body: notes, prerelease: false });
 release = await request(`/releases/tags/${tag}`);
 if (release.prerelease || release.draft || release.target_commitish !== commit) throw new Error('Final release state mismatch.');
-const receipt = { releaseId: release.id, version, tag, commit, prerelease: release.prerelease, draft: release.draft ?? 'not exposed by Gitee API', url: `https://gitee.com/luoyu318/qtools/releases/tag/${tag}`, verifiedAt: new Date().toISOString(), attachments: assets };
+const manifestEndpoint = '/contents/stable.json';
+const previousManifest = await requestAllowMissing(`${manifestEndpoint}?ref=${encodeURIComponent(branch)}`);
+let previousSequence = 0;
+if (previousManifest) {
+  let previous;
+  try {
+    previous = JSON.parse(Buffer.from(previousManifest.content || '', 'base64').toString('utf8'));
+  } catch {
+    throw new Error('The existing Gitee stable manifest is unreadable; refusing to replace it.');
+  }
+  previousSequence = previous.qtools?.sequence || 0;
+  const existingBytes = Buffer.from(previousManifest.content || '', 'base64');
+  if (existingBytes.equals(manifestBytes)) {
+    console.log('Gitee stable manifest already matches this release.');
+  } else {
+    if (!Number.isSafeInteger(previousSequence) || manifest.qtools.sequence <= previousSequence) {
+      throw new Error(`QTOOLS_UPDATE_SEQUENCE must exceed the published sequence ${previousSequence}.`);
+    }
+    await request(manifestEndpoint, 'PUT', {
+      branch,
+      message: `Publish Qtools ${version} update manifest`,
+      content: manifestBytes.toString('base64'),
+      sha: previousManifest.sha,
+    });
+  }
+} else {
+  if (manifest.qtools.sequence <= previousSequence) throw new Error('The initial update sequence must be positive.');
+  await request(manifestEndpoint, 'POST', {
+    branch,
+    message: `Publish Qtools ${version} update manifest`,
+    content: manifestBytes.toString('base64'),
+  });
+}
+const publishedManifest = await requestAllowMissing(`${manifestEndpoint}?ref=${encodeURIComponent(branch)}`);
+if (!publishedManifest || !Buffer.from(publishedManifest.content || '', 'base64').equals(manifestBytes)) {
+  throw new Error('Published stable.json could not be read back from the updates branch.');
+}
+const receipt = { releaseId: release.id, version, tag, commit, prerelease: release.prerelease, draft: release.draft ?? 'not exposed by Gitee API', url: `https://gitee.com/luoyu318/qtools/releases/tag/${tag}`, updateManifest: `https://gitee.com/luoyu318/qtools/raw/${branch}/stable.json`, updateSequence: manifest.qtools.sequence, verifiedAt: new Date().toISOString(), attachments: assets };
 await fs.writeFile(path.join(directory, 'release-receipt.json'), JSON.stringify(receipt, null, 2));
 console.log(JSON.stringify(receipt, null, 2));

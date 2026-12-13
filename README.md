@@ -66,7 +66,7 @@ SDK、CLI、开发 skill 和插件示例保留在源码仓库，开发方式见[
 
 运行需要 WebView2。免安装版请保留 EXE 旁的完整 `node/` 目录、`Everything64.dll` 和许可证文件，分别供插件后台与文件搜索使用；不要只复制 EXE。
 
-便携版同时保留 `.qtools-portable` 标记，数据和缓存保存在解压目录的 `data/` 中。请解压到可写目录；升级时保留自己的 `data/`。旧版免安装程序的系统用户目录数据不会自动迁移。
+便携版同时保留 `.qtools-portable` 标记，数据和缓存保存在解压目录的 `data/` 中。请解压到可写目录；升级时继续保留自己的 `data/`。当前源码已加入一次性迁移：启动便携版时会把旧版默认用户目录中的历史记录、快捷入口、插件和缓存合并到便携目录，已有便携数据优先保留，旧目录保留。该修复尚未包含在已发布的 v0.4.1 安装包中，详见[待发布更新](docs/releases/unreleased.md)。
 
 ### 2. 呼出、搜索、打开
 
@@ -76,7 +76,7 @@ SDK、CLI、开发 skill 和插件示例保留在源码仓库，开发方式见[
 
 ### 3. 添加常用入口和工具
 
-在「设置 → 快捷入口」添加常用文件、目录、便携程序或网址，也可以把文件和文件夹拖入添加区域。从 [Qtools Plugins 插件仓库](https://gitee.com/luoyu318/qtools-plugins) 选择并下载需要的 `.qplugin`，再到「设置 → 插件管理」安装。
+在「设置 → 快捷入口」添加常用文件、目录、便携程序或网址，也可以把文件和文件夹拖入添加区域。从 [Qtools Plugins 插件仓库](https://gitee.com/luoyu318/qtools-plugins) 选择并下载需要的 `.qplugin`，再到「设置 → 插件管理」安装。当前源码也支持把单个 `.qplugin` 拖入插件管理工作区，检查插件信息后确认安装。
 
 想搜索本机文件？运行标准版或 Portable 版 Everything，保持后台运行并启用 IPC，再到「设置 → 搜索」开启「搜索文件名」。Lite 版不支持 SDK 搜索。
 
@@ -137,4 +137,6 @@ npm run desktop:build
 | [0.2.0 验收报告](docs/plugins/acceptance-2026-12-04.md) | 任务与验证结果的对应关系。 |
 | [插件隔离实验页](docs/plugin-lab/index.html) · [交互原型](docs/prototype/index.html) | 下载到本地后用浏览器打开。 |
 
-开发插件：`npm run plugin -- init ../my-plugin --id dev.example.my-plugin --template ui`；`--template hybrid` 和 `--template node` 分别创建混合与无界面后台项目。运行 `npm run plugin:test` 验证 SDK/CLI，`npm run plugin:examples` 打包五个 v3 UI 示例。Node 示例的打包与测试见 [node-workbench](plugins/node-workbench/README.md)。
+开发插件：`npm run plugin -- init ../my-plugin --id dev.example.my-plugin --template ui`；另有 React、Vue、混合与无界面 Node 模板。当前开发源码提供「设置 → 开发者」的新建与导入，点击「运行插件」可在主搜索窗口查看 UI。项目设置位于各自卡片下方，可点击展开或收起；运行界面右上角可重载、调试或切换「独立窗口」。静态源码保存后刷新，React/Vue 使用本地开发服务热更新，CLI/AI agent 可连接同一个活动宿主会话。已发布的 v0.4.1 不包含这些新入口，详见[待发布更新](docs/releases/unreleased.md)。
+
+运行 `npm run plugin:test` 验证 SDK/CLI，`npm run plugin:examples` 打包五个 v3 UI 示例。Node 示例的打包与测试见 [node-workbench](plugins/node-workbench/README.md)。

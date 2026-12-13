@@ -21,7 +21,7 @@ function deadline(promise, label, milliseconds = 8000) {
   return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(label)), milliseconds); })]).finally(() => clearTimeout(timer));
 }
 
-async function backend(t, source, { extension = 'mjs', initialize = true, host } = {}) {
+async function backend(t, source, { extension = 'mjs', initialize = true, host, runtimeEnv = {} } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'qtools-node-transport-'));
   const entry = path.join(directory, `index.${extension}`);
   await fs.writeFile(entry, source);
@@ -75,7 +75,9 @@ async function backend(t, source, { extension = 'mjs', initialize = true, host }
     cwd: directory, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, QTOOLS_PLUGIN_PIPE: address, QTOOLS_PLUGIN_TOKEN: token,
       QTOOLS_PLUGIN_ID: 'dev.example.transport', QTOOLS_PLUGIN_VERSION: '0.1.0',
-      QTOOLS_PLUGIN_SESSION: 'node-session', QTOOLS_PLUGIN_DATA: directory, QTOOLS_PLUGIN_ENTRY: entry },
+      QTOOLS_PLUGIN_SOURCE_ID: '', QTOOLS_PLUGIN_PROJECT_ID: '',
+      QTOOLS_PLUGIN_SESSION: 'node-session', QTOOLS_PLUGIN_DATA: directory, QTOOLS_PLUGIN_ENTRY: entry,
+      ...runtimeEnv },
   });
   child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-1024 * 1024); });
   child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-1024 * 1024); });
@@ -109,8 +111,30 @@ qtools.backend.handle('activation', () => ({ first, current: qtools.activation, 
   assert.deepEqual(response.result.first, initial);
   assert.equal(response.result.runtime.sessionId, 'node-session');
   assert.equal(response.result.runtime.nodeVersion, '24.13.0');
+  assert.equal(response.result.runtime.sourcePluginId, 'dev.example.transport');
+  assert.equal(response.result.runtime.development, false);
+  assert.equal(Object.hasOwn(response.result.runtime, 'projectId'), false);
   f.send({ kind: 'stop' });
   assert.equal((await deadline(f.exited, 'Stop did not finish.')).code, 0);
+});
+
+test('development runtime exposes stable host identity and original source identity separately', async t => {
+  const f = await backend(t, esmImport + `
+qtools.backend.handle('identity', () => ({ runtime: qtools.runtime, frozen: Object.isFrozen(qtools.runtime) }));
+`, { runtimeEnv: {
+    QTOOLS_PLUGIN_ID: 'dev.example.transport.dev.a1b2c3',
+    QTOOLS_PLUGIN_SOURCE_ID: 'dev.example.transport',
+    QTOOLS_PLUGIN_PROJECT_ID: 'a1b2c3',
+  } });
+  await f.ready();
+  const response = await f.invoke('identity');
+  assert.equal(response.ok, true);
+  assert.equal(response.result.frozen, true);
+  assert.equal(response.result.runtime.pluginId, 'dev.example.transport.dev.a1b2c3');
+  assert.equal(response.result.runtime.sourcePluginId, 'dev.example.transport');
+  assert.equal(response.result.runtime.projectId, 'a1b2c3');
+  assert.equal(response.result.runtime.development, true);
+  assert.equal(response.result.runtime.dataPath, f.directory);
 });
 
 test('CommonJS registers handlers and stop callbacks execute before exit', async t => {

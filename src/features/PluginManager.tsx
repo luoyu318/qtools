@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview';
 import { Activity, ArrowLeft, Check, Command, GitBranch, MoreHorizontal, PackageOpen, Search, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
 import { PluginIcon } from '../components/PluginIcon';
 import { useEvent } from '../hooks';
@@ -163,6 +164,7 @@ export function PluginManager({ notify, onBack, onDetailChange, onModalChange }:
   const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
   const [inspected, setInspected] = useState<InspectedPlugin | null>(null);
   const [packageBase64, setPackageBase64] = useState('');
+  const [packagePath, setPackagePath] = useState('');
   const [localBusy, setBusy] = useState(false);
   const [repositoryBusy, setRepositoryBusy] = useState(false);
   const busy = localBusy || repositoryBusy;
@@ -174,6 +176,7 @@ export function PluginManager({ notify, onBack, onDetailChange, onModalChange }:
   const [sortBy, setSortBy] = useState<'recent' | 'name'>('recent');
   const [pluginsLoaded, setPluginsLoaded] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const packageInputRef = useRef<HTMLInputElement>(null);
   const detailBackRef = useRef<HTMLButtonElement>(null);
   const listScrollTop = useRef(0);
   const returnFocusId = useRef<string | null>(null);
@@ -187,9 +190,17 @@ export function PluginManager({ notify, onBack, onDetailChange, onModalChange }:
   const [confirmSourceChange, setConfirmSourceChange] = useState(false);
   const inspectionReturnFocus = useRef<HTMLElement | null>(null);
   const installing = useRef(false);
+  const inspectionActive = useRef(false);
+  const inspectionGeneration = useRef(0);
+  const dragState = useRef({ busy: false, previewOpen: false });
+  const inspectDroppedPackage = useRef<(path: string) => void>(() => {});
+  const [pluginDragging, setPluginDragging] = useState(false);
+  const [pluginDragCount, setPluginDragCount] = useState(0);
   const previewOpen = Boolean(inspected);
+  dragState.current = { busy, previewOpen };
   useEffect(() => { onModalChange?.(previewOpen); }, [previewOpen, onModalChange]);
   useEffect(() => () => { onModalChange?.(false); }, [onModalChange]);
+  useEffect(() => () => { inspectionGeneration.current += 1; }, []);
   const loadSources = () => request<Record<string, string>>('list_plugin_sources').then(next => {
     setSources(next && typeof next === 'object' && !Array.isArray(next) ? next : {});
   }).catch(error => notify(errorText(error)));
@@ -210,6 +221,57 @@ export function PluginManager({ notify, onBack, onDetailChange, onModalChange }:
   }).catch(error => { setPluginsLoaded(true); notify(errorText(error)); return []; });
   useEffect(() => { void load(); void loadSources(); }, []);
   useEvent('plugins-changed', () => { void load(); void loadSources(); });
+
+  useEffect(() => {
+    if (!desktop) return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    let dragCount = 0;
+    const isPluginPackage = (path: string) => path.toLowerCase().endsWith('.qplugin');
+    const inside = (event: Exclude<DragDropEvent, { type: 'leave' }>) => {
+      const bounds = workspaceRef.current?.getBoundingClientRect();
+      if (!bounds) return false;
+      const scale = window.devicePixelRatio || 1;
+      const x = event.position.x / scale;
+      const y = event.position.y / scale;
+      return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
+    };
+    // `desktop` is mocked independently in browser based component tests and
+    // older embedded hosts may not expose the webview metadata yet. Treat an
+    // unavailable native event bridge as a no-op; file-picker installation
+    // remains available in that case.
+    let webview: ReturnType<typeof getCurrentWebview>;
+    try { webview = getCurrentWebview(); } catch { return () => { disposed = true; }; }
+    void webview.onDragDropEvent(({ payload }) => {
+      if (disposed) return;
+      if (payload.type === 'leave') {
+        dragCount = 0; setPluginDragging(false); setPluginDragCount(0); return;
+      }
+      if (payload.type === 'enter') dragCount = payload.paths.filter(isPluginPackage).length;
+      const within = inside(payload);
+      const available = !inspectionActive.current && !dragState.current.busy && !dragState.current.previewOpen;
+      if (payload.type === 'drop') {
+        setPluginDragging(false); setPluginDragCount(0); dragCount = 0;
+        if (!within) return;
+        if (!available) { notify('请先完成当前插件操作，再拖入新的插件包。'); return; }
+        if (payload.paths.length !== 1 || !isPluginPackage(payload.paths[0])) {
+          notify('请一次拖入一个 .qplugin 插件包。'); return;
+        }
+        inspectDroppedPackage.current(payload.paths[0]);
+      } else {
+        setPluginDragging(within && available && dragCount > 0);
+        setPluginDragCount(dragCount);
+      }
+    }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; })
+      .catch(reason => { if (!disposed) notify(`插件拖放监听未能启动：${errorText(reason)}`); });
+    return () => { disposed = true; stop?.(); };
+  }, [notify]);
+
+  useEffect(() => {
+    const workspace = workspaceRef.current;
+    workspace?.classList.toggle('plugin-drop-active', pluginDragging);
+    return () => { workspace?.classList.remove('plugin-drop-active'); };
+  }, [pluginDragging]);
 
   useEffect(() => {
     if (!pluginsLoaded) return;
@@ -284,31 +346,44 @@ export function PluginManager({ notify, onBack, onDetailChange, onModalChange }:
     setDetailTab(tab);
   };
 
-  const inspect = async (file?: File, returnFocus?: HTMLElement) => {
-    if (!file || busy || inspected) return;
-    if (!file.name.toLowerCase().endsWith('.qplugin')) { notify('请选择 .qplugin 插件包。'); return; }
-    if (file.size > 256 * 1024 * 1024) { notify('插件包不能超过 256 MiB。'); return; }
-    inspectionReturnFocus.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  const inspect = async (file?: File, returnFocus?: HTMLElement, droppedPath?: string) => {
+    if ((!file && !droppedPath) || inspectionActive.current || busy || inspected) return;
+    const fileName = file?.name ?? droppedPath ?? '';
+    if (!fileName.toLowerCase().endsWith('.qplugin')) { notify('请选择 .qplugin 插件包。'); return; }
+    if (file && file.size > 256 * 1024 * 1024) { notify('插件包不能超过 256 MiB。'); return; }
+    // Native drops can arrive before React commits the busy state. Keep this
+    // guard through the preview so a later drop cannot replace its package.
+    inspectionActive.current = true;
+    const generation = inspectionGeneration.current;
+    inspectionReturnFocus.current = returnFocus ?? packageInputRef.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setBusy(true);
     try {
-      const encoded = encodeBase64(await file.arrayBuffer());
-      const result = await request<InspectedPlugin>('inspect_plugin', { packageBase64: encoded });
+      const encoded = file ? encodeBase64(await file.arrayBuffer()) : '';
+      if (inspectionGeneration.current !== generation) return;
+      const result = await request<InspectedPlugin>('inspect_plugin', droppedPath ? { packagePath: droppedPath } : { packageBase64: encoded });
+      if (inspectionGeneration.current !== generation) return;
       setRepositoryInspection(null); setConfirmSourceChange(false);
-      setPackageBase64(encoded); setInspected(result); setAllowDowngrade(false); setDevReinstall(false); setResetData(false);
+      setPackageBase64(encoded); setPackagePath(droppedPath ?? ''); setInspected(result); setAllowDowngrade(false); setDevReinstall(false); setResetData(false);
       notify(`已检查 ${result.manifest.name}，请查看来源、能力说明和更新内容。`);
-    } catch (error) { setInspected(null); setPackageBase64(''); notify(errorText(error)); }
-    finally { setBusy(false); }
+    } catch (error) {
+      if (inspectionGeneration.current !== generation) return;
+      inspectionActive.current = false; setInspected(null); setPackageBase64(''); setPackagePath(''); notify(errorText(error));
+    } finally { if (inspectionGeneration.current === generation) setBusy(false); }
   };
+  inspectDroppedPackage.current = path => { void inspect(undefined, packageInputRef.current ?? undefined, path); };
 
   const inspectRepository = (result: RepositoryInspection, returnFocus?: HTMLElement) => {
+    if (inspectionActive.current) return;
+    inspectionActive.current = true;
     inspectionReturnFocus.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    setPackageBase64(''); setInspected(result.inspected); setRepositoryInspection(result); setConfirmSourceChange(false);
+    setPackageBase64(''); setPackagePath(''); setInspected(result.inspected); setRepositoryInspection(result); setConfirmSourceChange(false);
     setAllowDowngrade(false); setDevReinstall(false); setResetData(false);
     notify(`已检查 ${result.inspected.manifest.name}，请确认来源、能力说明和更新内容。`);
   };
 
   const clearInspection = () => {
-    setInspected(null); setPackageBase64(''); setRepositoryInspection(null); setConfirmSourceChange(false);
+    inspectionActive.current = false;
+    setInspected(null); setPackageBase64(''); setPackagePath(''); setRepositoryInspection(null); setConfirmSourceChange(false);
     setAllowDowngrade(false); setDevReinstall(false); setResetData(false);
   };
   const cancelInspection = () => {
@@ -316,13 +391,13 @@ export function PluginManager({ notify, onBack, onDetailChange, onModalChange }:
   };
 
   const install = async () => {
-    if (!inspected || !packageBase64 && !repositoryInspection || busy || installing.current || installBlocked) return;
+    if (!inspected || !packageBase64 && !packagePath && !repositoryInspection || busy || installing.current || installBlocked) return;
     installing.current = true;
     setBusy(true);
     try {
       const options = { expectedHash: inspected.packageHash, grantedPermissions: [], allowDowngrade, devReinstall, resetData };
       if (repositoryInspection) await request('install_repository_plugin', { ...options, repositoryUrl: repositoryInspection.repositoryUrl, pluginId: inspected.manifest.id, confirmSourceChange });
-      else await request('install_plugin', { ...options, packageBase64 });
+      else await request('install_plugin', packagePath ? { ...options, packagePath } : { ...options, packageBase64 });
       const wasRepository = Boolean(repositoryInspection);
       await load(); await loadSources(); clearInspection(); notify(wasRepository ? '插件已安装并关联仓库，可以在搜索框中查找它的命令。' : '插件已安装，可以在搜索框中查找它的命令。');
     } catch (error) { notify(errorText(error)); }
@@ -375,10 +450,11 @@ export function PluginManager({ notify, onBack, onDetailChange, onModalChange }:
       <div><h1>插件管理</h1><p>把顺手的能力留在这里，让每一个小工具各尽其用。</p></div>
       <div className="plugin-manager-actions">{onBack && <button className="button small" onClick={onBack}><ArrowLeft size={14} />返回搜索</button>}
         <button type="button" className="button" disabled={busy} onClick={() => { if (selectedPluginRef.current) { clearDetailRoute(); setActivePlugin(null); } setPage('repositories'); }}><GitBranch size={14} />从仓库安装</button>
-        <label className={`button primary plugin-install-button${busy ? ' disabled' : ''}`}><Upload size={14} />{busy ? '正在检查…' : '安装本地插件'}<input type="file" accept=".qplugin" disabled={busy || !desktop} onChange={selectFile} /></label>
+        <label className={`button primary plugin-install-button${busy ? ' disabled' : ''}`}><Upload size={14} />{busy ? '正在检查…' : '安装本地插件'}<input ref={packageInputRef} type="file" accept=".qplugin" disabled={busy || !desktop} onChange={selectFile} /></label>
       </div>
     </header>
-    <div className="plugin-manager-workspace" ref={workspaceRef}>
+    <div className={`plugin-manager-workspace-frame${pluginDragging ? ' is-plugin-dragging' : ''}`}>
+    <div className="plugin-manager-workspace" ref={workspaceRef} tabIndex={-1}>
     {!selectedPlugin && <nav className="plugin-library-tabs" aria-label="插件管理栏目"><button type="button" aria-pressed={page === 'installed'} onClick={() => setPage('installed')}>已安装<span>{plugins.length}</span></button><button type="button" aria-pressed={page === 'repositories'} onClick={() => setPage('repositories')}>仓库订阅</button></nav>}
     <PluginRepositories active={!selectedPlugin && page === 'repositories'} plugins={plugins} sources={sources} disabled={localBusy} autoCheckPaused={previewOpen} notify={notify} onInspect={inspectRepository} onBusyChange={setRepositoryBusy} />
     {!selectedPlugin && page === 'installed' && <>
@@ -428,6 +504,8 @@ export function PluginManager({ notify, onBack, onDetailChange, onModalChange }:
       </div>
       <footer className="plugin-detail-footer"><button className="text-button danger" disabled={busy} onClick={() => void uninstall(selectedPlugin)}><Trash2 size={14} />卸载插件</button><span>卸载将删除插件本地数据，并结束正在运行的会话。</span></footer>
     </section>}
+    </div>
+    {pluginDragging && <div className="plugin-drop-overlay" aria-live="polite"><PackageOpen size={25} /><strong>松开即可检查插件包</strong><span>{pluginDragCount > 1 ? `检测到 ${pluginDragCount} 个插件包，请一次拖入一个。` : '安装前会显示插件信息与能力说明。'}</span></div>}
     </div>
     {inspected && <PluginInstallDialog busy={busy} onClose={cancelInspection} returnFocus={inspectionReturnFocus.current}>
       <header className="plugin-install-dialog-header">

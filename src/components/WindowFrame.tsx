@@ -1,9 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
-// Draw the same inset shadow as the launcher without Windows' undecorated
-// non-client border. Maximized windows use the full client area instead.
-export function WindowFrame({ children }: { children: ReactNode }) {
+// Fill the native client area. Maximized and custom frames control their own corners.
+export function WindowFrame({ children, custom = false, nativeShadow = false }: { children: ReactNode; custom?: boolean; nativeShadow?: boolean }) {
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
     const window = getCurrentWindow();
@@ -24,5 +23,5 @@ export function WindowFrame({ children }: { children: ReactNode }) {
     return () => { disposed = true; stop?.(); };
   }, []);
 
-  return <div className={`desktop-window-frame${maximized ? ' is-maximized' : ''}`}>{children}</div>;
+  return <div className={`desktop-window-frame${maximized ? ' is-maximized' : ''}${custom ? ' is-custom' : ''}${nativeShadow ? ' is-native-shadow' : ''}`}>{children}</div>;
 }

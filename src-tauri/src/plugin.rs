@@ -56,6 +56,18 @@ pub struct ManifestV1 {
         deserialize_with = "non_null_data"
     )]
     pub data: Option<DataCompatibility>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_window"
+    )]
+    pub window: Option<crate::plugin_window::PluginWindowOptions>,
+}
+
+fn non_null_window<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::plugin_window::PluginWindowOptions>, D::Error> {
+    crate::plugin_window::PluginWindowOptions::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -168,6 +180,8 @@ pub struct PluginDescriptor {
     pub package_hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<DataCompatibility>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::plugin_window::PluginWindowOptions>,
 }
 
 #[derive(Clone, Debug)]
@@ -416,6 +430,8 @@ pub struct PluginLaunch {
     pub granted_permissions: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view_state: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub development: Option<serde_json::Value>,
 }
 
 pub fn validate_package(bytes: &[u8], host_version: &str) -> Result<ValidatedPackage, String> {
@@ -619,13 +635,19 @@ pub fn valid_plugin_id(value: &str) -> bool {
         })
 }
 
-fn validate_manifest(
+pub(crate) fn validate_manifest(
     manifest: &ManifestV1,
     host_version: Option<&str>,
     files: &HashMap<String, PathBuf>,
 ) -> Result<(), String> {
     if !matches!(manifest.manifest_version, 1 | 2 | 3) {
         return Err("只支持 manifestVersion 1、2 和 3。".into());
+    }
+    if let Some(window) = &manifest.window {
+        if manifest.manifest_version < 2 || manifest.entry.is_empty() {
+            return Err("窗口配置需要 manifestVersion 2 或 3 的界面插件。".into());
+        }
+        window.validate()?;
     }
     if !valid_plugin_id(&manifest.id) {
         return Err("插件 ID 必须为小写反向域名格式。".into());
@@ -979,6 +1001,7 @@ pub fn descriptor(
 ) -> PluginDescriptor {
     PluginDescriptor {
         data: manifest.data.clone(),
+        window: manifest.window.clone(),
         manifest_version: manifest.manifest_version,
         id: manifest.id.clone(),
         version: manifest.version.clone(),
@@ -1458,6 +1481,54 @@ mod tests {
         )
         .unwrap_err()
         .contains("manifestVersion"));
+    }
+
+    #[test]
+    fn custom_window_manifest_requires_a_current_ui_plugin_and_reaches_the_descriptor() {
+        let validate = |manifest: &serde_json::Value| {
+            let manifest = manifest.to_string();
+            validate_package(
+                &package(&[
+                    ("manifest.json", manifest.as_bytes()),
+                    ("dist/index.html", b"<html></html>"),
+                    ("backend.mjs", b"export default {};"),
+                ]),
+                "0.4.2",
+            )
+        };
+        let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+        manifest["window"] = serde_json::json!({
+            "frame": "custom", "width": 180.0, "height": 128.0,
+            "transparent": true, "position": "remember",
+        });
+        assert!(validate(&manifest).unwrap_err().contains("manifestVersion"));
+        for version in [2, 3] {
+            manifest["manifestVersion"] = serde_json::json!(version);
+            let validated = validate(&manifest).unwrap();
+            let descriptor = descriptor(validated.manifest, validated.package_hash, true, vec![]);
+            let serialized = serde_json::to_value(descriptor).unwrap();
+            assert_eq!(serialized["window"], manifest["window"]);
+        }
+
+        manifest["entry"] = serde_json::json!("");
+        manifest["backend"] = serde_json::json!("backend.mjs");
+        assert!(validate(&manifest).unwrap_err().contains("界面插件"));
+        manifest.as_object_mut().unwrap().remove("window");
+        assert!(validate(&manifest).is_ok());
+    }
+
+    #[test]
+    fn window_manifest_rejects_null_and_unknown_options() {
+        let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+        manifest["manifestVersion"] = serde_json::json!(2);
+        for window in [
+            serde_json::Value::Null,
+            serde_json::json!({"frame": "custom", "opacity": 0.5}),
+            serde_json::json!({"frame": null}),
+        ] {
+            manifest["window"] = window;
+            assert!(serde_json::from_value::<ManifestV1>(manifest.clone()).is_err());
+        }
     }
 
     #[test]

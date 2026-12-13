@@ -1,6 +1,8 @@
 # 宿主与 Node API
 
-本页面向 Qtools 0.4.1 / SDK 0.4.0。精确接口见 [UI 类型](sdk-api.d.ts) 和 [Node 类型](node-api.d.ts)。UI 在 `sandbox="allow-scripts"` 的隔离 iframe 中运行，不带 allow-same-origin，不依赖 localStorage、父页面 DOM、Tauri、CDN、直接 fetch/WebSocket。UI 联网用 SDK，完整 Node 功能放后台。
+本页面向 Qtools 当前开发源码 / SDK 0.5.0。精确接口见 [UI 类型](sdk-api.d.ts) 和 [Node 类型](node-api.d.ts)。正式插件和静态源码 UI 在 `sandbox="allow-scripts"` 的隔离 iframe 中运行，不带 allow-same-origin，不依赖 localStorage、父页面 DOM、Tauri、CDN、直接 fetch/WebSocket。UI 业务联网用 SDK，完整 Node 功能放后台。
+
+本地开发服务模式为框架资源与 HMR 提供回环 HTTP/WebSocket 代理，并允许该开发 iframe 保持自己的来源。它只用于开发者中心登记的回环服务，不改变正式安装包的 UI 边界，也不提供 Node、Tauri 或宿主 DOM 访问。发布前仍需构建 dist 并在真实宿主安装验证。
 
 静态 UI 使用 CLI 生成的 `qtools-sdk.js` 普通脚本，再加载业务脚本：
 
@@ -33,6 +35,16 @@ CommonJS 使用 `const { qtools } = require('@qtools/plugin-sdk/node')`；UI 在
 
 Node 的 `qtools.runtime` 提供 pluginId/version/sessionId/dataPath/nodeVersion。标准 fs、fetch/net、child_process、npm 与原生模块在 Node 后台直接使用；模块需要匹配平台、架构和 Node ABI。
 
+### 开发运行身份与数据
+
+包含同 ID 共存变更的宿主中，Node `qtools.runtime.pluginId` 为当前运行身份，`sourcePluginId` 为原清单 ID；开发项目另有 `projectId` 和 `development:true`。正式插件的两个 ID 相同。UI 与 Node 的 `qtools.capabilities()` 同样可返回 `pluginId/sourcePluginId/projectId/development`。新增字段兼容旧宿主时视为可选；Node 需要原业务 ID 时使用 `qtools.runtime.sourcePluginId ?? qtools.runtime.pluginId`，不要拆分运行 ID 后缀。
+
+开发实例的 SDK KV、Node 宿主管理目录和窗口状态与正式实例及其他项目分开。Node 的本地工作数据写入 `qtools.runtime.dataPath`，不要按原 ID 拼正式数据目录。原生 `fs`、用户自定绝对路径、外部数据库、账号或远程 API 不因开发身份而自动隔离，联调自行选用测试资源。本期没有把正式数据复制到开发项目的快照 API。
+
+多个开发登记、数据与独立窗口可以共存；同一宿主的 CLI 通道关联当前联调项目。切换时先在开发者中心运行目标项目，通道随之切换，再用该目录的 `--project` 连接并重新读取状态。
+
+静态/正式 UI 的 opaque origin 不能当作 localStorage 持久存储；开发服务的独立回环 origin 也有会话生命周期。SDK KV 迁移不代表浏览器 localStorage/IndexedDB 或外部业务数据被复制。旧登记迁移与源码 ID 保持规则见 [同 ID 开发项目](tooling-and-manifest.md#同-id-开发项目)。
+
 Node 的 qtools.ready() 等待初始激活，onActivate 接收后续激活。NodeActivation 在 UI Activation 的基础上扩展 invocation/theme 的取值：后台启动的 invocation 为 background，theme 可为 system，commandId 可以为空。
 
 storage、clipboard、notifications.show、dialog.confirm/select/prompt、shell.openUrl 使用宿主 RPC。参数示例（在激活后的 async 业务处理函数中）：
@@ -56,6 +68,26 @@ UI context.saveFile 返回 {ref,name,path}，path 为真实保存路径，可用
 capabilities 仅披露；旧 permissions.query/request 是兼容接口，不申请或创建可阻断操作的授权。调用失败按 error.code 处理参数错误、会话结束、取消、超时、冲突、OS拒绝和资源上限。不要用重复授权来恢复调用。
 
 日志只记录方法和脱敏分类，不收集文件/剪贴板正文、凭据或 HTTP 正文。宿主观察不能完整覆盖直接 Node/native/子进程行为。
+
+## 窗口与文件拖放
+
+需要 Qtools >=0.4.2 与 SDK >=0.5.0。清单的 `window.frame` 可选 `host`（默认宿主标题栏）或 `custom`（插件自绘），只影响独立窗口；嵌入主窗仍有宿主返回、调试及独立窗口按钮。`window` 只用于 v2/v3 且有 UI 入口的插件。尺寸、最小最大尺寸、`resizable/maximizable`、`transparent/shadow` 与 `position:center|remember` 见 Schema；单位为逻辑像素。host 最小值不得低于 520×380；custom 默认最小 64×64，各尺寸不得超过 8192。
+
+`shadow` 在 `host` 模式默认 `true`，在 `custom` 模式默认 `false`，显式配置优先；`transparent` 默认值仍为 `host: true`、`custom: false`。阴影由操作系统绘制，宿主外框铺满客户区，无需给页面增加阴影外边距。
+
+`qtools.window.getState()` 查询模式、有效外框、尺寸位置、DPI、最大化/置顶等状态。用 `window.onStateChanged(listener)` 跟踪变化，返回取消订阅函数。首次状态显式查询，不假定事件立即发送。`capabilities.methods` 检查方法，`capabilities.events` 检查 `host.windowStateChanged` 与 `host.fileDragDrop`。
+
+`width/height` 是原生客户区尺寸，含宿主标题栏和内边距，不是 iframe 视口。`x/y` 是外窗左上角，按当前显示器 `scaleFactor` 换算为逻辑屏幕坐标；跨 DPI 显示器后重新查询。原生移动和缩放异步生效，用状态事件确认结果。
+
+只在 `state.mode==='detached'` 时启用 `startDragging()`、`startResize({direction})`、`minimize/maximize/restore/close()`、`setSize({width,height})`、`setPosition({x,y})`、`setTitle({title})`、`setAlwaysOnTop({alwaysOnTop})`；嵌入模式变更返回 `E_UNSUPPORTED`，不会影响宿主主窗。方向为 North/NorthEast/East/SouthEast/South/SouthWest/West/NorthWest。尺寸位置为逻辑像素，屏幕位置允许负值。Node SDK 不提供窗口对象。
+
+自绘标题栏的鼠标处理排除按钮，只在左键时调用 `startDragging`；边缘调用 `startResize`。以有效 `frame` 决定是否绘制标题栏，恢复宿主外框后隐藏自绘栏。独立窗口内按 `Ctrl+Alt+Shift+F12` 恢复宿主标题栏，恢复后的「使用自绘标题栏」按钮切回自绘模式。启动失败时会自动恢复宿主标题栏，错误页只提供宿主窗口控件，不提供切回自绘模式的入口。透明需原生 `transparent:true` 和插件 HTML/CSS 透明背景同时成立。CSS 圆角、透明区域只是视觉效果，原生命中仍为矩形；没有整体 opacity、原生形状裁剪、鼠标穿透、屏幕矩形映射或原生浮层 API。
+
+`qtools.ui.onFileDragDrop(listener)` 接收 `enter/over/leave/drop` 并返回取消函数。enter/over/drop 的 `position:{x,y}` 为插件 iframe 视口 CSS 像素，可直接比较目标 DOM 的 `getBoundingClientRect()`；不叠加文档滚动，不推算屏幕/DPI。leave 的 position 为 null。事件以插件内容区为边界，插件内的聊天区等子区域自行做 DOM 命中并绘制提示层。
+
+仅 drop 含 `items:[{path,name,kind:'file'|'directory',size:number|null}]` 和 `errors:[{index,code,message}]`。目录 size 为 null，不递归。路径由宿主校验，拒绝项不暴露其路径。最多 64 项，超出时整批 items 为空；首版只支持真实磁盘文件和目录，虚拟附件不支持。拖放只交付输入，不自动读取/上传/创建旧式 context ref，也不继承 selectFiles 的 256 MiB 大小限制。纯 UI 可用现有 fs.openRead/readChunk/readChunks，Node 可按路径读取和传输；后续调用遵守各自限制。业务读取有副作用时仍由业务按钮触发。
+
+插件刷新、关闭或迁移，以及页面隐藏、会话暂停、出现宿主模态遮罩或取消拖放时清提示，销毁时取消订阅；异步读取用 generation 或 AbortSignal 避免迟到结果覆盖新输入。底层调试器停靠可能造成原生拖放坐标偏差，精确坐标测试使用分离调试器。真实验证覆盖主窗/独立窗、host/custom、聊天区进出、DPI、跨屏、取消、旧会话和多文件/目录。浏览器 mock 不提供这些原生能力。
 
 ## UI 状态与生命周期
 

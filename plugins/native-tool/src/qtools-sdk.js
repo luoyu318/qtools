@@ -2,7 +2,7 @@
  * can load scripts without requiring module CORS or allowing same-origin access. */
 (function installQtoolsSdk(root) {
   'use strict';
-  const SDK_VERSION = '0.4.0';
+  const SDK_VERSION = '0.5.0';
   const LIMIT = 256 * 1024;
   const CHUNK = 64 * 1024;
   const MAX_TRANSFER = 256 * 1024 * 1024;
@@ -390,7 +390,15 @@
       context: { selectPaths, selectFiles: call('context.selectFiles'), selectImage: call('context.selectImage'), readFile: call('context.readFile'), closeFile: call('context.closeFile'), readChunks: readContextChunks, saveFile, writeFile: writeContextFile },
       storage: { get: (key, opts) => request('storage.get', { key }, opts), set: (key, value, opts) => request('storage.set', { key, value }, opts), delete: (key, opts) => request('storage.delete', { key }, opts) },
       clipboard: { readText: opts => request('clipboard.readText', {}, opts), writeText: (text, opts) => request('clipboard.writeText', { text }, opts), readImage: opts => request('clipboard.readImage', {}, opts), writeImage: (image, opts) => request('clipboard.writeImage', image, opts) },
-      ui: { notify: (message, title, opts) => request('ui.notify', { message, ...(title ? { title } : {}) }, opts), resize: call('ui.resize') },
+      ui: { notify: (message, title, opts) => request('ui.notify', { message, ...(title ? { title } : {}) }, opts), resize: call('ui.resize'), onFileDragDrop: listener => on('host.fileDragDrop', listener) },
+      window: {
+        getState: opts => request('window.getState', {}, opts),
+        startDragging: opts => request('window.startDragging', {}, opts), startResize: call('window.startResize'),
+        minimize: opts => request('window.minimize', {}, opts), maximize: opts => request('window.maximize', {}, opts),
+        restore: opts => request('window.restore', {}, opts), close: opts => request('window.close', {}, opts),
+        setSize: call('window.setSize'), setPosition: call('window.setPosition'), setTitle: call('window.setTitle'), setAlwaysOnTop: call('window.setAlwaysOnTop'),
+        onStateChanged: listener => on('host.windowStateChanged', listener),
+      },
       notifications: { show: call('notifications.show') },
       dialog: { confirm: dialogCall('dialog.confirm'), select: dialogCall('dialog.select'), prompt: dialogCall('dialog.prompt') },
       shell: { openUrl: (url, opts) => request('shell.openUrl', { url }, opts) },

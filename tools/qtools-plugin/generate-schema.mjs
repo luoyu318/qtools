@@ -22,6 +22,22 @@ v2.properties.data = {
     compatibleVersions: { type: 'array', maxItems: 32, uniqueItems: true, items: { type: 'integer', minimum: 1, maximum: 2147483647 } },
   },
 };
+v2.properties.window = {
+  type: 'object', additionalProperties: false,
+  description: 'Independent UI window configuration, available in Qtools 0.4.2. Omitted configuration keeps the host title bar. Cross-field size bounds are also checked by the CLI and host.',
+  properties: {
+    frame: { enum: ['host', 'custom'], default: 'host' },
+    ...Object.fromEntries(['width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight'].map(name => [name, { type: 'number', minimum: 64, maximum: 8192 }])),
+    resizable: { type: 'boolean', default: true }, maximizable: { type: 'boolean', default: true },
+    transparent: { type: 'boolean' },
+    shadow: { type: 'boolean', description: 'Native window shadow. Defaults to true for host framing and false for custom framing; an explicit value takes precedence.' },
+    position: { enum: ['center', 'remember'], default: 'center' },
+  },
+  allOf: [{
+    if: { not: { required: ['frame'], properties: { frame: { const: 'custom' } } } },
+    then: { properties: { minWidth: { minimum: 520 }, minHeight: { minimum: 380 }, width: { minimum: 520 }, height: { minimum: 380 } } },
+  }],
+};
 delete v2.allOf;
 v2.$defs.permission.properties.id.enum = [...V2_PERMISSIONS];
 v2.$defs.acceptedContext.properties.image = { type: 'boolean' };
@@ -44,6 +60,7 @@ v3.$defs.packagePath.pattern = '^(?!/)(?!.*(?:^|/)(?:\\.\\.?|(?:CON|PRN|AUX|NUL|
 v3.allOf = [
   { anyOf: [{ required: ['entry'], properties: { entry: { type: 'string', minLength: 1 } } }, { required: ['backend'] }] },
   { if: { required: ['lifecycle'], properties: { lifecycle: { const: 'persistent' } } }, then: { required: ['backend'] } },
+  { if: { required: ['window'] }, then: { required: ['entry'], properties: { entry: { type: 'string', minLength: 1 } } } },
 ];
 await fs.writeFile(new URL('../../docs/schemas/qtools-plugin-v3.schema.json', import.meta.url), JSON.stringify(v3, null, 2) + '\n');
 console.log('Updated versioned manifest schemas. Semantic rules and resource checks also run in CLI and Rust.');

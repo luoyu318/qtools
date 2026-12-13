@@ -70,7 +70,8 @@ async function check() {
   assert.equal(bundle.qtoolsVersion, host.version);
   const entry = await fs.readFile(path.join(skill, 'SKILL.md'), 'utf8');
   assert.ok(entry.includes(`qtools-version: "${host.version}"`));
-  assert.ok(entry.includes(`tooling-version: "${packages[0].metadata.version}"`));
+  assert.ok(entry.includes(`sdk-version: "${packages[0].metadata.version}"`));
+  assert.ok(entry.includes(`tooling-version: "${packages[1].metadata.version}"`));
   for (const [source, destination, transform = value => value] of copies) {
     assert.equal(normalize(await fs.readFile(path.join(skill, destination), 'utf8')),
       normalize(transform(await fs.readFile(path.join(root, source), 'utf8'))), 'Stale reference ' + destination);
@@ -114,11 +115,22 @@ async function sync() {
     await fs.writeFile(path.join(skill, destination), normalize(transform(await fs.readFile(path.join(root, source), 'utf8'))));
   }
   const destination = path.join(skill, 'assets/tooling');
+  const previous = await readJson(path.join(destination, 'bundle.json')).catch(error => {
+    if (error.code === 'ENOENT') return { packages: [] };
+    throw error;
+  });
   const records = [];
   for (const { relative, metadata } of packages) {
     const result = pack(relative, destination), bytes = await fs.readFile(path.join(destination, result.filename));
     records.push({ name: metadata.name, version: metadata.version, file: result.filename,
       bytes: bytes.length, sha256: hash(bytes), files: [...unpackTar(bytes).keys()].sort() });
+  }
+  for (const old of previous.packages) {
+    if (records.some(item => item.file === old.file)) continue;
+    const expected = old.name.replace(/^@/, '').replaceAll('/', '-') + '-' + old.version + '.tgz';
+    assert.ok(packages.some(item => item.metadata.name === old.name)
+      && old.file === expected && path.basename(old.file) === old.file, 'Invalid previous tooling archive');
+    await fs.rm(path.join(destination, old.file), { force: true });
   }
   await fs.writeFile(path.join(destination, 'bundle.json'), JSON.stringify({ qtoolsVersion: host.version, packages: records }, null, 2) + '\n');
   await check();

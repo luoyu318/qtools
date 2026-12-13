@@ -51,6 +51,9 @@ const transport = {
   get activation() { return activation; },
   runtime: Object.freeze({
     pluginId: process.env.QTOOLS_PLUGIN_ID,
+    sourcePluginId: process.env.QTOOLS_PLUGIN_SOURCE_ID || process.env.QTOOLS_PLUGIN_ID,
+    projectId: process.env.QTOOLS_PLUGIN_PROJECT_ID || undefined,
+    development: Boolean(process.env.QTOOLS_PLUGIN_PROJECT_ID),
     version: process.env.QTOOLS_PLUGIN_VERSION,
     sessionId: process.env.QTOOLS_PLUGIN_SESSION,
     dataPath: process.env.QTOOLS_PLUGIN_DATA,

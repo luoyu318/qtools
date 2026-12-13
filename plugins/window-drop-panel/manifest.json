@@ -1,0 +1,33 @@
+{
+  "manifestVersion": 3,
+  "id": "dev.qtools.example.window-drop-panel",
+  "version": "0.1.0",
+  "name": "自绘窗口与文件拖放",
+  "description": "可选择宿主或自绘标题栏的透明面板，展示聊天区原生文件拖放。",
+  "publisher": "Qtools examples",
+  "engines": { "qtools": ">=0.4.2, <1.0.0" },
+  "entry": "dist/index.html",
+  "development": { "entry": "src/index.html" },
+  "window": {
+    "frame": "custom",
+    "width": 720,
+    "height": 600,
+    "minWidth": 420,
+    "minHeight": 360,
+    "maxWidth": 1600,
+    "maxHeight": 1200,
+    "resizable": true,
+    "maximizable": true,
+    "transparent": true,
+    "shadow": false,
+    "position": "remember"
+  },
+  "capabilities": [
+    { "id": "window", "reason": "在独立窗口中自绘标题栏并控制拖动、缩放和窗口按钮" },
+    { "id": "ui.fileDragDrop", "reason": "在用户放下文件后展示名称并按需读取首段" },
+    { "id": "fs.read", "reason": "仅在点击读取按钮时读取所放文件的前 4 KiB" }
+  ],
+  "contributes": {
+    "commands": [{ "id": "main", "title": "自绘窗口与文件拖放", "keywords": ["window-drop-panel", "自绘窗口", "文件拖放"] }]
+  }
+}

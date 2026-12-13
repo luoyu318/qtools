@@ -10,15 +10,15 @@ use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
+    future::Future,
     io::{Read, Write},
     path::PathBuf,
+    pin::Pin,
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
-    future::Future,
-    pin::Pin,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{Emitter, Manager};
@@ -67,7 +67,9 @@ impl BackendProcess {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000 | 0x4);
         }
-        let mut child = command.spawn().map_err(|e| format!("无法启动 Node 后台：{e}"))?;
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("无法启动 Node 后台：{e}"))?;
         #[cfg(windows)]
         let job = match crate::plugin_host::Job::attach_and_resume(&child) {
             Ok(job) => job,
@@ -120,7 +122,11 @@ struct BackendLog {
 impl BackendLog {
     fn new(path: PathBuf) -> Self {
         let size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-        let file = OpenOptions::new().create(true).append(true).open(&path).ok();
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
         Self { path, file, size }
     }
 
@@ -130,21 +136,35 @@ impl BackendLog {
             let previous = self.path.with_file_name("runtime.previous.log");
             let _ = fs::remove_file(&previous);
             let _ = fs::rename(&self.path, previous);
-            self.file = OpenOptions::new().create(true).truncate(true).write(true).open(&self.path).ok();
+            self.file = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&self.path)
+                .ok();
             self.size = 0;
         }
         if let Some(file) = self.file.as_mut() {
-            if file.write_all(bytes).is_ok() { self.size += bytes.len() as u64; }
+            if file.write_all(bytes).is_ok() {
+                self.size += bytes.len() as u64;
+            }
         }
     }
 }
 
-fn capture_log(mut reader: impl Read + Send + 'static, log: Arc<Mutex<BackendLog>>) -> std::thread::JoinHandle<()> {
+fn capture_log(
+    mut reader: impl Read + Send + 'static,
+    log: Arc<Mutex<BackendLog>>,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut buffer = [0; 4096];
         while let Ok(length) = reader.read(&mut buffer) {
-            if length == 0 { break; }
-            if let Ok(mut log) = log.lock() { log.append(&buffer[..length]); }
+            if length == 0 {
+                break;
+            }
+            if let Ok(mut log) = log.lock() {
+                log.append(&buffer[..length]);
+            }
         }
     })
 }
@@ -204,8 +224,11 @@ impl PluginRuntimeManager {
     }
 
     pub fn statuses(&self) -> Vec<PluginRuntimeStatus> {
-        let mut result: Vec<_> = self.entries.lock()
-            .map(|entries| entries.values().map(|entry| status(entry)).collect()).unwrap_or_default();
+        let mut result: Vec<_> = self
+            .entries
+            .lock()
+            .map(|entries| entries.values().map(|entry| status(entry)).collect())
+            .unwrap_or_default();
         result.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id));
         result
     }
@@ -214,7 +237,12 @@ impl PluginRuntimeManager {
         if self.shutdown.load(Ordering::SeqCst) {
             return Err("Qtools 正在退出。".into());
         }
-        if self.mutations.lock().map_err(|_| "后台状态锁不可用。")?.contains(plugin_id) {
+        if self
+            .mutations
+            .lock()
+            .map_err(|_| "后台状态锁不可用。")?
+            .contains(plugin_id)
+        {
             return Err("插件正在安装、卸载或变更状态，请稍后重试。".into());
         }
         Ok(())
@@ -232,7 +260,9 @@ impl PluginRuntimeManager {
     /// starts continue to fail fast while a mutation is in progress.
     async fn wait_for_mutation_clear(&self, plugin_id: &str) {
         for _ in 0..40 {
-            if !self.mutation_active(plugin_id) { return; }
+            if !self.mutation_active(plugin_id) {
+                return;
+            }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
@@ -240,56 +270,122 @@ impl PluginRuntimeManager {
     pub async fn begin_mutation(&self, plugin_id: &str) -> Result<RuntimeMutation, String> {
         let _gate = self.start_gate.lock().await;
         self.check_start_allowed(plugin_id)?;
-        self.mutations.lock().map_err(|_| "后台状态锁不可用。")?.insert(plugin_id.into());
-        Ok(RuntimeMutation { plugin_id: plugin_id.into(), mutations: self.mutations.clone() })
+        self.mutations
+            .lock()
+            .map_err(|_| "后台状态锁不可用。")?
+            .insert(plugin_id.into());
+        Ok(RuntimeMutation {
+            plugin_id: plugin_id.into(),
+            mutations: self.mutations.clone(),
+        })
     }
 
-    async fn ensure(&self, app: &tauri::AppHandle, plugin_id: &str, activation: Option<plugin::Activation>) -> Result<Arc<RuntimeEntry>, String> {
+    async fn ensure(
+        &self,
+        app: &tauri::AppHandle,
+        plugin_id: &str,
+        activation: Option<plugin::Activation>,
+    ) -> Result<Arc<RuntimeEntry>, String> {
         let _gate = self.start_gate.lock().await;
         self.ensure_locked(app, plugin_id, activation).await
     }
 
     // The caller holds start_gate while resolving package identity and starting
     // the process. Mutations acquire that same gate before setting their fence.
-    async fn ensure_locked(&self, app: &tauri::AppHandle, plugin_id: &str, activation: Option<plugin::Activation>) -> Result<Arc<RuntimeEntry>, String> {
+    async fn ensure_locked(
+        &self,
+        app: &tauri::AppHandle,
+        plugin_id: &str,
+        activation: Option<plugin::Activation>,
+    ) -> Result<Arc<RuntimeEntry>, String> {
         self.check_start_allowed(plugin_id)?;
         let (manifest, package_hash, root, data_path) = plugin_info(app, plugin_id)?;
         if let Some(activation) = &activation {
             validate_activation(app, plugin_id, &package_hash, activation)?;
         }
-        let existing = self.entries.lock().map_err(|_| "后台状态锁不可用。")?.get(plugin_id).cloned();
+        let existing = self
+            .entries
+            .lock()
+            .map_err(|_| "后台状态锁不可用。")?
+            .get(plugin_id)
+            .cloned();
         if let Some(entry) = existing {
-            let running = entry.status.lock().map_err(|_| "后台状态锁不可用。")?.status == "running";
-            if running && !entry.stopping.load(Ordering::SeqCst) && entry.identity.package_hash == package_hash {
+            let running = entry
+                .status
+                .lock()
+                .map_err(|_| "后台状态锁不可用。")?
+                .status
+                == "running";
+            if running
+                && !entry.stopping.load(Ordering::SeqCst)
+                && entry.identity.package_hash == package_hash
+            {
                 return Ok(entry);
             }
             self.stop_entry(app, &entry).await;
         }
-        let backend = manifest.backend.as_ref().ok_or("此插件没有 Node 后台入口。")?;
+        let backend = manifest
+            .backend
+            .as_ref()
+            .ok_or("此插件没有 Node 后台入口。")?;
         let entry_path = root.join(backend);
-        if !entry_path.is_file() { return Err("Node 后台入口文件不存在。".into()); }
+        if !entry_path.is_file() {
+            return Err("Node 后台入口文件不存在。".into());
+        }
         let session_id = format!("node-{}", secure_token()?);
         let activation = activation.unwrap_or_else(|| plugin::Activation {
             session_id: session_id.clone(),
-            command_id: String::new(), invocation: "background".into(), query: String::new(),
-            context: None, theme: "system".into(), accent_color: "#5b8def".into(),
+            command_id: String::new(),
+            invocation: "background".into(),
+            query: String::new(),
+            context: None,
+            theme: "system".into(),
+            accent_color: "#5b8def".into(),
         });
         let identity = Identity {
-            plugin_id: plugin_id.into(), package_hash, session_id,
-            declared_permissions: manifest.declared_capabilities().into_iter().map(|p| p.id).collect(),
+            plugin_id: plugin_id.into(),
+            package_hash,
+            session_id,
+            declared_permissions: manifest
+                .declared_capabilities()
+                .into_iter()
+                .map(|p| p.id)
+                .collect(),
         };
         let entry = Arc::new(RuntimeEntry {
-            plugin_id: plugin_id.into(), manifest, identity, activation: Mutex::new(activation),
-            auth_token: secure_token()?, root, entry_path, data_path,
-            status: Mutex::new(StatusData { status: "starting".into(), pid: None, last_error: None, started_at: Some(now()) }),
-            sender: Mutex::new(None), pending: Mutex::new(HashMap::new()), sequence: AtomicU64::new(0),
-            process: Mutex::new(None), workers: Mutex::new(Vec::new()),
-            dispatch_gate: tokio::sync::Mutex::new(()), stopping: AtomicBool::new(false),
+            plugin_id: plugin_id.into(),
+            manifest,
+            identity,
+            activation: Mutex::new(activation),
+            auth_token: secure_token()?,
+            root,
+            entry_path,
+            data_path,
+            status: Mutex::new(StatusData {
+                status: "starting".into(),
+                pid: None,
+                last_error: None,
+                started_at: Some(now()),
+            }),
+            sender: Mutex::new(None),
+            pending: Mutex::new(HashMap::new()),
+            sequence: AtomicU64::new(0),
+            process: Mutex::new(None),
+            workers: Mutex::new(Vec::new()),
+            dispatch_gate: tokio::sync::Mutex::new(()),
+            stopping: AtomicBool::new(false),
             finish_gate: Mutex::new(()),
             finished: AtomicBool::new(false),
         });
-        self.entries.lock().map_err(|_| "后台状态锁不可用。")?.insert(plugin_id.into(), entry.clone());
-        let mut startup = StartupGuard { app: app.clone(), entry: entry.clone(), armed: true };
+        self.entries
+            .lock()
+            .map_err(|_| "后台状态锁不可用。")?
+            .insert(plugin_id.into(), entry.clone());
+        let mut startup = StartupGuard {
+            app: app.clone(),
+            entry: entry.clone(),
+            armed: true,
+        };
         emit_status(app, &entry);
         if let Err(error) = self.start_entry(app, entry.clone()).await {
             finish_entry(app, &entry, Some(error.clone()));
@@ -303,7 +399,11 @@ impl PluginRuntimeManager {
         Ok(entry)
     }
 
-    async fn start_entry(&self, app: &tauri::AppHandle, entry: Arc<RuntimeEntry>) -> Result<(), String> {
+    async fn start_entry(
+        &self,
+        app: &tauri::AppHandle,
+        entry: Arc<RuntimeEntry>,
+    ) -> Result<(), String> {
         let pipe = pipe_name()?;
         let server = make_server(&pipe).await?;
         let _pipe_cleanup = PipeCleanup::new(pipe.clone());
@@ -316,14 +416,36 @@ impl PluginRuntimeManager {
         // `//?/D:/` form as the drive prefix `D:`; remove the extended prefix
         // before passing the bootstrap script as a normal absolute path.
         let bootstrap_text = bootstrap.to_string_lossy();
-        let bootstrap_text = bootstrap_text.strip_prefix(r"\\?\").unwrap_or(&bootstrap_text);
+        let bootstrap_text = bootstrap_text
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&bootstrap_text);
         let bootstrap_for_node = bootstrap_text.replace('\\', "/");
-        command.arg(bootstrap_for_node).current_dir(&entry.root)
-            .env("QTOOLS_PLUGIN_PIPE", &pipe).env("QTOOLS_PLUGIN_TOKEN", &entry.auth_token)
-            .env("QTOOLS_PLUGIN_ID", &entry.plugin_id).env("QTOOLS_PLUGIN_VERSION", &entry.manifest.version)
-            .env("QTOOLS_PLUGIN_SESSION", &entry.identity.session_id).env("QTOOLS_PLUGIN_DATA", &entry.data_path)
+        let development_project = crate::dev::projects::project_for_plugin(app, &entry.plugin_id);
+        let source_plugin_id = development_project
+            .as_ref()
+            .map(|project| project.source_plugin_id())
+            .unwrap_or(&entry.plugin_id);
+        command
+            .arg(bootstrap_for_node)
+            .current_dir(&entry.root)
+            .env("QTOOLS_PLUGIN_PIPE", &pipe)
+            .env("QTOOLS_PLUGIN_TOKEN", &entry.auth_token)
+            .env("QTOOLS_PLUGIN_ID", &entry.plugin_id)
+            .env("QTOOLS_PLUGIN_SOURCE_ID", source_plugin_id)
+            .env(
+                "QTOOLS_PLUGIN_PROJECT_ID",
+                development_project
+                    .as_ref()
+                    .map(|project| project.id.as_str())
+                    .unwrap_or(""),
+            )
+            .env("QTOOLS_PLUGIN_VERSION", &entry.manifest.version)
+            .env("QTOOLS_PLUGIN_SESSION", &entry.identity.session_id)
+            .env("QTOOLS_PLUGIN_DATA", &entry.data_path)
             .env("QTOOLS_PLUGIN_ENTRY", entry_for_node)
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let process = BackendProcess::spawn(&mut command, entry.data_path.join("runtime.log"))?;
         let pid = process.child.id();
         *entry.process.lock().map_err(|_| "后台进程锁不可用。")? = Some(process);
@@ -336,15 +458,32 @@ impl PluginRuntimeManager {
         *entry.sender.lock().map_err(|_| "后台通道锁不可用。")? = Some(sender.clone());
         let writer_task = tokio::spawn(writer_loop(writer, receiver));
         let (ready_tx, ready_rx) = oneshot::channel();
-        let reader_task = tokio::spawn(reader_loop(app.clone(), entry.clone(), reader, sender, ready_tx));
-        track_workers(&entry, [writer_task.abort_handle(), reader_task.abort_handle()])?;
-        let activation = entry.activation.lock().map_err(|_| "后台状态锁不可用。")?.clone();
+        let reader_task = tokio::spawn(reader_loop(
+            app.clone(),
+            entry.clone(),
+            reader,
+            sender,
+            ready_tx,
+        ));
+        track_workers(
+            &entry,
+            [writer_task.abort_handle(), reader_task.abort_handle()],
+        )?;
+        let activation = entry
+            .activation
+            .lock()
+            .map_err(|_| "后台状态锁不可用。")?
+            .clone();
         send_frame(&entry, json!({"kind":"init","activation":activation})).await?;
-        timeout(START_TIMEOUT, ready_rx).await.map_err(|_| "Node 后台未报告就绪。")?
+        timeout(START_TIMEOUT, ready_rx)
+            .await
+            .map_err(|_| "Node 后台未报告就绪。")?
             .map_err(|_| "Node 后台未报告就绪。")??;
         {
             let mut state = entry.status.lock().map_err(|_| "后台状态锁不可用。")?;
-            if entry.stopping.load(Ordering::SeqCst) { return Err("Node 后台在启动时退出。".into()); }
+            if entry.stopping.load(Ordering::SeqCst) {
+                return Err("Node 后台在启动时退出。".into());
+            }
             state.status = "running".into();
             state.last_error = None;
         }
@@ -357,11 +496,26 @@ impl PluginRuntimeManager {
     async fn stop_entry(&self, app: &tauri::AppHandle, entry: &Arc<RuntimeEntry>) {
         entry.stopping.store(true, Ordering::SeqCst);
         plugin_platform::cleanup_session(&app.state::<AppState>(), &entry.identity.session_id);
-        let _ = timeout(Duration::from_millis(100), send_frame(entry, json!({"kind":"stop"}))).await;
+        let _ = timeout(
+            Duration::from_millis(100),
+            send_frame(entry, json!({"kind":"stop"})),
+        )
+        .await;
         let deadline = Instant::now() + STOP_TIMEOUT;
         loop {
-            let exited = entry.process.lock().map(|mut process| process.as_mut().map(|process| process.exited()).unwrap_or(true)).unwrap_or(true);
-            if exited || Instant::now() >= deadline { break; }
+            let exited = entry
+                .process
+                .lock()
+                .map(|mut process| {
+                    process
+                        .as_mut()
+                        .map(|process| process.exited())
+                        .unwrap_or(true)
+                })
+                .unwrap_or(true);
+            if exited || Instant::now() >= deadline {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         finish_entry(app, entry, None);
@@ -369,20 +523,33 @@ impl PluginRuntimeManager {
 
     pub async fn stop(&self, app: &tauri::AppHandle, plugin_id: &str) -> Result<(), String> {
         let _gate = self.start_gate.lock().await;
-        let entry = self.entries.lock().map_err(|_| "后台状态锁不可用。")?.get(plugin_id).cloned();
-        if let Some(entry) = entry { self.stop_entry(app, &entry).await; }
+        let entry = self
+            .entries
+            .lock()
+            .map_err(|_| "后台状态锁不可用。")?
+            .get(plugin_id)
+            .cloned();
+        if let Some(entry) = entry {
+            self.stop_entry(app, &entry).await;
+        }
         Ok(())
     }
 
     pub async fn stop_all(&self, app: &tauri::AppHandle) {
         self.shutdown.store(true, Ordering::SeqCst);
         let _gate = self.start_gate.lock().await;
-        let entries: Vec<_> = self.entries.lock().map(|entries| entries.values().cloned().collect()).unwrap_or_default();
+        let entries: Vec<_> = self
+            .entries
+            .lock()
+            .map(|entries| entries.values().cloned().collect())
+            .unwrap_or_default();
         let mut tasks = JoinSet::new();
         for entry in entries {
             let app = app.clone();
             let manager = self.clone();
-            tasks.spawn(async move { manager.stop_entry(&app, &entry).await; });
+            tasks.spawn(async move {
+                manager.stop_entry(&app, &entry).await;
+            });
         }
         while tasks.join_next().await.is_some() {}
     }
@@ -390,19 +557,45 @@ impl PluginRuntimeManager {
     pub async fn restart(&self, app: &tauri::AppHandle, plugin_id: &str) -> Result<(), String> {
         let _gate = self.start_gate.lock().await;
         self.check_start_allowed(plugin_id)?;
-        let entry = self.entries.lock().map_err(|_| "后台状态锁不可用。")?.get(plugin_id).cloned();
-        if let Some(entry) = entry { self.stop_entry(app, &entry).await; }
+        let entry = self
+            .entries
+            .lock()
+            .map_err(|_| "后台状态锁不可用。")?
+            .get(plugin_id)
+            .cloned();
+        if let Some(entry) = entry {
+            self.stop_entry(app, &entry).await;
+        }
         self.ensure_locked(app, plugin_id, None).await.map(|_| ())
     }
 
-    pub async fn activate(&self, app: &tauri::AppHandle, plugin_id: &str, activation: Option<plugin::Activation>) -> Result<(), String> {
+    pub async fn activate(
+        &self,
+        app: &tauri::AppHandle,
+        plugin_id: &str,
+        activation: Option<plugin::Activation>,
+    ) -> Result<(), String> {
         let entry = self.ensure(app, plugin_id, activation.clone()).await?;
         let _gate = entry.dispatch_gate.lock().await;
         update_activation(&entry, activation).await
     }
 
-    pub async fn invoke(&self, app: &tauri::AppHandle, plugin_id: &str, activation: Option<plugin::Activation>, method: &str, params: Value) -> Result<Value, String> {
-        if method.is_empty() || method.len() > 80 || !params.is_object() || serde_json::to_vec(&params).map_err(|e| e.to_string())?.len() > plugin::MAX_MESSAGE_BYTES {
+    pub async fn invoke(
+        &self,
+        app: &tauri::AppHandle,
+        plugin_id: &str,
+        activation: Option<plugin::Activation>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        if method.is_empty()
+            || method.len() > 80
+            || !params.is_object()
+            || serde_json::to_vec(&params)
+                .map_err(|e| e.to_string())?
+                .len()
+                > plugin::MAX_MESSAGE_BYTES
+        {
             return Err("后台调用参数无效。".into());
         }
         let entry = self.ensure(app, plugin_id, activation.clone()).await?;
@@ -412,11 +605,20 @@ impl PluginRuntimeManager {
         let (tx, rx) = oneshot::channel();
         {
             let mut pending = entry.pending.lock().map_err(|_| "后台请求锁不可用。")?;
-            if pending.len() >= MAX_PENDING { return Err("后台并发调用过多。".into()); }
+            if pending.len() >= MAX_PENDING {
+                return Err("后台并发调用过多。".into());
+            }
             pending.insert(id.clone(), tx);
         }
-        let _pending = PendingCall { entry: entry.clone(), id: id.clone() };
-        send_frame(&entry, json!({"kind":"invoke","id":id,"method":method,"params":params})).await?;
+        let _pending = PendingCall {
+            entry: entry.clone(),
+            id: id.clone(),
+        };
+        send_frame(
+            &entry,
+            json!({"kind":"invoke","id":id,"method":method,"params":params}),
+        )
+        .await?;
         drop(gate);
         match timeout(Duration::from_secs(60), rx).await {
             Ok(Ok(Ok(value))) => Ok(value),
@@ -430,7 +632,9 @@ impl PluginRuntimeManager {
 struct PipeCleanup(String);
 
 impl PipeCleanup {
-    fn new(path: String) -> Self { Self(path) }
+    fn new(path: String) -> Self {
+        Self(path)
+    }
 }
 
 impl Drop for PipeCleanup {
@@ -456,10 +660,15 @@ impl Drop for StartupGuard {
     }
 }
 
-fn track_workers<const N: usize>(entry: &RuntimeEntry, handles: [AbortHandle; N]) -> Result<(), String> {
+fn track_workers<const N: usize>(
+    entry: &RuntimeEntry,
+    handles: [AbortHandle; N],
+) -> Result<(), String> {
     let mut workers = entry.workers.lock().map_err(|_| "后台任务锁不可用。")?;
     if entry.stopping.load(Ordering::SeqCst) {
-        for handle in handles { handle.abort(); }
+        for handle in handles {
+            handle.abort();
+        }
         return Err("Node 后台已停止。".into());
     }
     workers.extend(handles);
@@ -469,30 +678,49 @@ fn track_workers<const N: usize>(entry: &RuntimeEntry, handles: [AbortHandle; N]
 async fn monitor_process(app: tauri::AppHandle, entry: Arc<RuntimeEntry>) {
     loop {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        if entry.stopping.load(Ordering::SeqCst) { return; }
-        let exited = entry.process.lock()
+        if entry.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let exited = entry
+            .process
+            .lock()
             .map(|mut process| process.as_mut().map(BackendProcess::exited).unwrap_or(true))
             .unwrap_or(true);
         if exited {
-            finish_entry(&app, &entry, Some("Node 后台进程已退出，请检查 runtime.log。".into()));
+            finish_entry(
+                &app,
+                &entry,
+                Some("Node 后台进程已退出，请检查 runtime.log。".into()),
+            );
             return;
         }
     }
 }
 
-struct PendingCall { entry: Arc<RuntimeEntry>, id: String }
+struct PendingCall {
+    entry: Arc<RuntimeEntry>,
+    id: String,
+}
 impl Drop for PendingCall {
     fn drop(&mut self) {
-        if let Ok(mut pending) = self.entry.pending.lock() { pending.remove(&self.id); }
+        if let Ok(mut pending) = self.entry.pending.lock() {
+            pending.remove(&self.id);
+        }
     }
 }
 
-async fn update_activation(entry: &RuntimeEntry, activation: Option<plugin::Activation>) -> Result<(), String> {
-    if entry.stopping.load(Ordering::SeqCst) { return Err("Node 后台已停止。".into()); }
+async fn update_activation(
+    entry: &RuntimeEntry,
+    activation: Option<plugin::Activation>,
+) -> Result<(), String> {
+    if entry.stopping.load(Ordering::SeqCst) {
+        return Err("Node 后台已停止。".into());
+    }
     if let Some(activation) = activation {
         let changed = {
             let current = entry.activation.lock().map_err(|_| "后台状态锁不可用。")?;
-            serde_json::to_value(&*current).map_err(|e| e.to_string())? != serde_json::to_value(&activation).map_err(|e| e.to_string())?
+            serde_json::to_value(&*current).map_err(|e| e.to_string())?
+                != serde_json::to_value(&activation).map_err(|e| e.to_string())?
         };
         if changed {
             send_frame(entry, json!({"kind":"activate","activation":activation})).await?;
@@ -503,8 +731,17 @@ async fn update_activation(entry: &RuntimeEntry, activation: Option<plugin::Acti
 }
 
 fn status(entry: &RuntimeEntry) -> PluginRuntimeStatus {
-    let state = entry.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    PluginRuntimeStatus { plugin_id: entry.plugin_id.clone(), status: state.status.clone(), pid: state.pid, last_error: state.last_error.clone(), started_at: state.started_at }
+    let state = entry
+        .status
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    PluginRuntimeStatus {
+        plugin_id: entry.plugin_id.clone(),
+        status: state.status.clone(),
+        pid: state.pid,
+        last_error: state.last_error.clone(),
+        started_at: state.started_at,
+    }
 }
 
 fn emit_status(app: &tauri::AppHandle, entry: &RuntimeEntry) {
@@ -512,30 +749,54 @@ fn emit_status(app: &tauri::AppHandle, entry: &RuntimeEntry) {
 }
 
 fn finish_entry(app: &tauri::AppHandle, entry: &RuntimeEntry, error: Option<String>) {
-    let _gate = entry.finish_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if entry.finished.load(Ordering::SeqCst) { return; }
+    let _gate = entry
+        .finish_gate
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if entry.finished.load(Ordering::SeqCst) {
+        return;
+    }
     entry.stopping.store(true, Ordering::SeqCst);
     plugin_platform::cleanup_session(&app.state::<AppState>(), &entry.identity.session_id);
-    if let Ok(mut sender) = entry.sender.lock() { sender.take(); }
+    if let Ok(mut sender) = entry.sender.lock() {
+        sender.take();
+    }
     if let Ok(mut pending) = entry.pending.lock() {
         for (_, waiter) in pending.drain() {
-            let _ = waiter.send(Err(PluginError::new("E_CONTEXT_EXPIRED", "Node 后台已停止。")));
+            let _ = waiter.send(Err(PluginError::new(
+                "E_CONTEXT_EXPIRED",
+                "Node 后台已停止。",
+            )));
         }
     }
-    if let Ok(mut process) = entry.process.lock() { process.take(); }
+    if let Ok(mut process) = entry.process.lock() {
+        process.take();
+    }
     if let Ok(mut state) = entry.status.lock() {
-        state.status = if error.is_some() { "crashed" } else { "stopped" }.into();
+        state.status = if error.is_some() {
+            "crashed"
+        } else {
+            "stopped"
+        }
+        .into();
         state.pid = None;
         state.last_error = error;
     }
     emit_status(app, entry);
     if let Ok(mut workers) = entry.workers.lock() {
-        for worker in workers.drain(..) { worker.abort(); }
+        for worker in workers.drain(..) {
+            worker.abort();
+        }
     }
     entry.finished.store(true, Ordering::SeqCst);
 }
 
-fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64 }
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
 
 fn secure_token() -> Result<String, String> {
     let mut bytes = [0_u8; 24];
@@ -546,24 +807,62 @@ fn secure_token() -> Result<String, String> {
 fn pipe_name() -> Result<String, String> {
     let token = secure_token()?;
     #[cfg(windows)]
-    { Ok(format!(r"\\.\pipe\qtools-node-{token}")) }
+    {
+        Ok(format!(r"\\.\pipe\qtools-node-{token}"))
+    }
     #[cfg(unix)]
-    { Ok(std::env::temp_dir().join(format!("qtools-node-{token}.sock")).to_string_lossy().into_owned()) }
+    {
+        Ok(std::env::temp_dir()
+            .join(format!("qtools-node-{token}.sock"))
+            .to_string_lossy()
+            .into_owned())
+    }
 }
 
-fn plugin_info(app: &tauri::AppHandle, plugin_id: &str) -> Result<(plugin::ManifestV1, String, PathBuf, PathBuf), String> {
+fn plugin_info(
+    app: &tauri::AppHandle,
+    plugin_id: &str,
+) -> Result<(plugin::ManifestV1, String, PathBuf, PathBuf), String> {
     let state = app.state::<AppState>();
-    let row = state.database.lock().map_err(|_| "数据库锁不可用。")?.plugin(plugin_id)?.ok_or("插件未安装。")?;
-    if !row.enabled { return Err("插件已停用。".into()); }
+    let row = state
+        .database
+        .lock()
+        .map_err(|_| "数据库锁不可用。")?
+        .plugin(plugin_id)?
+        .ok_or("插件未安装。")?;
+    if !row.enabled {
+        return Err("插件已停用。".into());
+    }
     let manifest = serde_json::from_str(&row.manifest).map_err(|e| e.to_string())?;
-    let data_path = state.plugin_directory.parent().ok_or("插件数据目录不可用。")?.join("plugin-data").join(plugin_id);
-    Ok((manifest, row.package_hash, state.plugin_directory.join(plugin_id), data_path))
+    let data_path = state
+        .plugin_directory
+        .parent()
+        .ok_or("插件数据目录不可用。")?
+        .join("plugin-data")
+        .join(plugin_id);
+    Ok((
+        manifest,
+        row.package_hash,
+        crate::dev::projects::source_root(app, plugin_id)
+            .unwrap_or_else(|| state.plugin_directory.join(plugin_id)),
+        data_path,
+    ))
 }
 
-fn validate_activation(app: &tauri::AppHandle, plugin_id: &str, package_hash: &str, activation: &plugin::Activation) -> Result<(), String> {
+fn validate_activation(
+    app: &tauri::AppHandle,
+    plugin_id: &str,
+    package_hash: &str,
+    activation: &plugin::Activation,
+) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let launches = state.plugin_launches.lock().map_err(|_| "插件会话锁不可用。")?;
-    let launch = launches.get(&activation.session_id).ok_or("插件启动上下文已结束。")?;
+    let launches = state
+        .plugin_launches
+        .lock()
+        .map_err(|_| "插件会话锁不可用。")?;
+    let launch = launches
+        .get(&activation.session_id)
+        .ok_or("插件启动上下文已结束。")?;
     if launch.runtime.manifest.id != plugin_id || launch.runtime.package_hash != package_hash {
         return Err("插件已更新，请重新打开插件命令。".into());
     }
@@ -572,63 +871,116 @@ fn validate_activation(app: &tauri::AppHandle, plugin_id: &str, package_hash: &s
 
 fn node_executable(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let name = if cfg!(windows) { "node.exe" } else { "node" };
-    let resource = app.path().resource_dir().map_err(|e| e.to_string())?.join("node").join(name);
-    if resource.is_file() { return Ok(resource); }
-    let fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("vendor/node").join(name);
-    fallback.is_file().then_some(fallback).ok_or_else(|| "Qtools Node 运行时未准备好，请运行 runtime:prepare。".into())
+    let resource = app
+        .path()
+        .resource_dir()
+        .map_err(|e| e.to_string())?
+        .join("node")
+        .join(name);
+    if resource.is_file() {
+        return Ok(resource);
+    }
+    let fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("vendor/node")
+        .join(name);
+    fallback
+        .is_file()
+        .then_some(fallback)
+        .ok_or_else(|| "Qtools Node 运行时未准备好，请运行 runtime:prepare。".into())
 }
 
 fn bootstrap_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let resource = app.path().resource_dir().map_err(|e| e.to_string())?.join("node/node_bootstrap.cjs");
-    if resource.is_file() { return Ok(resource); }
+    let resource = app
+        .path()
+        .resource_dir()
+        .map_err(|e| e.to_string())?
+        .join("node/node_bootstrap.cjs");
+    if resource.is_file() {
+        return Ok(resource);
+    }
     let fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/node_bootstrap.cjs");
-    fallback.is_file().then_some(fallback).ok_or_else(|| "Node 后台启动脚本缺失。".into())
+    fallback
+        .is_file()
+        .then_some(fallback)
+        .ok_or_else(|| "Node 后台启动脚本缺失。".into())
 }
 
 fn encode_frame(token: &str, mut frame: Value) -> Result<String, String> {
     frame["auth"] = Value::String(token.into());
     let mut frame = serde_json::to_string(&frame).map_err(|e| e.to_string())?;
-    if frame.len() > MAX_FRAME { return Err("后台消息过大。".into()); }
+    if frame.len() > MAX_FRAME {
+        return Err("后台消息过大。".into());
+    }
     frame.push('\n');
     Ok(frame)
 }
 
 async fn send_frame(entry: &RuntimeEntry, frame: Value) -> Result<(), String> {
-    let sender = entry.sender.lock().map_err(|_| "后台通道锁不可用。")?.clone().ok_or("后台通道未就绪。")?;
+    let sender = entry
+        .sender
+        .lock()
+        .map_err(|_| "后台通道锁不可用。")?
+        .clone()
+        .ok_or("后台通道未就绪。")?;
     enqueue_frame(&sender, &entry.auth_token, frame).await
 }
 
-async fn enqueue_frame(sender: &mpsc::Sender<String>, token: &str, frame: Value) -> Result<(), String> {
+async fn enqueue_frame(
+    sender: &mpsc::Sender<String>,
+    token: &str,
+    frame: Value,
+) -> Result<(), String> {
     let frame = encode_frame(token, frame)?;
-    timeout(Duration::from_secs(5), sender.send(frame)).await.map_err(|_| "后台通道繁忙。")?.map_err(|_| "后台通道已关闭。".into())
+    timeout(Duration::from_secs(5), sender.send(frame))
+        .await
+        .map_err(|_| "后台通道繁忙。")?
+        .map_err(|_| "后台通道已关闭。".into())
 }
 
 async fn writer_loop<W: AsyncWrite + Unpin>(mut writer: W, mut receiver: mpsc::Receiver<String>) {
     while let Some(frame) = receiver.recv().await {
-        if writer.write_all(frame.as_bytes()).await.is_err() { break; }
+        if writer.write_all(frame.as_bytes()).await.is_err() {
+            break;
+        }
     }
     let _ = writer.shutdown().await;
 }
 
-async fn read_bounded_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Option<Vec<u8>>, String> {
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+) -> Result<Option<Vec<u8>>, String> {
     let mut frame = Vec::new();
     loop {
-        let available = reader.fill_buf().await.map_err(|_| "后台连接读取失败。".to_string())?;
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|_| "后台连接读取失败。".to_string())?;
         if available.is_empty() {
-            return if frame.is_empty() { Ok(None) } else { Err("后台消息缺少结束符。".into()) };
+            return if frame.is_empty() {
+                Ok(None)
+            } else {
+                Err("后台消息缺少结束符。".into())
+            };
         }
         let end = available.iter().position(|byte| *byte == b'\n');
         let length = end.unwrap_or(available.len());
-        if frame.len() + length > MAX_FRAME { return Err("后台消息过大。".into()); }
+        if frame.len() + length > MAX_FRAME {
+            return Err("后台消息过大。".into());
+        }
         frame.extend_from_slice(&available[..length]);
         reader.consume(length + usize::from(end.is_some()));
-        if end.is_some() { return Ok(Some(frame)); }
+        if end.is_some() {
+            return Ok(Some(frame));
+        }
     }
 }
 
 async fn reader_loop<R: AsyncRead + Unpin + Send + 'static>(
-    app: tauri::AppHandle, entry: Arc<RuntimeEntry>, reader: R,
-    sender: mpsc::Sender<String>, ready: oneshot::Sender<Result<(), String>>,
+    app: tauri::AppHandle,
+    entry: Arc<RuntimeEntry>,
+    reader: R,
+    sender: mpsc::Sender<String>,
+    ready: oneshot::Sender<Result<(), String>>,
 ) {
     let mut ready = Some(ready);
     let mut reader = BufReader::new(reader);
@@ -652,20 +1004,42 @@ async fn reader_loop<R: AsyncRead + Unpin + Send + 'static>(
             break "后台身份校验失败。".into();
         }
         match message.get("kind").and_then(Value::as_str) {
-            Some("ready") => { if let Some(tx) = ready.take() { let _ = tx.send(Ok(())); } }
+            Some("ready") => {
+                if let Some(tx) = ready.take() {
+                    let _ = tx.send(Ok(()));
+                }
+            }
             Some("fatal") => break "Node 后台入口加载失败，请检查 runtime.log。".into(),
             Some("result") => {
-                let id = message.get("id").and_then(Value::as_str).unwrap_or_default();
-                if let Some(waiter) = entry.pending.lock().ok().and_then(|mut pending| pending.remove(id)) {
+                let id = message
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if let Some(waiter) = entry
+                    .pending
+                    .lock()
+                    .ok()
+                    .and_then(|mut pending| pending.remove(id))
+                {
                     let result = if message.get("ok").and_then(Value::as_bool) == Some(true) {
                         let value = message.get("result").cloned().unwrap_or(Value::Null);
-                        if serde_json::to_vec(&value).map(|bytes| bytes.len() > plugin::MAX_MESSAGE_BYTES).unwrap_or(true) {
+                        if serde_json::to_vec(&value)
+                            .map(|bytes| bytes.len() > plugin::MAX_MESSAGE_BYTES)
+                            .unwrap_or(true)
+                        {
                             Err(PluginError::new("E_TOO_LARGE", "后台响应超过256 KiB。"))
-                        } else { Ok(value) }
+                        } else {
+                            Ok(value)
+                        }
                     } else {
                         Err(PluginError::new(
                             message["error"]["code"].as_str().unwrap_or("E_PLUGIN"),
-                            message["error"]["message"].as_str().unwrap_or("后台调用失败。").chars().take(1000).collect::<String>(),
+                            message["error"]["message"]
+                                .as_str()
+                                .unwrap_or("后台调用失败。")
+                                .chars()
+                                .take(1000)
+                                .collect::<String>(),
                         ))
                     };
                     let _ = waiter.send(result);
@@ -674,14 +1048,24 @@ async fn reader_loop<R: AsyncRead + Unpin + Send + 'static>(
             Some("host") => {
                 let id = message["id"].as_str().unwrap_or_default().to_string();
                 let method = message["method"].as_str().unwrap_or_default().to_string();
-                if id.is_empty() || id.len() > 128 || method.is_empty() || method.len() > 80 || active_ids.contains_key(&id) {
+                if id.is_empty()
+                    || id.len() > 128
+                    || method.is_empty()
+                    || method.len() > 80
+                    || active_ids.contains_key(&id)
+                {
                     break "后台请求编号或方法无效。".into();
                 }
                 // Keep cancellation requests moving when ordinary requests are full.
-                let cancellation = matches!(method.as_str(), "dialog.abort" | "tasks.abort" | "network.abort" | "process.abort");
+                let cancellation = matches!(
+                    method.as_str(),
+                    "dialog.abort" | "tasks.abort" | "network.abort" | "process.abort"
+                );
                 if requests.len() >= MAX_PENDING + if cancellation { 16 } else { 0 } {
                     let frame = json!({"kind":"result","id":id,"ok":false,"error":{"code":"E_RATE_LIMITED","message":"Too many host requests."}});
-                    if let Err(error) = enqueue_frame(&sender, &entry.auth_token, frame).await { break error; }
+                    if let Err(error) = enqueue_frame(&sender, &entry.auth_token, frame).await {
+                        break error;
+                    }
                     continue;
                 }
                 let request_id = id.clone();
@@ -690,7 +1074,14 @@ async fn reader_loop<R: AsyncRead + Unpin + Send + 'static>(
                 let entry = entry.clone();
                 let sender = sender.clone();
                 let task = requests.spawn(async move {
-                    let result = dispatch_host(app, entry.identity.clone(), entry.manifest.clone(), method, params).await;
+                    let result = dispatch_host(
+                        app,
+                        entry.identity.clone(),
+                        entry.manifest.clone(),
+                        method,
+                        params,
+                    )
+                    .await;
                     let frame = match result {
                         Ok(value) => json!({"kind":"result","id":id,"ok":true,"result":value}),
                         Err(error) => json!({"kind":"result","id":id,"ok":false,"error":error}),
@@ -703,17 +1094,28 @@ async fn reader_loop<R: AsyncRead + Unpin + Send + 'static>(
             _ => break "后台消息类型无效。".into(),
         }
     };
-    if let Some(tx) = ready.take() { let _ = tx.send(Err(failure.clone())); }
-    if !entry.stopping.load(Ordering::SeqCst) { finish_entry(&app, &entry, Some(failure)); }
+    if let Some(tx) = ready.take() {
+        let _ = tx.send(Err(failure.clone()));
+    }
+    if !entry.stopping.load(Ordering::SeqCst) {
+        finish_entry(&app, &entry, Some(failure));
+    }
     // The JoinSet aborts async requests; session cleanup also cancels the
     // blocking host operations that they own, including transfers and dialogs.
 }
 
-fn reap_requests(requests: &mut JoinSet<String>, active_ids: &mut HashMap<String, tokio::task::Id>) {
+fn reap_requests(
+    requests: &mut JoinSet<String>,
+    active_ids: &mut HashMap<String, tokio::task::Id>,
+) {
     while let Some(completed) = requests.try_join_next() {
         match completed {
-            Ok(id) => { active_ids.remove(&id); }
-            Err(error) => { active_ids.retain(|_, task_id| *task_id != error.id()); }
+            Ok(id) => {
+                active_ids.remove(&id);
+            }
+            Err(error) => {
+                active_ids.retain(|_, task_id| *task_id != error.id());
+            }
         }
     }
 }
@@ -725,23 +1127,37 @@ fn dispatch_host(
     method: String,
     params: Value,
 ) -> Pin<Box<dyn Future<Output = Result<Value, PluginError>> + Send>> {
-    Box::pin(plugin_platform::host_request(app, identity, manifest, method, params, "node", None))
+    Box::pin(plugin_platform::host_request(
+        app, identity, manifest, method, params, "node", None,
+    ))
 }
 
 #[cfg(windows)]
-async fn make_server(path: &str) -> Result<tokio::net::windows::named_pipe::NamedPipeServer, String> {
-    tokio::net::windows::named_pipe::ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(path).map_err(|e| e.to_string())
+async fn make_server(
+    path: &str,
+) -> Result<tokio::net::windows::named_pipe::NamedPipeServer, String> {
+    tokio::net::windows::named_pipe::ServerOptions::new()
+        .first_pipe_instance(true)
+        .reject_remote_clients(true)
+        .create(path)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(windows)]
-async fn accept_server(server: tokio::net::windows::named_pipe::NamedPipeServer, expected_pid: u32) -> Result<tokio::net::windows::named_pipe::NamedPipeServer, String> {
+async fn accept_server(
+    server: tokio::net::windows::named_pipe::NamedPipeServer,
+    expected_pid: u32,
+) -> Result<tokio::net::windows::named_pipe::NamedPipeServer, String> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::{Foundation::HANDLE, System::Pipes::GetNamedPipeClientProcessId};
     loop {
         server.connect().await.map_err(|e| e.to_string())?;
         let mut pid = 0;
-        unsafe { GetNamedPipeClientProcessId(HANDLE(server.as_raw_handle()), &mut pid) }.map_err(|e| e.to_string())?;
-        if pid == expected_pid { return Ok(server); }
+        unsafe { GetNamedPipeClientProcessId(HANDLE(server.as_raw_handle()), &mut pid) }
+            .map_err(|e| e.to_string())?;
+        if pid == expected_pid {
+            return Ok(server);
+        }
         server.disconnect().map_err(|e| e.to_string())?;
     }
 }
@@ -752,19 +1168,40 @@ async fn make_server(path: &str) -> Result<tokio::net::UnixListener, String> {
 }
 
 #[cfg(unix)]
-async fn accept_server(server: tokio::net::UnixListener, _expected_pid: u32) -> Result<tokio::net::UnixStream, String> {
-    server.accept().await.map(|(stream, _)| stream).map_err(|e| e.to_string())
+async fn accept_server(
+    server: tokio::net::UnixListener,
+    _expected_pid: u32,
+) -> Result<tokio::net::UnixStream, String> {
+    server
+        .accept()
+        .await
+        .map(|(stream, _)| stream)
+        .map_err(|e| e.to_string())
 }
 
-pub async fn activate(app: &tauri::AppHandle, plugin_id: &str, activation: Option<plugin::Activation>) -> Result<(), String> {
-    app.state::<AppState>().plugin_runtime.activate(app, plugin_id, activation).await
+pub async fn activate(
+    app: &tauri::AppHandle,
+    plugin_id: &str,
+    activation: Option<plugin::Activation>,
+) -> Result<(), String> {
+    app.state::<AppState>()
+        .plugin_runtime
+        .activate(app, plugin_id, activation)
+        .await
 }
 
-pub fn activate_blocking(app: &tauri::AppHandle, plugin_id: &str, activation: plugin::Activation) -> Result<(), String> {
+pub fn activate_blocking(
+    app: &tauri::AppHandle,
+    plugin_id: &str,
+    activation: plugin::Activation,
+) -> Result<(), String> {
     tauri::async_runtime::block_on(activate(app, plugin_id, Some(activation)))
 }
 
-pub fn begin_mutation_blocking(app: &tauri::AppHandle, plugin_id: &str) -> Result<RuntimeMutation, String> {
+pub fn begin_mutation_blocking(
+    app: &tauri::AppHandle,
+    plugin_id: &str,
+) -> Result<RuntimeMutation, String> {
     let manager = app.state::<AppState>().plugin_runtime.clone();
     tauri::async_runtime::block_on(manager.begin_mutation(plugin_id))
 }
@@ -772,9 +1209,20 @@ pub fn begin_mutation_blocking(app: &tauri::AppHandle, plugin_id: &str) -> Resul
 pub fn restore_persistent(app: &tauri::AppHandle) {
     let ids = {
         let state = app.state::<AppState>();
-        let rows = state.database.lock().ok().and_then(|database| database.plugins().ok()).unwrap_or_default();
-        rows.into_iter().filter(|row| row.enabled && serde_json::from_str::<plugin::ManifestV1>(&row.manifest).is_ok_and(|manifest| manifest.persistent()))
-            .map(|row| row.id).collect::<Vec<_>>()
+        let rows = state
+            .database
+            .lock()
+            .ok()
+            .and_then(|database| database.plugins().ok())
+            .unwrap_or_default();
+        rows.into_iter()
+            .filter(|row| {
+                row.enabled
+                    && serde_json::from_str::<plugin::ManifestV1>(&row.manifest)
+                        .is_ok_and(|manifest| manifest.persistent())
+            })
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
     };
     let app = app.clone();
     let manager = app.state::<AppState>().plugin_runtime.clone();
@@ -797,7 +1245,9 @@ pub fn restore_persistent(app: &tauri::AppHandle) {
                         // no active mutation. Stop after a second ordinary
                         // failure so persistent startup errors do not loop.
                         failures_without_fence += 1;
-                        if failures_without_fence >= 2 { break; }
+                        if failures_without_fence >= 2 {
+                            break;
+                        }
                         tokio::task::yield_now().await;
                     }
                 }
@@ -806,8 +1256,18 @@ pub fn restore_persistent(app: &tauri::AppHandle) {
     });
 }
 
-pub async fn invoke(app: &tauri::AppHandle, plugin_id: &str, activation: Option<plugin::Activation>, method: &str, params: Value) -> Result<Value, PluginError> {
-    app.state::<AppState>().plugin_runtime.invoke(app, plugin_id, activation, method, params).await.map_err(|message| PluginError::new("E_RUNTIME", message))
+pub async fn invoke(
+    app: &tauri::AppHandle,
+    plugin_id: &str,
+    activation: Option<plugin::Activation>,
+    method: &str,
+    params: Value,
+) -> Result<Value, PluginError> {
+    app.state::<AppState>()
+        .plugin_runtime
+        .invoke(app, plugin_id, activation, method, params)
+        .await
+        .map_err(|message| PluginError::new("E_RUNTIME", message))
 }
 
 pub fn stop_blocking(app: &tauri::AppHandle, plugin_id: &str) {
@@ -821,21 +1281,38 @@ pub fn stop_all_blocking(app: &tauri::AppHandle) {
 }
 
 #[tauri::command]
-pub async fn list_plugin_runtimes(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<Vec<PluginRuntimeStatus>, String> {
+pub async fn list_plugin_runtimes(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<Vec<PluginRuntimeStatus>, String> {
     crate::host(&window)?;
     Ok(app.state::<AppState>().plugin_runtime.statuses())
 }
 
 #[tauri::command]
-pub async fn stop_plugin_runtime(app: tauri::AppHandle, window: tauri::WebviewWindow, plugin_id: String) -> Result<(), String> {
+pub async fn stop_plugin_runtime(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    plugin_id: String,
+) -> Result<(), String> {
     crate::host(&window)?;
-    app.state::<AppState>().plugin_runtime.stop(&app, &plugin_id).await
+    app.state::<AppState>()
+        .plugin_runtime
+        .stop(&app, &plugin_id)
+        .await
 }
 
 #[tauri::command]
-pub async fn restart_plugin_runtime(app: tauri::AppHandle, window: tauri::WebviewWindow, plugin_id: String) -> Result<(), String> {
+pub async fn restart_plugin_runtime(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    plugin_id: String,
+) -> Result<(), String> {
     crate::host(&window)?;
-    app.state::<AppState>().plugin_runtime.restart(&app, &plugin_id).await
+    app.state::<AppState>()
+        .plugin_runtime
+        .restart(&app, &plugin_id)
+        .await
 }
 
 #[cfg(test)]
@@ -845,11 +1322,21 @@ mod tests {
     #[tokio::test]
     async fn frames_are_bounded_even_without_a_newline() {
         let bytes = vec![b'x'; MAX_FRAME + 1];
-        assert!(read_bounded_line(&mut BufReader::new(bytes.as_slice())).await.is_err());
-        assert!(read_bounded_line(&mut BufReader::new(&b"partial"[..])).await.is_err());
+        assert!(read_bounded_line(&mut BufReader::new(bytes.as_slice()))
+            .await
+            .is_err());
+        assert!(read_bounded_line(&mut BufReader::new(&b"partial"[..]))
+            .await
+            .is_err());
         let mut reader = BufReader::new(&b"one\ntwo\n"[..]);
-        assert_eq!(read_bounded_line(&mut reader).await.unwrap(), Some(b"one".to_vec()));
-        assert_eq!(read_bounded_line(&mut reader).await.unwrap(), Some(b"two".to_vec()));
+        assert_eq!(
+            read_bounded_line(&mut reader).await.unwrap(),
+            Some(b"one".to_vec())
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader).await.unwrap(),
+            Some(b"two".to_vec())
+        );
         assert_eq!(read_bounded_line(&mut reader).await.unwrap(), None);
     }
 
@@ -869,16 +1356,26 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("runtime.log");
         let mut log = BackendLog::new(path.clone());
-        for _ in 0..1026 { log.append(&[b'x'; 4096]); }
+        for _ in 0..1026 {
+            log.append(&[b'x'; 4096]);
+        }
         assert!(fs::metadata(&path).unwrap().len() <= LOG_BYTES);
-        assert!(fs::metadata(path.with_file_name("runtime.previous.log")).unwrap().len() <= LOG_BYTES);
+        assert!(
+            fs::metadata(path.with_file_name("runtime.previous.log"))
+                .unwrap()
+                .len()
+                <= LOG_BYTES
+        );
     }
 
     #[test]
     fn transport_frames_are_authenticated_and_have_a_size_limit() {
         let frame = encode_frame("secret", json!({"kind":"init"})).unwrap();
         assert!(frame.ends_with('\n'));
-        assert_eq!(serde_json::from_str::<Value>(&frame).unwrap()["auth"], "secret");
+        assert_eq!(
+            serde_json::from_str::<Value>(&frame).unwrap()["auth"],
+            "secret"
+        );
         assert!(encode_frame("secret", json!({"value":"x".repeat(MAX_FRAME)})).is_err());
         assert_ne!(pipe_name().unwrap(), pipe_name().unwrap());
     }

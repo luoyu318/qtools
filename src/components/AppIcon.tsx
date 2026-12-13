@@ -10,8 +10,11 @@ export function AppIcon({ entry }: { entry: Entry }) {
 }
 
 function NativeAppIcon({ entry }: { entry: Entry }) {
-  const [failed, setFailed] = useState(false);
-  if (entry.icon && !failed) return <img className="app-icon native-icon" src={iconUrl(entry.icon)} onError={() => setFailed(true)} alt="" />;
+  // A refreshed entry may point at the same cache path after its file has
+  // been repaired. Retry on fresh host data instead of retaining that error
+  // until the component is unmounted or the filename changes.
+  const [failedEntry, setFailedEntry] = useState<Entry | null>(null);
+  if (entry.icon && failedEntry !== entry) return <img className="app-icon native-icon" src={iconUrl(entry.icon)} onError={() => setFailedEntry(entry)} alt="" />;
   const glyph = entry.kind === 'directory' ? <Folder /> : entry.kind === 'url' ? <Globe /> : entry.kind === 'file' ? <File /> : <AppWindow />;
   return <span className={`app-icon icon-${entry.kind}`} aria-hidden="true">{glyph}</span>;
 }

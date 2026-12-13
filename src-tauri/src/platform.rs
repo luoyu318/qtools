@@ -251,7 +251,16 @@ mod win {
                 }
             }
             let image = image::RgbaImage::from_raw(width, height, pixels).ok_or("图标像素无效")?;
-            image.save(output).map_err(|e| e.to_string())
+            // Readers can still be displaying this path during a refresh. Only
+            // replace it after a complete PNG has been written successfully.
+            let mut temporary =
+                tempfile::NamedTempFile::new_in(output.parent().ok_or("图标缓存目录无效")?)
+                    .map_err(|e| e.to_string())?;
+            image::DynamicImage::ImageRgba8(image)
+                .write_to(temporary.as_file_mut(), image::ImageFormat::Png)
+                .map_err(|e| e.to_string())?;
+            temporary.persist(output).map_err(|e| e.error.to_string())?;
+            Ok(())
         })();
         let _ = DeleteObject(HGDIOBJ(bitmap.0));
         result
@@ -505,13 +514,151 @@ pub use win::{
     autostart, clipboard_text, extract_icon, launch, scan, shortcut_target, ComApartment,
 };
 
+/// A cache file can remain after an interrupted write. Existence alone must
+/// not prevent the next index refresh from extracting a usable icon again.
+pub fn valid_cached_icon(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if !file.metadata().is_ok_and(|metadata| {
+        metadata.is_file() && metadata.len() > 0 && metadata.len() <= 8 * 1024 * 1024
+    }) {
+        return false;
+    }
+    let mut reader =
+        image::ImageReader::with_format(std::io::BufReader::new(file), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    limits.max_alloc = Some(16 * 1024 * 1024);
+    reader.limits(limits);
+    reader
+        .decode()
+        .is_ok_and(|image| image.to_rgba8().pixels().any(|pixel| pixel[3] > 0))
+}
+
 pub fn cache_icon(entry: &mut Entry, directory: &Path) {
     let LaunchTarget::Shell { path } = &entry.target else {
         return;
     };
     let key = entry.id.replace(':', "-");
     let output: PathBuf = directory.join(format!("{key}.png"));
-    if output.exists() || extract_icon(path, &output).is_ok() {
+    if valid_cached_icon(&output) {
         entry.icon = Some(output.to_string_lossy().into());
+        return;
+    }
+    entry.icon = None;
+    if std::fs::create_dir_all(directory).is_ok()
+        && extract_icon(path, &output).is_ok()
+        && valid_cached_icon(&output)
+    {
+        entry.icon = Some(output.to_string_lossy().into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shortcut_entry(target: String) -> Entry {
+        Entry {
+            id: "custom:icon-fixture".into(),
+            title: "Icon fixture".into(),
+            subtitle: target.clone(),
+            kind: "file".into(),
+            source: "custom".into(),
+            target: LaunchTarget::Shell { path: target },
+            icon: None,
+            aliases: vec![],
+            hidden: false,
+        }
+    }
+
+    #[test]
+    fn cached_icons_must_contain_a_complete_visible_png() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("icon.png");
+        assert!(!valid_cached_icon(&path));
+        std::fs::write(&path, []).unwrap();
+        assert!(!valid_cached_icon(&path));
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(!valid_cached_icon(&path));
+        let transparent = image::RgbaImage::new(48, 48);
+        transparent.save(&path).unwrap();
+        assert!(!valid_cached_icon(&path));
+        let visible = image::RgbaImage::from_pixel(48, 48, image::Rgba([20, 40, 60, 255]));
+        visible.save(&path).unwrap();
+        assert!(valid_cached_icon(&path));
+        let mut truncated = std::fs::read(&path).unwrap();
+        truncated.truncate(truncated.len() / 2);
+        std::fs::write(&path, truncated).unwrap();
+        assert!(!valid_cached_icon(&path));
+        image::RgbaImage::from_pixel(1025, 1, image::Rgba([20, 40, 60, 255]))
+            .save(&path)
+            .unwrap();
+        assert!(!valid_cached_icon(&path));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn corrupt_executable_and_unicode_shortcut_icons_are_rebuilt() {
+        use windows::{
+            core::{Interface, PCWSTR},
+            Win32::{
+                System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER},
+                UI::Shell::IShellLinkW,
+            },
+        };
+        let _apartment = ComApartment::new().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let executable =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+        let mut entry = shortcut_entry(executable.to_string_lossy().into_owned());
+        let cache = root.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let cached_path = cache.join("custom-icon-fixture.png");
+        std::fs::write(&cached_path, b"incomplete PNG from an interrupted write").unwrap();
+        entry.icon = Some(cached_path.to_string_lossy().into_owned());
+        cache_icon(&mut entry, &cache);
+        assert!(valid_cached_icon(Path::new(entry.icon.as_ref().unwrap())));
+
+        let shortcut = root.path().join("快捷应用 图标测试.lnk");
+        let wide = |value: &Path| {
+            value
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(Some(0))
+                .collect::<Vec<_>>()
+        };
+        unsafe {
+            let class_id = windows::core::GUID::from_u128(0x00021401_0000_0000_c000_000000000046);
+            let link: IShellLinkW =
+                CoCreateInstance(&class_id, None, CLSCTX_INPROC_SERVER).unwrap();
+            let target = wide(&executable);
+            link.SetPath(PCWSTR(target.as_ptr())).unwrap();
+            let persist: IPersistFile = link.cast().unwrap();
+            let destination = wide(&shortcut);
+            persist.Save(PCWSTR(destination.as_ptr()), true).unwrap();
+        }
+        let mut shortcut = shortcut_entry(shortcut.to_string_lossy().into_owned());
+        shortcut.id = "custom:unicode-shortcut".into();
+        cache_icon(&mut shortcut, &cache);
+        assert!(valid_cached_icon(Path::new(
+            shortcut.icon.as_ref().unwrap()
+        )));
+
+        std::fs::remove_file(&cached_path).unwrap();
+        entry.target = LaunchTarget::Shell {
+            path: root
+                .path()
+                .join("missing.exe")
+                .to_string_lossy()
+                .into_owned(),
+        };
+        cache_icon(&mut entry, &cache);
+        assert!(
+            entry.icon.is_none(),
+            "a missing target must not retain a broken cache path"
+        );
     }
 }

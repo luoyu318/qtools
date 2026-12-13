@@ -1,18 +1,23 @@
+mod dev;
 mod everything;
 mod model;
 mod platform;
 mod plugin;
+mod plugin_file_drop;
 mod plugin_host;
 mod plugin_icon;
 mod plugin_install;
 mod plugin_platform;
-mod plugin_runtime;
 mod plugin_repository;
+mod plugin_runtime;
+mod plugin_window;
 mod repository_commands;
 mod search;
 mod search_dispatch;
 mod shortcut_drop;
 mod storage;
+pub mod update;
+mod window_frame;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use model::*;
@@ -22,7 +27,7 @@ use shortcut_drop::ShortcutInput;
 use std::{
     collections::HashSet,
     fs,
-    io::{BufRead, BufReader, Cursor, Write},
+    io::{BufRead, BufReader, Cursor, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Component, Path, PathBuf},
     sync::{
@@ -53,14 +58,89 @@ struct AppState {
     plugin_server_port: u16,
     plugin_sessions: Mutex<std::collections::HashMap<String, plugin::Session>>,
     plugin_launches: Mutex<std::collections::HashMap<String, plugin::PluginLaunch>>,
+    plugin_closing_windows: Mutex<HashSet<String>>,
+    plugin_window_frames: Mutex<std::collections::HashMap<String, plugin_window::FrameOverride>>,
+    plugin_file_drops: Mutex<plugin_file_drop::NativeDrops>,
     plugin_session_counter: AtomicU64,
     plugin_host: plugin_host::PluginHost,
     plugin_runtime: plugin_runtime::PluginRuntimeManager,
     plugin_context: Mutex<std::collections::HashMap<String, plugin_platform::SelectedFile>>,
-    plugin_install_lock: Mutex<()>,
+    plugin_install_lock: tokio::sync::Mutex<()>,
     plugin_repository_directory: PathBuf,
     plugin_repository_jobs: plugin_repository::Jobs,
     plugin_repository_refreshes: Mutex<HashSet<String>>,
+    data_directory: PathBuf,
+    cache_directory: PathBuf,
+    webview_directory: Option<PathBuf>,
+    install_lease: Mutex<Option<update::InstallLease>>,
+    install_root: PathBuf,
+}
+
+pub struct UpdateBackup {
+    pub directory: PathBuf,
+    pub profile_directory: PathBuf,
+}
+
+fn copy_tree_for_backup(source: &Path, destination: &Path) -> Result<(), String> {
+    if !source.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(destination).map_err(error)?;
+    for entry in fs::read_dir(source).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        let metadata = fs::symlink_metadata(entry.path()).map_err(error)?;
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let target = destination.join(entry.file_name());
+        if metadata.is_dir() {
+            copy_tree_for_backup(&entry.path(), &target)?;
+        } else if metadata.is_file() {
+            fs::copy(entry.path(), target).map_err(error)?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn prepare_update(app: &tauri::AppHandle) -> Result<UpdateBackup, String> {
+    let state = app.state::<AppState>();
+    plugin_runtime::stop_all_blocking(app);
+    if let Ok(mut sessions) = state.plugin_sessions.lock() {
+        sessions.clear();
+    }
+    if let Ok(mut launches) = state.plugin_launches.lock() {
+        launches.clear();
+    }
+    let profile = state.data_directory.clone();
+    let cache = state.cache_directory.clone();
+    let directory = cache.join(format!("update-transaction-{}", model::now_millis()));
+    fs::create_dir_all(&directory).map_err(error)?;
+    let database_backup = directory.join("qtools.db");
+    state
+        .database
+        .lock()
+        .map_err(error)?
+        .backup_to(&database_backup)?;
+    for name in ["plugins", "plugin-data", "plugin-host"] {
+        copy_tree_for_backup(&profile.join(name), &directory.join(name))?;
+    }
+    let lease = state.install_lease.lock().map_err(error)?.take();
+    drop(lease);
+    Ok(UpdateBackup {
+        directory,
+        profile_directory: profile,
+    })
+}
+
+pub fn resume_after_update(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    if let Ok(mut lease) = state.install_lease.lock() {
+        if lease.is_none() {
+            if let Ok(value) = update::acquire_install_lease(&state.install_root) {
+                *lease = Some(value);
+            }
+        }
+    };
 }
 
 const APP_SEARCH_RESULT_LIMIT: usize = 7;
@@ -157,6 +237,197 @@ fn drain_file_search(app: tauri::AppHandle) {
 
 fn error(value: impl std::fmt::Display) -> String {
     value.to_string()
+}
+
+fn copy_missing_tree(source: &Path, destination: &Path) -> Result<(), String> {
+    let metadata = match fs::symlink_metadata(source) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Ok(());
+    }
+    match fs::symlink_metadata(destination) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(format!("迁移目标包含符号链接：{}", destination.display()));
+        }
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(format!("迁移目标不是目录：{}", destination.display()));
+        }
+        Ok(_) => {}
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(destination).map_err(error)?;
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    for item in fs::read_dir(source).map_err(error)? {
+        let item = item.map_err(error)?;
+        let source_path = item.path();
+        let destination_path = destination.join(item.file_name());
+        let metadata = fs::symlink_metadata(&source_path).map_err(error)?;
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        if metadata.is_dir() {
+            copy_missing_tree(&source_path, &destination_path)?;
+        } else if metadata.is_file() && !destination_path.exists() {
+            let mut target = tempfile::NamedTempFile::new_in(destination).map_err(error)?;
+            let mut source = fs::File::open(&source_path).map_err(error)?;
+            std::io::copy(&mut source, &mut target).map_err(error)?;
+            target.as_file().sync_all().map_err(error)?;
+            match target.persist_noclobber(&destination_path) {
+                Ok(_) => {}
+                Err(failure) if failure.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(failure) => return Err(failure.error.to_string()),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn copy_missing_plugin_directories(
+    source: &Path,
+    destination: &Path,
+    source_database: &storage::Database,
+    destination_database: &storage::Database,
+) -> Result<(), String> {
+    let metadata = match fs::symlink_metadata(source) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Ok(());
+    }
+    match fs::symlink_metadata(destination) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(format!("迁移目标包含符号链接：{}", destination.display()));
+        }
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(format!("迁移目标不是目录：{}", destination.display()));
+        }
+        Ok(_) => {}
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(destination).map_err(error)?;
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    for item in fs::read_dir(source).map_err(error)? {
+        let item = item.map_err(error)?;
+        let source_path = item.path();
+        let metadata = fs::symlink_metadata(&source_path).map_err(error)?;
+        if !plugin::valid_plugin_id(&item.file_name().to_string_lossy())
+            || metadata.file_type().is_symlink()
+            || !metadata.is_dir()
+        {
+            continue;
+        }
+        let id = item.file_name().to_string_lossy().into_owned();
+        let Some(legacy_plugin) = source_database.plugin(&id)? else {
+            continue;
+        };
+        // An existing registration owns its complete package. Importing files
+        // from the legacy version could mix two versions of the same plugin.
+        if destination_database.plugin(&id)?.is_some() {
+            continue;
+        }
+        let destination_path = destination.join(item.file_name());
+        let destination_exists = match fs::symlink_metadata(&destination_path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!(
+                    "插件迁移目标包含符号链接：{}",
+                    destination_path.display()
+                ));
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(format!(
+                    "插件迁移目标不是目录：{}",
+                    destination_path.display()
+                ));
+            }
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.to_string()),
+        };
+        if destination_exists
+            && fs::read_to_string(destination_path.join(".qtools-package-sha256"))
+                .ok()
+                .as_deref()
+                == Some(legacy_plugin.package_hash.as_str())
+        {
+            // A previous attempt copied the package before its database
+            // transaction committed. It can be reused on the next attempt.
+            continue;
+        }
+        let staging = tempfile::tempdir_in(destination).map_err(error)?;
+        copy_missing_tree(&source_path, staging.path())?;
+        let backup = if destination_exists {
+            // Keep unregistered leftovers intact instead of registering the
+            // legacy manifest against unrelated or partially copied files.
+            let backup = tempfile::Builder::new()
+                .prefix(".migration-backup-")
+                .tempdir_in(destination)
+                .map_err(error)?;
+            fs::rename(&destination_path, backup.path().join(&id)).map_err(error)?;
+            Some(backup.keep().join(&id))
+        } else {
+            None
+        };
+        if let Err(failure) = fs::rename(staging.path(), &destination_path) {
+            if let Some(backup) = backup {
+                fs::rename(&backup, &destination_path).map_err(|rollback| {
+                    format!(
+                        "插件迁移失败：{failure}；原目录保留在 {}：{rollback}",
+                        backup.display()
+                    )
+                })?;
+            }
+            return Err(failure.to_string());
+        }
+    }
+    Ok(())
+}
+
+fn migrate_portable_profile(
+    old_data: &Path,
+    old_cache: &Path,
+    new_data: &Path,
+    new_cache: &Path,
+    database: &mut storage::Database,
+) -> Result<bool, String> {
+    let old_database_path = old_data.join("qtools.db");
+    if database.legacy_profile_migrated()? || !old_database_path.is_file() || old_data == new_data {
+        return Ok(false);
+    }
+    let mut source = storage::Database::snapshot(&old_database_path)?;
+    // Copy plugin assets and caches first. If the database merge fails, these
+    // copies are safe to retry because existing destination files are kept.
+    let old_plugins = old_data.join("plugins");
+    if old_plugins.is_dir() {
+        // Recover interrupted installs in an isolated copy so the legacy
+        // profile remains available if importing the database fails.
+        let snapshot = tempfile::tempdir_in(new_data).map_err(error)?;
+        copy_missing_tree(&old_plugins, snapshot.path())?;
+        plugin_install::recover(snapshot.path(), &source)?;
+        copy_missing_plugin_directories(
+            snapshot.path(),
+            &new_data.join("plugins"),
+            &source,
+            database,
+        )?;
+    }
+    for directory in ["plugin-data", "plugin-host"] {
+        copy_missing_tree(&old_data.join(directory), &new_data.join(directory))?;
+    }
+    for directory in ["icons", "plugin-repositories"] {
+        copy_missing_tree(&old_cache.join(directory), &new_cache.join(directory))?;
+    }
+    database.merge_legacy_profile(
+        &mut source,
+        &old_cache.join("icons"),
+        &new_cache.join("icons"),
+    )
 }
 
 fn bind_plugin_asset_server() -> Result<(TcpListener, u16), String> {
@@ -325,7 +596,8 @@ fn serve_plugin_asset(
             method == "HEAD",
         );
     }
-    let root = plugin_directory.join(&plugin_id);
+    let root = dev::projects::source_root(app, &plugin_id)
+        .unwrap_or_else(|| plugin_directory.join(&plugin_id));
     let manifest: plugin::ManifestV1 = state
         .database
         .lock()
@@ -488,6 +760,7 @@ fn host(window: &WebviewWindow) -> Result<(), String> {
         Err("此操作只允许在主窗口或设置中执行".into())
     }
 }
+
 fn installed_plugins(
     database: &storage::Database,
     plugin_directory: &Path,
@@ -528,6 +801,16 @@ fn plugin_window(
     }
 }
 
+fn session_id_for_window(
+    sessions: &std::collections::HashMap<String, plugin::Session>,
+    window_label: &str,
+) -> Option<String> {
+    sessions
+        .iter()
+        .find(|(_, session)| session.can_load_window(window_label))
+        .map(|(session_id, _)| session_id.clone())
+}
+
 fn plugin_launch_for_window(
     state: &AppState,
     session_id: &str,
@@ -546,6 +829,7 @@ fn plugin_launch_for_window(
         .cloned()
         .ok_or("插件启动数据已失效。")?;
     launch.view_state = session.launch_view_state(label);
+    dev::set_launch_window(&mut launch, label);
     Ok(launch)
 }
 
@@ -625,9 +909,9 @@ fn expire_plugin_transfer(app: tauri::AppHandle, session_id: String, generation:
     });
 }
 
-fn revoke_plugin_sessions(app: &tauri::AppHandle, plugin_id: &str) -> Result<(), String> {
+async fn revoke_plugin_sessions(app: &tauri::AppHandle, plugin_id: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
-    plugin_runtime::stop_blocking(app, plugin_id);
+    state.plugin_runtime.stop(app, plugin_id).await?;
     let mut sessions = state.plugin_sessions.lock().map_err(error)?;
     let ending: Vec<_> = sessions
         .iter()
@@ -688,7 +972,7 @@ fn start_index(app: tauri::AppHandle) {
                 let icon = state
                     .icon_directory
                     .join(format!("{}.png", entry.id.replace(':', "-")));
-                if icon.exists() {
+                if platform::valid_cached_icon(&icon) {
                     entry.icon = Some(icon.to_string_lossy().into());
                 }
             }
@@ -709,6 +993,13 @@ fn start_index(app: tauri::AppHandle) {
                 .lock()
                 .map_err(error)?
                 .replace_apps(&entries)?;
+            repair_custom_icons(
+                &state.database,
+                &state.icon_directory,
+                |entry, directory| {
+                    platform::cache_icon(entry, directory);
+                },
+            )?;
             publish_index(&app)?;
             Ok(())
         })();
@@ -721,6 +1012,38 @@ fn start_index(app: tauri::AppHandle) {
         }
         let _ = app.emit("index-state", status.clone());
     });
+}
+
+fn repair_custom_icons(
+    database: &Mutex<storage::Database>,
+    icon_directory: &Path,
+    mut cache_icon: impl FnMut(&mut Entry, &Path),
+) -> Result<(), String> {
+    let entries = database.lock().map_err(error)?.entries()?;
+    for mut entry in entries.into_iter().filter(|entry| {
+        entry.source == "custom" && matches!(entry.target, LaunchTarget::Shell { .. })
+    }) {
+        if entry.icon.as_deref().is_some_and(|icon| {
+            Path::new(icon).starts_with(icon_directory)
+                && platform::valid_cached_icon(Path::new(icon))
+        }) {
+            continue;
+        }
+        let previous = entry.icon.clone();
+        cache_icon(&mut entry, icon_directory);
+        if entry.icon == previous {
+            continue;
+        }
+        // The extraction runs without holding the database mutex. Update only
+        // the current icon field so a simultaneous edit/removal stays intact.
+        database.lock().map_err(error)?.update_entry_icon(
+            &entry.id,
+            &entry.target,
+            previous.as_deref(),
+            entry.icon.as_deref(),
+        )?;
+    }
+    Ok(())
 }
 
 fn show_launcher(app: &tauri::AppHandle) -> Result<(), String> {
@@ -824,6 +1147,14 @@ fn launcher_is_always_on_top(
     sessions: &std::collections::HashMap<String, plugin::Session>,
 ) -> bool {
     !sessions.values().any(|session| session.owns_window("main"))
+}
+
+fn should_hide_launcher_after_transfer(
+    previous_owner: Option<&str>,
+    target_label: &str,
+    sessions: &std::collections::HashMap<String, plugin::Session>,
+) -> bool {
+    previous_owner == Some("main") && target_label != "main" && launcher_is_always_on_top(sessions)
 }
 
 fn sync_launcher_window_level(app: &tauri::AppHandle) {
@@ -1117,15 +1448,82 @@ fn decode_plugin_package(package_base64: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Read a package that was dropped from the native desktop shell.  Native
+/// drag/drop events provide paths instead of browser `File` objects, so keep
+/// the same size checks as the base64 transport before handing bytes to the
+/// package validator.
+fn read_plugin_package_path(package_path: &str) -> Result<Vec<u8>, String> {
+    let path = Path::new(package_path);
+    if !path.is_absolute() {
+        return Err("插件包路径必须是绝对路径。".into());
+    }
+    if !path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("qplugin"))
+    {
+        return Err("请选择 .qplugin 插件包。".into());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Inspect the selected file itself, without following a replacement
+        // symlink between a path check and the open. Keep writers out while
+        // this handle is read; install still checks the inspected hash again.
+        options.custom_flags(0x00200000).share_mode(1);
+    }
+    let file = options.open(path).map_err(error)?;
+    let metadata = file.metadata().map_err(error)?;
+    #[cfg(windows)]
+    let reparse_point = {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    };
+    #[cfg(not(windows))]
+    let reparse_point = fs::symlink_metadata(path)
+        .map_err(error)?
+        .file_type()
+        .is_symlink();
+    if !metadata.is_file() || reparse_point {
+        return Err("拖入的插件包不是普通文件。".into());
+    }
+    if metadata.len() > plugin::MAX_PACKAGE_BYTES as u64 {
+        return Err("插件包必须小于 256 MiB。".into());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(plugin::MAX_PACKAGE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(error)?;
+    if bytes.len() > plugin::MAX_PACKAGE_BYTES {
+        return Err("插件包必须小于 256 MiB。".into());
+    }
+    Ok(bytes)
+}
+
+fn plugin_package_bytes(
+    package_base64: Option<String>,
+    package_path: Option<String>,
+) -> Result<Vec<u8>, String> {
+    match (package_base64, package_path) {
+        (Some(encoded), None) => decode_plugin_package(&encoded),
+        (None, Some(path)) => read_plugin_package_path(&path),
+        (Some(_), Some(_)) => Err("插件包来源参数不能同时提供。".into()),
+        (None, None) => Err("缺少插件包。".into()),
+    }
+}
+
 #[tauri::command]
 fn inspect_plugin(
     window: WebviewWindow,
     state: State<AppState>,
-    package_base64: String,
+    package_base64: Option<String>,
+    package_path: Option<String>,
 ) -> Result<plugin::InspectedPackage, String> {
     host(&window)?;
-    let bytes = decode_plugin_package(&package_base64)?;
+    let bytes = plugin_package_bytes(package_base64, package_path)?;
     let mut inspected = plugin::inspect(&bytes, env!("CARGO_PKG_VERSION"))?;
+    require_packaged_plugin_operation(window.app_handle(), &inspected.manifest.id)?;
     if let Some(row) = state
         .database
         .lock()
@@ -1143,10 +1541,11 @@ fn inspect_plugin(
 }
 
 #[tauri::command]
-fn install_plugin(
+async fn install_plugin(
     app: tauri::AppHandle,
     window: WebviewWindow,
-    package_base64: String,
+    package_base64: Option<String>,
+    package_path: Option<String>,
     expected_hash: String,
     granted_permissions: Vec<String>,
     allow_downgrade: Option<bool>,
@@ -1154,12 +1553,22 @@ fn install_plugin(
     reset_data: Option<bool>,
 ) -> Result<plugin::PluginDescriptor, String> {
     host(&window)?;
-    let bytes = decode_plugin_package(&package_base64)?;
-    install_plugin_bytes(app, &bytes, expected_hash, granted_permissions, allow_downgrade,
-        dev_reinstall, reset_data, None, false)
+    let bytes = plugin_package_bytes(package_base64, package_path)?;
+    install_plugin_bytes(
+        app,
+        &bytes,
+        expected_hash,
+        granted_permissions,
+        allow_downgrade,
+        dev_reinstall,
+        reset_data,
+        None,
+        false,
+    )
+    .await
 }
 
-fn install_plugin_bytes(
+pub(crate) async fn install_plugin_bytes(
     app: tauri::AppHandle,
     bytes: &[u8],
     expected_hash: String,
@@ -1171,11 +1580,12 @@ fn install_plugin_bytes(
     confirm_source_change: bool,
 ) -> Result<plugin::PluginDescriptor, String> {
     let state = app.state::<AppState>();
-    let _installation = state.plugin_install_lock.lock().map_err(error)?;
+    let _installation = state.plugin_install_lock.lock().await;
     let package = plugin::validate_package(bytes, env!("CARGO_PKG_VERSION"))?;
     if package.package_hash != expected_hash {
         return Err("插件包在检查后发生变化，请重新检查。".into());
     }
+    require_packaged_plugin_operation(&app, &package.manifest.id)?;
     // Keep this legacy argument for command compatibility. Capabilities are
     // declared by the package and shown in the descriptor; installation does
     // not gate them on an approval list.
@@ -1185,25 +1595,39 @@ fn install_plugin_bytes(
         let previous = database.plugin(&package.manifest.id)?;
         let previous_source = database.plugin_sources()?.remove(&package.manifest.id);
         if let Some(url) = repository_url {
-            let candidate = repository_commands::cached_candidate(&database, url, &package.manifest.id, &expected_hash)?;
+            let candidate = repository_commands::cached_candidate(
+                &database,
+                url,
+                &package.manifest.id,
+                &expected_hash,
+            )?;
             if candidate.manifest.version != package.manifest.version {
                 return Err("仓库插件版本与检查结果不一致，请重新检查。".into());
             }
-            if repository_commands::requires_source_confirmation(previous.is_some(), previous_source.as_deref(), url)
-                && !confirm_source_change {
+            if repository_commands::requires_source_confirmation(
+                previous.is_some(),
+                previous_source.as_deref(),
+                url,
+            ) && !confirm_source_change
+            {
                 return Err("请先确认将此插件的更新来源关联到所选仓库。".into());
             }
         }
         (previous, previous_source)
     };
-    let associating_same_package = repository_url.is_some_and(|url|
+    let associating_same_package = repository_url.is_some_and(|url| {
         previous_source.as_deref() != Some(url)
-        && confirm_source_change
-        && previous.as_ref().is_some_and(|row| row.package_hash == package.package_hash));
+            && confirm_source_change
+            && previous
+                .as_ref()
+                .is_some_and(|row| row.package_hash == package.package_hash)
+    });
     if !associating_same_package {
         plugin_install::compare_version(
-            previous.as_ref(), &package,
-            allow_downgrade.unwrap_or(false), dev_reinstall.unwrap_or(false),
+            previous.as_ref(),
+            &package,
+            allow_downgrade.unwrap_or(false),
+            dev_reinstall.unwrap_or(false),
         )?;
     }
     plugin_install::check_data_compatibility(
@@ -1233,8 +1657,11 @@ fn install_plugin_bytes(
         .collect();
     let enabled = previous.as_ref().is_none_or(|row| row.enabled);
     // End the old code before any resource/database identity is replaced.
-    let mutation = plugin_runtime::begin_mutation_blocking(&app, &package.manifest.id)?;
-    revoke_plugin_sessions(&app, &package.manifest.id)?;
+    let mutation = state
+        .plugin_runtime
+        .begin_mutation(&package.manifest.id)
+        .await?;
+    revoke_plugin_sessions(&app, &package.manifest.id).await?;
     let installed_package = plugin_install::Install::prepare(
         &package,
         &state.plugin_directory,
@@ -1245,10 +1672,12 @@ fn install_plugin_bytes(
         Err(message) => {
             drop(mutation);
             drop(_installation);
-            if enabled && previous.as_ref().is_some_and(|row| {
-                serde_json::from_str::<plugin::ManifestV1>(&row.manifest)
-                    .is_ok_and(|manifest| manifest.persistent())
-            }) {
+            if enabled
+                && previous.as_ref().is_some_and(|row| {
+                    serde_json::from_str::<plugin::ManifestV1>(&row.manifest)
+                        .is_ok_and(|manifest| manifest.persistent())
+                })
+            {
                 plugin_runtime::restore_persistent(&app);
             }
             return Err(message);
@@ -1273,10 +1702,12 @@ fn install_plugin_bytes(
         };
         drop(mutation);
         drop(_installation);
-        if enabled && previous.as_ref().is_some_and(|row| {
-            serde_json::from_str::<plugin::ManifestV1>(&row.manifest)
-                .is_ok_and(|manifest| manifest.persistent())
-        }) {
+        if enabled
+            && previous.as_ref().is_some_and(|row| {
+                serde_json::from_str::<plugin::ManifestV1>(&row.manifest)
+                    .is_ok_and(|manifest| manifest.persistent())
+            })
+        {
             plugin_runtime::restore_persistent(&app);
         }
         return result;
@@ -1311,14 +1742,35 @@ fn list_plugins(
 ) -> Result<Vec<plugin::PluginDescriptor>, String> {
     host(&window)?;
     let database = state.database.lock().map_err(error)?;
-    Ok(installed_plugins(&database, &state.plugin_directory)?
+    packaged_plugin_descriptors(&database, &state.plugin_directory, |plugin_id| {
+        dev::projects::is_development_plugin(window.app_handle(), plugin_id)
+    })
+}
+
+fn packaged_plugin_descriptors(
+    database: &storage::Database,
+    plugin_directory: &Path,
+    is_development_project: impl Fn(&str) -> bool,
+) -> Result<Vec<plugin::PluginDescriptor>, String> {
+    Ok(installed_plugins(database, plugin_directory)?
         .into_iter()
+        .filter(|plugin| !is_development_project(&plugin.manifest.id))
         .map(|plugin| plugin.descriptor)
         .collect())
 }
 
+fn require_packaged_plugin_operation(
+    app: &tauri::AppHandle,
+    plugin_id: &str,
+) -> Result<(), String> {
+    if dev::projects::is_development_plugin(app, plugin_id) {
+        return Err("此插件已登记为本地开发项目，请在开发者中心管理。安装正式插件包前，请先移除开发登记；移除登记会保留源码和插件数据。".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
-fn set_plugin_enabled(
+async fn set_plugin_enabled(
     app: tauri::AppHandle,
     window: WebviewWindow,
     plugin_id: String,
@@ -1326,15 +1778,16 @@ fn set_plugin_enabled(
 ) -> Result<(), String> {
     host(&window)?;
     let state = app.state::<AppState>();
-    let _installation = state.plugin_install_lock.lock().map_err(error)?;
-    let mutation = plugin_runtime::begin_mutation_blocking(&app, &plugin_id)?;
+    let _installation = state.plugin_install_lock.lock().await;
+    require_packaged_plugin_operation(&app, &plugin_id)?;
+    let mutation = state.plugin_runtime.begin_mutation(&plugin_id).await?;
     if !enabled {
         app.state::<AppState>()
             .database
             .lock()
             .map_err(error)?
             .set_plugin_enabled(&plugin_id, false)?;
-        revoke_plugin_sessions(&app, &plugin_id)?;
+        revoke_plugin_sessions(&app, &plugin_id).await?;
     } else {
         app.state::<AppState>()
             .database
@@ -1360,11 +1813,16 @@ fn set_plugin_permissions(
     granted_permissions: Vec<String>,
 ) -> Result<(), String> {
     host(&window)?;
+    let state = app.state::<AppState>();
+    let _installation = state
+        .plugin_install_lock
+        .try_lock()
+        .map_err(|_| "插件管理正在处理其他操作，请稍后重试。".to_string())?;
+    require_packaged_plugin_operation(&app, &plugin_id)?;
     // Retain the command for older clients, but make it an idempotent
     // compatibility operation. The stored capability list always comes from
     // the installed manifest and cannot be used to revoke runtime access.
     let _ = granted_permissions;
-    let state = app.state::<AppState>();
     let manifest = {
         let database = state.database.lock().map_err(error)?;
         let row = database.plugin(&plugin_id)?.ok_or("未找到已安装的插件。")?;
@@ -1385,7 +1843,7 @@ fn set_plugin_permissions(
 }
 
 #[tauri::command]
-fn uninstall_plugin(
+async fn uninstall_plugin(
     app: tauri::AppHandle,
     window: WebviewWindow,
     plugin_id: String,
@@ -1395,11 +1853,12 @@ fn uninstall_plugin(
         return Err("插件 ID 无效。".into());
     }
     let state = app.state::<AppState>();
-    let _installation = state.plugin_install_lock.lock().map_err(error)?;
-    let _mutation = plugin_runtime::begin_mutation_blocking(&app, &plugin_id)?;
+    let _installation = state.plugin_install_lock.lock().await;
+    require_packaged_plugin_operation(&app, &plugin_id)?;
+    let _mutation = state.plugin_runtime.begin_mutation(&plugin_id).await?;
     // Stop runtime and UI sessions before moving the package directory. A
     // backend may still hold files or create resources under its install root.
-    revoke_plugin_sessions(&app, &plugin_id)?;
+    revoke_plugin_sessions(&app, &plugin_id).await?;
     let destination = state.plugin_directory.join(&plugin_id);
     let tombstone = state
         .plugin_directory
@@ -1485,15 +1944,26 @@ async fn start_plugin_session(
             &app,
             &launch.runtime.manifest.id,
             Some(launch.activation.clone()),
-        ).await {
+        )
+        .await
+        {
             let state = app.state::<AppState>();
             let session_id = &launch.activation.session_id;
-            state.plugin_launches.lock().map_err(error)?.remove(session_id);
-            state.plugin_sessions.lock().map_err(error)?.remove(session_id);
+            state
+                .plugin_launches
+                .lock()
+                .map_err(error)?
+                .remove(session_id);
+            state
+                .plugin_sessions
+                .lock()
+                .map_err(error)?
+                .remove(session_id);
             plugin_platform::cleanup_session(&state, session_id);
             sync_launcher_window_level(&app);
             return Err(message);
         }
+        dev::notify_runtime_ready(&app, &launch.activation.session_id);
     }
     let _ = app.emit("entries-changed", ());
     Ok(launch)
@@ -1507,6 +1977,37 @@ fn prepare_plugin_session(
     if window.label() != "main" {
         return Err("只能从主窗口启动插件。".into());
     }
+    prepare_plugin_session_for_window(app, window, input)
+}
+
+pub(crate) fn prepare_dev_plugin_session(
+    app: &tauri::AppHandle,
+    window: &WebviewWindow,
+    input: plugin::StartSessionInput,
+) -> Result<plugin::PluginLaunch, String> {
+    // The caller validates the current owner before replacing its session.
+    prepare_plugin_session_for_window(app, window, input)
+}
+
+fn ensure_development_session_owner(
+    sessions: &std::collections::HashMap<String, plugin::Session>,
+    plugin_id: &str,
+    owner_label: &str,
+) -> Result<(), String> {
+    if sessions
+        .values()
+        .any(|session| session.plugin_id == plugin_id && session.owner_label != owner_label)
+    {
+        return Err("此开发插件已在其他窗口运行，请先切换到已有界面。".into());
+    }
+    Ok(())
+}
+
+fn prepare_plugin_session_for_window(
+    app: &tauri::AppHandle,
+    window: &WebviewWindow,
+    input: plugin::StartSessionInput,
+) -> Result<plugin::PluginLaunch, String> {
     if input.query.len() > 1024 || !matches!(input.invocation.as_str(), "search" | "superPanel") {
         return Err("插件启动参数无效。".into());
     }
@@ -1517,6 +2018,11 @@ fn prepare_plugin_session(
         return Err("超级面板启动需要提供文本上下文。".into());
     }
     let state = app.state::<AppState>();
+    let development_project = dev::projects::project_for_plugin(app, &input.plugin_id);
+    if development_project.is_some() {
+        let sessions = state.plugin_sessions.lock().map_err(error)?;
+        ensure_development_session_owner(&sessions, &input.plugin_id, window.label())?;
+    }
     let database = state.database.lock().map_err(error)?;
     let plugins = installed_plugins(&database, &state.plugin_directory)?;
     let installed = plugins
@@ -1550,7 +2056,10 @@ fn prepare_plugin_session(
     if entry.hidden {
         return Err("此插件命令已在设置中隐藏。".into());
     }
-    let runtime = plugin::load_runtime(installed, &state.plugin_directory)?;
+    let runtime = match dev::projects::resolve_runtime(app, installed)? {
+        Some(runtime) => runtime,
+        None => plugin::load_runtime(installed, &state.plugin_directory)?,
+    };
     database.record_use(&format!("plugin:{}/{}", input.plugin_id, input.command_id))?;
     drop(database);
     let permissions: HashSet<String> = installed
@@ -1561,7 +2070,11 @@ fn prepare_plugin_session(
         .collect();
     let counter = state.plugin_session_counter.fetch_add(1, Ordering::Relaxed);
     let session_id = plugin::make_session_id(counter);
-    state.plugin_sessions.lock().map_err(error)?.insert(
+    let mut sessions = state.plugin_sessions.lock().map_err(error)?;
+    if development_project.is_some() {
+        ensure_development_session_owner(&sessions, &input.plugin_id, window.label())?;
+    }
+    sessions.insert(
         session_id.clone(),
         plugin::Session {
             plugin_id: input.plugin_id.clone(),
@@ -1570,12 +2083,13 @@ fn prepare_plugin_session(
             requests: std::collections::VecDeque::new(),
             last_request_id: 0,
             ready: false,
-            owner_label: "main".into(),
+            owner_label: window.label().to_owned(),
             view_state: None,
             pending_transfer: None,
             transfer_generation: 0,
         },
     );
+    drop(sessions);
     sync_launcher_window_level(&app);
     let preferences = state.preferences.read().map_err(error)?.clone();
     let activation = plugin::Activation {
@@ -1587,17 +2101,33 @@ fn prepare_plugin_session(
         theme: preferences.theme,
         accent_color: preferences.accent_color,
     };
-    let runtime_url = format!(
+    let mut runtime_url = format!(
         "http://127.0.0.1:{}/{}/{}",
         state.plugin_server_port, session_id, runtime.manifest.entry
     );
-    let launch = plugin::PluginLaunch {
+    if let Some(project) = &development_project {
+        if project.mode == "server" {
+            runtime_url = dev::server::start(
+                app,
+                &session_id,
+                project
+                    .development_entry
+                    .as_deref()
+                    .ok_or("开发服务地址为空。")?,
+            )?;
+        }
+    }
+    let mut launch = plugin::PluginLaunch {
         activation,
         runtime,
         runtime_url,
         granted_permissions: installed.descriptor.granted_permissions.clone(),
         view_state: None,
+        development: None,
     };
+    if let Some(project) = &development_project {
+        launch = dev::bind_project_session(app, project, &launch, window.label())?;
+    }
     state
         .plugin_launches
         .lock()
@@ -1626,10 +2156,19 @@ fn focus_plugin_window(
         return Err("只能从主窗口查找插件窗口。".into());
     }
     let state = app.state::<AppState>();
+    let development_project = dev::projects::is_development_plugin(&app, &plugin_id);
     let sessions = state.plugin_sessions.lock().map_err(error)?;
     let mut candidates = Vec::new();
     let mut opening = false;
     for (session_id, session) in sessions.iter() {
+        if development_project && session.plugin_id == plugin_id {
+            candidates.push(session.owner_label.clone());
+            if let Some(transfer) = &session.pending_transfer {
+                opening = true;
+                candidates.push(transfer.target_label.clone());
+            }
+            continue;
+        }
         if session.is_open_detached_tool(&plugin_id, &command_id) {
             opening |= session.is_detaching_to_window(&plugin_id, &command_id);
             candidates.push(format!("plugin-{session_id}"));
@@ -1655,10 +2194,12 @@ fn focus_plugin_window(
         .lock()
         .map_err(error)?
         .record_use(&format!("plugin:{plugin_id}/{command_id}"))?;
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.emit("launcher-hidden", ());
-        plugin_platform::set_window_activity(&state, "main", true);
-        let _ = main.hide();
+    if label != "main" {
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.emit("launcher-hidden", ());
+            plugin_platform::set_window_activity(&state, "main", true);
+            let _ = main.hide();
+        }
     }
     let _ = app.emit("entries-changed", ());
     Ok(true)
@@ -1686,32 +2227,30 @@ async fn open_plugin_window(
         .get(&session_id)
         .map(|session| session.plugin_id.clone())
         .ok_or("插件会话已结束。")?;
-    let requested = state
-        .database
-        .lock()
-        .map_err(error)?
-        .plugin_window_size(&plugin_id)
-        .unwrap_or(WindowSize {
-            width: 800.0,
-            height: 640.0,
-        });
+    let options = state.plugin_launches.lock().map_err(error)?
+        .get(&session_id).ok_or("插件启动上下文已结束。")?
+        .runtime.manifest.window.clone().unwrap_or_default();
+    options.validate()?;
+    let options = options.resolve();
+    let (requested, saved_position) = {
+        let database = state.database.lock().map_err(error)?;
+        (database.plugin_window_size(&plugin_id), database.plugin_window_position(&plugin_id))
+    };
     let monitor = window
         .current_monitor()
         .map_err(error)?
         .or(app.primary_monitor().map_err(error)?);
-    let (width, height) = if let Some(monitor) = monitor {
+    let available = if let Some(monitor) = monitor {
         let work_area = monitor.work_area();
         let scale = monitor.scale_factor();
-        clamp_window_size(
-            requested,
-            work_area.size.width as f64 / scale - 24.0,
-            work_area.size.height as f64 / scale - 24.0,
-            520.0,
-            380.0,
-        )
-    } else {
-        (requested.width.max(520.0), requested.height.max(380.0))
-    };
+        Some((work_area.size.width as f64 / scale - 24.0, work_area.size.height as f64 / scale - 24.0))
+    } else { None };
+    let (width, height) = plugin_window::initial_size(options, requested, available);
+    let plugin_data_directory = if let Some(directory) = state.webview_directory.as_ref() {
+        let directory = directory.join("plugins");
+        std::fs::create_dir_all(&directory).map_err(error)?;
+        Some(directory)
+    } else { None };
     let (generation, launch) = begin_plugin_transfer(
         &state,
         &session_id,
@@ -1719,24 +2258,37 @@ async fn open_plugin_window(
         label.clone(),
         view_state,
     )?;
+    // A cancelled target may be recreated for the same live session.
+    state
+        .plugin_closing_windows
+        .lock()
+        .map_err(error)?
+        .remove(&label);
     let title = plugin_command_title(&launch);
     let icon = launch.runtime.icon.as_deref().and_then(plugin_window_icon);
-    let plugin_window = match WebviewWindowBuilder::new(
+    let mut plugin_window_builder = WebviewWindowBuilder::new(
         &app,
         label,
         WebviewUrl::App(format!("index.html?pluginSession={session_id}").into()),
-    )
-    .title(title)
-    .inner_size(width, height)
-    .min_inner_size(520.0, 380.0)
-    .decorations(false)
-    // Match the launcher's transparent inset and CSS shadow. Native shadows
-    // leave a non-client border on undecorated Windows 10 windows.
-    .transparent(true)
-    .shadow(false)
-    .visible(false)
-    .center()
-    .build()
+    );
+    if let Some(directory) = plugin_data_directory {
+        plugin_window_builder = plugin_window_builder.data_directory(directory);
+    }
+    let plugin_window = match plugin_window_builder
+        .title(title)
+        .inner_size(width, height)
+        .min_inner_size(options.min_width, options.min_height)
+        .max_inner_size(options.max_width, options.max_height)
+        .resizable(options.resizable)
+        .maximizable(options.maximizable)
+        .decorations(false)
+        // Native shadows stay outside the client area; custom frames opt in.
+        .transparent(options.transparent)
+        .background_color(tauri::webview::Color(0, 0, 0, if options.transparent { 0 } else { 255 }))
+        .shadow(options.shadow)
+        .visible(false)
+        .center()
+        .build()
     {
         Ok(window) => window,
         Err(failure) => {
@@ -1744,6 +2296,22 @@ async fn open_plugin_window(
             return Err(error(failure));
         }
     };
+    if options.shadow {
+        window_frame::configure_shadow_border(&plugin_window);
+    }
+    if options.position == plugin_window::PositionPolicy::Remember {
+        if let Some((x, y)) = saved_position {
+            // A removed monitor must never strand a restored window offscreen.
+            let visible = app.available_monitors().unwrap_or_default().iter().any(|monitor| {
+                let area = monitor.work_area();
+                let right = area.position.x as i64 + area.size.width as i64;
+                let bottom = area.position.y as i64 + area.size.height as i64;
+                x as i64 + 64 > area.position.x as i64 && y as i64 + 32 > area.position.y as i64
+                    && (x as i64) < right - 32 && (y as i64) < bottom - 32
+            });
+            if visible { let _ = plugin_window.set_position(PhysicalPosition::new(x, y)); }
+        }
+    }
     if let Some(icon) = icon {
         // The browser header can render SVG too; native window icons use the
         // decodable raster artwork when available and otherwise keep Qtools' icon.
@@ -1882,11 +2450,28 @@ fn plugin_session_ready(
     };
     let app = window.app_handle();
     state.plugin_host.resume_session(&session_id);
-    if previous_owner.is_some() && window.label() != "main" {
+    dev::view_ready(app, &session_id, window.label());
+    if previous_owner.as_deref() == Some("main") && window.label() != "main" {
         let _ = app.emit_to("main", "plugin-detached", &session_id);
-        if let Some(main) = app.get_webview_window("main") {
-            let _ = main.hide();
-        }
+        let handle = app.clone();
+        let target_label = window.label().to_owned();
+        // A different plugin may have opened in main while this target loaded.
+        // Check current ownership immediately before applying native visibility.
+        let _ = app.run_on_main_thread(move || {
+            let should_hide = handle
+                .state::<AppState>()
+                .plugin_sessions
+                .lock()
+                .map(|sessions| {
+                    should_hide_launcher_after_transfer(Some("main"), &target_label, &sessions)
+                })
+                .unwrap_or(false);
+            if should_hide {
+                if let Some(main) = handle.get_webview_window("main") {
+                    let _ = main.hide();
+                }
+            }
+        });
     }
     sync_launcher_window_level(app);
     Ok(())
@@ -1907,6 +2492,7 @@ fn end_plugin_session(
         .map(|transfer| transfer.target_label.clone());
     sessions.remove(&session_id);
     drop(sessions);
+    dev::view_closed(window.app_handle(), &session_id);
     sync_launcher_window_level(window.app_handle());
     plugin_platform::cleanup_session(&state, &session_id);
     state
@@ -2236,21 +2822,28 @@ async fn open_settings(app: tauri::AppHandle, window: WebviewWindow) -> Result<(
         } else {
             (requested.width.max(680.0), requested.height.max(500.0))
         };
-        WebviewWindowBuilder::new(
+        let mut settings_builder = WebviewWindowBuilder::new(
             &app,
             "settings",
             WebviewUrl::App("index.html?settings".into()),
-        )
-        .title("Qtools 设置")
-        .inner_size(width, height)
-        .min_inner_size(680.0, 500.0)
-        .decorations(false)
-        // Use the shared frontend frame instead of Windows' non-client border.
-        .transparent(true)
-        .shadow(false)
-        .center()
-        .build()
-        .map_err(error)?;
+        );
+        if let Some(directory) = app.state::<AppState>().webview_directory.as_ref() {
+            let directory = directory.join("settings");
+            std::fs::create_dir_all(&directory).map_err(error)?;
+            settings_builder = settings_builder.data_directory(directory);
+        }
+        let settings = settings_builder
+            .title("Qtools 设置")
+            .inner_size(width, height)
+            .min_inner_size(680.0, 500.0)
+            .decorations(false)
+            // The shared frontend frame fills the client area inside the native shadow.
+            .transparent(true)
+            .shadow(true)
+            .center()
+            .build()
+            .map_err(error)?;
+        window_frame::configure_shadow_border(&settings);
     }
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.emit("launcher-hidden", ());
@@ -2342,20 +2935,41 @@ fn quit(app: tauri::AppHandle, window: WebviewWindow) -> Result<(), String> {
 }
 
 pub fn run() {
+    let install_root = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_owned));
+    if let Some(root) = install_root.as_ref() {
+        if let Err(message) = update::startup_preflight(root) {
+            eprintln!("Qtools 更新恢复失败：{message}");
+            return;
+        }
+    }
     let builder = tauri::Builder::default();
     // Explicit profile roots support isolated desktop verification and
     // portable deployments without touching the default user profile.
-    let data_directory = std::env::var_os("QTOOLS_DATA_DIR")
+    let explicit_data_directory = std::env::var_os("QTOOLS_DATA_DIR")
         .filter(|directory| !directory.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
+        .map(PathBuf::from);
+    let webview_directory = explicit_data_directory
+        .as_ref()
+        .map(|directory| directory.join("webview"));
+    let portable_directory = explicit_data_directory
+        .is_none()
+        .then(|| {
             let executable = std::env::current_exe().ok()?;
             let directory = executable.parent()?;
             directory
                 .join(".qtools-portable")
                 .is_file()
-                .then(|| directory.join("data"))
-        });
+                .then(|| directory.to_owned())
+        })
+        .flatten();
+    let portable_migration = portable_directory.clone();
+    let data_directory = explicit_data_directory.or_else(|| {
+        portable_directory
+            .clone()
+            .map(|directory| directory.join("data"))
+    });
     #[cfg(debug_assertions)]
     let data_directory = data_directory.or_else(|| {
         std::env::var_os("QTOOLS_TEST_DATA_DIR")
@@ -2380,7 +2994,20 @@ pub fn run() {
             let _ = show_launcher(app);
         }))
     };
+    let mut context = tauri::generate_context!();
+    if let Some(directory) = webview_directory.as_ref() {
+        if let Some(main) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|window| window.label == "main")
+        {
+            main.data_directory = Some(directory.clone());
+        }
+    }
     let app = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -2392,6 +3019,9 @@ pub fn run() {
                 .build(),
         )
         .setup(move |app| {
+            if let Some(main) = app.get_webview_window("main") {
+                window_frame::configure_shadow_border(&main);
+            }
             let directory = data_directory
                 .clone()
                 .map(Ok)
@@ -2409,13 +3039,36 @@ pub fn run() {
             let plugin_directory = directory.join("plugins");
             let plugin_repository_directory = cache_directory.join("plugin-repositories");
             std::fs::create_dir_all(&directory)?;
+            std::fs::create_dir_all(&cache_directory)?;
+            update::confirm_pending_sequence(
+                &directory,
+                &cache_directory,
+                env!("CARGO_PKG_VERSION"),
+            )
+            .map_err(std::io::Error::other)?;
             std::fs::create_dir_all(&icon_directory)?;
             std::fs::create_dir_all(&plugin_directory)?;
+            app.asset_protocol_scope()
+                .allow_directory(&icon_directory, true)?;
             let (plugin_listener, plugin_server_port) =
                 bind_plugin_asset_server().map_err(std::io::Error::other)?;
-            let database = storage::Database::open(&directory.join("qtools.db"))?;
+            let mut database = storage::Database::open(&directory.join("qtools.db"))?;
+            if let Some(portable_directory) = portable_migration.as_ref() {
+                let old_data = app.path().app_data_dir()?;
+                let old_cache = app.path().app_cache_dir()?;
+                let migrated = migrate_portable_profile(
+                    &old_data,
+                    &old_cache,
+                    &directory,
+                    &cache_directory,
+                    &mut database,
+                )?;
+                if migrated {
+                    eprintln!("Qtools migrated the existing user profile into the portable data directory: {}", portable_directory.display());
+                }
+            }
             plugin_install::recover(&plugin_directory, &database)?;
-            let mut reserved_roots = vec![directory.clone(), cache_directory];
+            let mut reserved_roots = vec![directory.clone(), cache_directory.clone()];
             if let Some(parent) = std::env::current_exe()?.parent() {
                 reserved_roots.push(parent.to_owned());
             }
@@ -2430,6 +3083,11 @@ pub fn run() {
             )?));
             database.apply_states(&mut entries)?;
             let count = entries.iter().filter(|entry| entry.kind == "app").count();
+            let install_lease = install_root
+                .as_ref()
+                .map(|root| update::acquire_install_lease(root))
+                .transpose()
+                .map_err(std::io::Error::other)?;
             app.manage(AppState {
                 database: Mutex::new(database),
                 entries: RwLock::new(entries.into_iter().map(IndexedEntry::new).collect()),
@@ -2449,15 +3107,38 @@ pub fn run() {
                 plugin_server_port,
                 plugin_sessions: Mutex::new(std::collections::HashMap::new()),
                 plugin_launches: Mutex::new(std::collections::HashMap::new()),
+                plugin_closing_windows: Mutex::new(HashSet::new()),
+                plugin_window_frames: Mutex::new(std::collections::HashMap::new()),
+                plugin_file_drops: Mutex::new(plugin_file_drop::NativeDrops::default()),
                 plugin_session_counter: AtomicU64::new(1),
                 plugin_host,
                 plugin_runtime: plugin_runtime::PluginRuntimeManager::new(),
                 plugin_context: Mutex::new(std::collections::HashMap::new()),
-                plugin_install_lock: Mutex::new(()),
+                plugin_install_lock: tokio::sync::Mutex::new(()),
                 plugin_repository_directory,
                 plugin_repository_jobs: plugin_repository::Jobs::default(),
                 plugin_repository_refreshes: Mutex::new(HashSet::new()),
+                data_directory: directory.clone(),
+                cache_directory: cache_directory.clone(),
+                webview_directory: webview_directory.clone(),
+                install_lease: Mutex::new(install_lease),
+                install_root: install_root.clone().unwrap_or_else(|| directory.clone()),
             });
+            let distribution = if portable_directory.is_some() { update::DistributionKind::Portable } else { update::DistributionKind::Nsis };
+            update::setup(app.handle(), update::UpdateConfig {
+                current_version: env!("CARGO_PKG_VERSION").into(),
+                distribution,
+                profile_directory: directory.clone(),
+                cache_directory: cache_directory.clone(),
+                executable: std::env::current_exe()?,
+                development: false,
+            });
+            dev::projects::setup(app.handle()).map_err(std::io::Error::other)?;
+            publish_index(app.handle()).map_err(std::io::Error::other)?;
+            if let Some(root) = install_root.as_ref() {
+                update::complete_portable_startup(app.handle(), root, env!("CARGO_PKG_VERSION"))
+                    .map_err(std::io::Error::other)?;
+            }
             start_plugin_asset_server(
                 plugin_listener,
                 app.handle().clone(),
@@ -2539,6 +3220,15 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(event) = event {
+                plugin_file_drop::on_native_drag(window.app_handle(), window.label(), event);
+            }
+            if let tauri::WindowEvent::Destroyed = event {
+                if let Some(state) = window.app_handle().try_state::<AppState>() {
+                    if let Ok(mut drops) = state.plugin_file_drops.lock() { drops.clear_window(window.label()); }
+                    if let Ok(mut frames) = state.plugin_window_frames.lock() { frames.remove(window.label()); }
+                }
+            }
             if matches!(window.label(), "main" | "settings") {
                 if let tauri::WindowEvent::Resized(size) = event {
                     let scale = window.scale_factor().unwrap_or(1.0);
@@ -2562,99 +3252,80 @@ pub fn run() {
                     }
                 }
             }
-            if let Some(session_id) = window.label().strip_prefix("plugin-") {
-                if let tauri::WindowEvent::Resized(size) = event {
-                    let scale = window.scale_factor().unwrap_or(1.0);
-                    if scale.is_finite() && scale > 0.0 {
-                        let size = WindowSize {
-                            width: size.width as f64 / scale,
-                            height: size.height as f64 / scale,
-                        };
-                        if size.width >= 520.0 && size.height >= 380.0 {
-                            if let Some(state) = window.app_handle().try_state::<AppState>() {
-                                let plugin_id =
-                                    state.plugin_sessions.lock().ok().and_then(|sessions| {
-                                        sessions
-                                            .get(session_id)
-                                            .map(|session| session.plugin_id.clone())
-                                    });
-                                if let Some(plugin_id) = plugin_id {
-                                    if let Ok(database) = state.database.lock() {
-                                        let _ = database.save_plugin_window_size(&plugin_id, size);
-                                    }
-                                }
-                            }
-                        }
-                    }
+            if window.label().starts_with("plugin-") {
+                if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_)) {
+                    plugin_window::remember_geometry(window);
+                }
+                if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) | tauri::WindowEvent::ScaleFactorChanged { .. }) {
+                    plugin_window::emit_state_changed(window);
                 }
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        if let Ok(mut closing) = state.plugin_closing_windows.lock() {
+                            closing.insert(window.label().to_owned());
+                        }
                         // A final close can arrive before the last native resize event is
                         // delivered. Capture the current logical size while the session
                         // identity is still available so reopening the same plugin restores it.
                         let plugin_id = state.plugin_sessions.lock().ok().and_then(|sessions| {
                             sessions
-                                .get(session_id)
+                                .values()
+                                .find(|session| session.can_load_window(window.label()))
                                 .map(|session| session.plugin_id.clone())
                         });
-                        if let Some(plugin_id) = plugin_id {
-                            if let (Ok(native_size), Ok(scale)) =
-                                (window.inner_size(), window.scale_factor())
-                            {
-                                if scale.is_finite() && scale > 0.0 {
-                                    let size = WindowSize {
-                                        width: native_size.width as f64 / scale,
-                                        height: native_size.height as f64 / scale,
-                                    };
-                                    if size.width >= 520.0 && size.height >= 380.0 {
-                                        if let Ok(database) = state.database.lock() {
-                                            let _ =
-                                                database.save_plugin_window_size(&plugin_id, size);
+                        plugin_window::remember_geometry(window);
+                        let mut ended_session = None;
+                        let mut cancelled_transfer = None;
+                        let mut pending_target = None;
+                        if let Ok(mut sessions) = state.plugin_sessions.lock() {
+                            if let Some(session_id) = session_id_for_window(&sessions, window.label()) {
+                                if let Some(session) = sessions.get(&session_id) {
+                                    if session.owns_window(window.label()) {
+                                        pending_target = session
+                                            .pending_transfer
+                                            .as_ref()
+                                            .map(|transfer| (session_id.clone(), transfer.target_label.clone()));
+                                        ended_session = Some(session_id.clone());
+                                    } else if let Some(transfer) = &session.pending_transfer {
+                                        if transfer.target_label == window.label() {
+                                            cancelled_transfer = Some((session_id.clone(), transfer.generation));
                                         }
                                     }
                                 }
-                            }
-                        }
-                        let mut ended = false;
-                        let mut cancelled_generation = None;
-                        let mut pending_target = None;
-                        if let Ok(mut sessions) = state.plugin_sessions.lock() {
-                            if let Some(session) = sessions.get(session_id) {
-                                if session.owns_window(window.label()) {
-                                    pending_target = session
-                                        .pending_transfer
-                                        .as_ref()
-                                        .map(|transfer| transfer.target_label.clone());
-                                    ended = true;
-                                } else if let Some(transfer) = &session.pending_transfer {
-                                    if transfer.target_label == window.label() {
-                                        cancelled_generation = Some(transfer.generation);
-                                    }
+                                if ended_session.is_some() {
+                                    sessions.remove(&session_id);
                                 }
                             }
-                            if ended {
-                                sessions.remove(session_id);
-                            }
                         }
-                        if ended {
+                        if let Some(session_id) = ended_session {
+                            dev::view_closed(window.app_handle(), &session_id);
                             sync_launcher_window_level(window.app_handle());
-                            plugin_platform::cleanup_session(&state, session_id);
+                            plugin_platform::cleanup_session(&state, &session_id);
                             if let Ok(mut launches) = state.plugin_launches.lock() {
-                                launches.remove(session_id);
+                                launches.remove(&session_id);
+                            }
+                            if let Some(plugin_id) = plugin_id.as_deref() {
+                                dev::projects::stop_closed_project_runtime(
+                                    window.app_handle(),
+                                    plugin_id,
+                                );
                             }
                         }
-                        if let Some(target_label) = pending_target {
+                        if let Some((session_id, target_label)) = pending_target {
                             let _ = window.app_handle().emit_to(
                                 target_label.as_str(),
                                 "plugin-transfer-cancelled",
-                                session_id,
+                                &session_id,
                             );
+                            if let Some(target) = window.app_handle().get_webview_window(&target_label) {
+                                let _ = target.destroy();
+                            }
                         }
-                        if let Some(generation) = cancelled_generation {
+                        if let Some((session_id, generation)) = cancelled_transfer {
                             let _ = rollback_plugin_transfer(
                                 window.app_handle(),
-                                session_id,
+                                &session_id,
                                 generation,
                             );
                         }
@@ -2722,9 +3393,34 @@ pub fn run() {
             open_plugin_window,
             cancel_plugin_transfer,
             get_plugin_session_launch,
+            plugin_window::get_plugin_window_state,
+            plugin_window::set_plugin_window_frame,
+            plugin_file_drop::resolve_plugin_file_drop,
             cancel_plugin_session,
             plugin_session_ready,
             end_plugin_session,
+            dev::dev_status,
+            dev::dev_control,
+            dev::dev_bridge_reply,
+            dev::projects::dev_list_projects,
+            dev::projects::dev_import_project,
+            dev::projects::dev_create_project,
+            dev::projects::dev_run_project,
+            dev::projects::dev_open_project,
+            dev::projects::dev_remove_project,
+            dev::projects::dev_update_project,
+            dev::projects::dev_stop_project,
+            dev::projects::dev_project_logs,
+            dev::projects::dev_open_project_directory,
+            dev::projects::dev_choose_project_directory,
+            dev::projects::dev_open_devtools,
+            dev::projects::dev_pack_project,
+            update::get_update_status,
+            update::check_for_updates,
+            update::download_update,
+            update::cancel_update,
+            update::ignore_update,
+            update::install_update,
             plugin_runtime::list_plugin_runtimes,
             plugin_runtime::stop_plugin_runtime,
             plugin_runtime::restart_plugin_runtime,
@@ -2762,7 +3458,7 @@ pub fn run() {
             quit,
             quit_flushed
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Qtools 无法启动");
     app.run(|app, event| {
         // Native close/OS shutdown can bypass the tray quit flow. Ensure
@@ -2774,8 +3470,147 @@ pub fn run() {
 }
 
 #[cfg(test)]
+mod packaged_plugin_management_tests {
+    use super::{installed_plugins, packaged_plugin_descriptors, plugin, storage};
+
+    #[test]
+    fn development_projects_remain_searchable_and_keep_data_outside_the_package_list() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = storage::Database::open(std::path::Path::new(":memory:")).unwrap();
+        let development_id = "dev.example.local-project";
+        let packaged_id = "dev.example.installed-package";
+        for id in [development_id, packaged_id] {
+            let manifest = serde_json::json!({
+                "manifestVersion": 3,
+                "id": id,
+                "name": id,
+                "version": "0.1.0",
+                "engines": { "qtools": "*" },
+                "entry": "index.html",
+                "contributes": { "commands": [{
+                    "id": "main", "title": id, "keywords": ["example"]
+                }] }
+            });
+            database
+                .install_plugin(id, &manifest.to_string(), &format!("hash-{id}"), &[])
+                .unwrap();
+        }
+        database
+            .plugin_storage_set(development_id, "preference", "saved")
+            .unwrap();
+        database
+            .backup_plugin_data(development_id, "0.1.0")
+            .unwrap();
+
+        let visible =
+            packaged_plugin_descriptors(&database, directory.path(), |id| id == development_id)
+                .unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, packaged_id);
+
+        let installed = installed_plugins(&database, directory.path()).unwrap();
+        let entries = plugin::command_entries(&installed);
+        assert_eq!(entries.len(), 2);
+        assert!(entries
+            .iter()
+            .any(|entry| entry.id == format!("plugin:{development_id}/main")));
+        assert!(database.plugin(development_id).unwrap().is_some());
+        assert_eq!(
+            database
+                .plugin_storage_get(development_id, "preference")
+                .unwrap()
+                .as_deref(),
+            Some("saved")
+        );
+        assert_eq!(
+            database.plugin_data_backups(development_id).unwrap().len(),
+            1
+        );
+    }
+}
+
+#[cfg(test)]
+mod development_project_session_tests {
+    use super::{ensure_development_session_owner, plugin, session_id_for_window};
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    fn session(plugin_id: &str, owner: &str, command_id: &str) -> plugin::Session {
+        plugin::Session {
+            plugin_id: plugin_id.into(),
+            command_id: command_id.into(),
+            granted_permissions: HashSet::new(),
+            requests: VecDeque::new(),
+            last_request_id: 0,
+            ready: true,
+            owner_label: owner.into(),
+            view_state: None,
+            pending_transfer: None,
+            transfer_generation: 0,
+        }
+    }
+
+    #[test]
+    fn another_window_cannot_create_a_second_view_for_any_development_command() {
+        let id = "dev.example.source";
+        let mut sessions =
+            HashMap::from([("settings-session".into(), session(id, "settings", "main"))]);
+        assert!(ensure_development_session_owner(&sessions, id, "settings").is_ok());
+        assert!(ensure_development_session_owner(&sessions, id, "main").is_err());
+        assert!(ensure_development_session_owner(&sessions, "dev.example.other", "main").is_ok());
+
+        sessions.clear();
+        sessions.insert("main-session".into(), session(id, "main", "other-command"));
+        assert!(ensure_development_session_owner(&sessions, id, "settings").is_err());
+        assert!(ensure_development_session_owner(&sessions, id, "main").is_ok());
+    }
+
+    #[test]
+    fn reloaded_detached_window_resolves_its_current_session() {
+        let sessions = HashMap::from([
+            (
+                "replacement-session".into(),
+                session("dev.example.source", "plugin-original-session", "main"),
+            ),
+            (
+                "other-session".into(),
+                session("dev.example.other", "plugin-other-session", "main"),
+            ),
+        ]);
+        assert_eq!(
+            session_id_for_window(&sessions, "plugin-original-session").as_deref(),
+            Some("replacement-session")
+        );
+        assert_eq!(
+            session_id_for_window(&sessions, "plugin-other-session").as_deref(),
+            Some("other-session")
+        );
+        assert!(session_id_for_window(&sessions, "plugin-replacement-session").is_none());
+    }
+
+    #[test]
+    fn pending_detached_target_resolves_before_the_transfer_is_committed() {
+        let mut current = session("dev.example.source", "main", "main");
+        current
+            .begin_transfer("main", "plugin-target".into(), None)
+            .unwrap();
+        let sessions = HashMap::from([("session".into(), current)]);
+        assert_eq!(
+            session_id_for_window(&sessions, "plugin-target").as_deref(),
+            Some("session")
+        );
+        assert_eq!(
+            session_id_for_window(&sessions, "main").as_deref(),
+            Some("session")
+        );
+    }
+}
+
+#[cfg(test)]
 mod launcher_visibility_tests {
-    use super::{launcher_is_always_on_top, plugin, should_hide_launcher_on_blur};
+    use super::{
+        launcher_is_always_on_top, plugin, should_hide_launcher_after_transfer,
+        should_hide_launcher_on_blur,
+    };
     use std::collections::{HashMap, HashSet, VecDeque};
 
     fn embedded_session() -> plugin::Session {
@@ -2861,6 +3696,52 @@ mod launcher_visibility_tests {
     }
 
     #[test]
+    fn a_delayed_detach_cannot_hide_a_new_embedded_view() {
+        let mut first = embedded_session();
+        first.mark_ready("main").unwrap();
+        first
+            .begin_transfer("main", "plugin-first".into(), None)
+            .unwrap();
+        let mut sessions = HashMap::from([
+            ("first".into(), first),
+            ("replacement".into(), embedded_session()),
+        ]);
+        sessions
+            .get_mut("first")
+            .unwrap()
+            .mark_ready("plugin-first")
+            .unwrap();
+        assert!(!should_hide_launcher_after_transfer(
+            Some("main"),
+            "plugin-first",
+            &sessions,
+        ));
+        sessions
+            .get_mut("replacement")
+            .unwrap()
+            .mark_ready("main")
+            .unwrap();
+        assert!(!should_hide_launcher_after_transfer(
+            Some("main"),
+            "plugin-first",
+            &sessions,
+        ));
+        sessions.remove("replacement");
+        assert!(should_hide_launcher_after_transfer(
+            Some("main"),
+            "plugin-first",
+            &sessions,
+        ));
+        for previous in [None, Some("settings"), Some("plugin-another")] {
+            assert!(!should_hide_launcher_after_transfer(
+                previous,
+                "plugin-first",
+                &sessions,
+            ));
+        }
+    }
+
+    #[test]
     fn attaching_a_detached_session_protects_the_launcher_only_after_ownership_commits() {
         let mut session = embedded_session();
         session.owner_label = "plugin-tool".into();
@@ -2911,6 +3792,566 @@ mod launcher_visibility_tests {
         sessions.remove("second");
         assert!(launcher_is_always_on_top(&sessions));
         assert!(should_hide_launcher_on_blur(true, &sessions));
+    }
+}
+
+#[cfg(test)]
+mod custom_icon_repair_tests {
+    use super::{repair_custom_icons, Entry, LaunchTarget, Mutex, Path};
+    use crate::storage::Database;
+
+    fn entry(id: &str, icon: Option<String>) -> Entry {
+        Entry {
+            id: format!("custom:{id}"),
+            title: id.into(),
+            subtitle: String::new(),
+            kind: "app".into(),
+            source: "custom".into(),
+            target: LaunchTarget::Shell {
+                path: format!(r"C:\Tools\{id}.exe"),
+            },
+            icon,
+            aliases: vec![],
+            hidden: false,
+        }
+    }
+
+    fn visible_png(path: &Path) {
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 40, 60, 255]))
+            .save(path)
+            .unwrap();
+    }
+
+    #[test]
+    fn refresh_repairs_custom_icons_and_preserves_valid_icons_and_other_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let icons = root.path().join("icons");
+        std::fs::create_dir_all(&icons).unwrap();
+        let corrupt = icons.join("custom-corrupt.png");
+        std::fs::write(&corrupt, b"incomplete PNG").unwrap();
+        let valid = icons.join("custom-valid.png");
+        visible_png(&valid);
+        let outside = root.path().join("old-cache.png");
+        visible_png(&outside);
+        let database = Mutex::new(Database::open(Path::new(":memory:")).unwrap());
+        let mut url = entry("url", None);
+        url.target = LaunchTarget::Url {
+            url: "https://example.com".into(),
+        };
+        let mut system_app = entry("system", None);
+        system_app.source = "start-menu".into();
+        {
+            let mut db = database.lock().unwrap();
+            db.replace_apps(&[system_app]).unwrap();
+            for entry in [
+                entry("missing", None),
+                entry("corrupt", Some(corrupt.to_string_lossy().into_owned())),
+                entry("valid", Some(valid.to_string_lossy().into_owned())),
+                entry("outside", Some(outside.to_string_lossy().into_owned())),
+                url,
+            ] {
+                db.save_entry(&entry).unwrap();
+            }
+        }
+        let mut repaired = Vec::new();
+        repair_custom_icons(&database, &icons, |entry, directory| {
+            repaired.push(entry.id.clone());
+            let path = directory.join(format!("{}.png", entry.id.replace(':', "-")));
+            visible_png(&path);
+            entry.icon = Some(path.to_string_lossy().into_owned());
+        })
+        .unwrap();
+        repaired.sort();
+        assert_eq!(
+            repaired,
+            ["custom:corrupt", "custom:missing", "custom:outside"]
+        );
+        let entries = database.lock().unwrap().entries().unwrap();
+        for id in [
+            "custom:corrupt",
+            "custom:missing",
+            "custom:outside",
+            "custom:valid",
+        ] {
+            let icon = entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .unwrap()
+                .icon
+                .as_ref()
+                .unwrap();
+            assert!(Path::new(icon).starts_with(&icons));
+            assert!(crate::platform::valid_cached_icon(Path::new(icon)));
+        }
+        for id in ["custom:url", "custom:system"] {
+            assert!(entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .unwrap()
+                .icon
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn icon_extraction_cannot_overwrite_an_edited_target_or_recreate_a_removed_shortcut() {
+        let root = tempfile::tempdir().unwrap();
+        let database = Mutex::new(Database::open(Path::new(":memory:")).unwrap());
+        {
+            let db = database.lock().unwrap();
+            db.save_entry(&entry("edited", None)).unwrap();
+            db.save_entry(&entry("removed", None)).unwrap();
+        }
+        repair_custom_icons(&database, root.path(), |entry, directory| {
+            let db = database.lock().unwrap();
+            if entry.id == "custom:removed" {
+                db.delete_entry(&entry.id).unwrap();
+            } else {
+                let mut edited = entry.clone();
+                edited.title = "User edit".into();
+                edited.target = LaunchTarget::Shell {
+                    path: r"C:\Other\new.exe".into(),
+                };
+                db.save_entry(&edited).unwrap();
+            }
+            entry.icon = Some(directory.join("stale.png").to_string_lossy().into_owned());
+        })
+        .unwrap();
+        let entries = database.lock().unwrap().entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title, "User edit");
+        assert!(
+            matches!(&entries[0].target, LaunchTarget::Shell { path } if path == r"C:\Other\new.exe")
+        );
+        assert!(entries[0].icon.is_none());
+    }
+}
+
+#[cfg(test)]
+mod plugin_package_input_tests {
+    use super::{plugin_package_bytes, read_plugin_package_path, BASE64};
+    use base64::Engine;
+
+    #[test]
+    fn native_package_paths_and_picker_bytes_use_the_same_transport_contract() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("插件测试.QPLUGIN");
+        let bytes = b"\0\x01\x02\xffpackage";
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            plugin_package_bytes(None, Some(path.to_string_lossy().into_owned())).unwrap(),
+            plugin_package_bytes(Some(BASE64.encode(bytes)), None).unwrap(),
+        );
+        assert!(plugin_package_bytes(None, None).is_err());
+        assert!(plugin_package_bytes(
+            Some(BASE64.encode(bytes)),
+            Some(path.to_string_lossy().into_owned())
+        )
+        .is_err());
+        assert!(read_plugin_package_path("relative.qplugin").is_err());
+        assert!(read_plugin_package_path(root.path().join("wrong.zip").to_str().unwrap()).is_err());
+        let directory = root.path().join("directory.qplugin");
+        std::fs::create_dir(&directory).unwrap();
+        assert!(read_plugin_package_path(directory.to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn native_package_paths_reject_oversized_files_before_reading() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("oversized.qplugin");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(crate::plugin::MAX_PACKAGE_BYTES as u64 + 1)
+            .unwrap();
+        assert!(read_plugin_package_path(path.to_str().unwrap()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod portable_profile_migration_tests {
+    use super::migrate_portable_profile;
+    use crate::{
+        model::{Entry, LaunchTarget, Preferences},
+        storage::Database,
+    };
+
+    #[test]
+    fn migration_copies_plugin_and_icon_files_and_only_runs_once() {
+        let root = tempfile::tempdir().unwrap();
+        let old_data = root.path().join("user-data");
+        let old_cache = root.path().join("user-cache");
+        let new_data = root.path().join("portable/data");
+        let new_cache = root.path().join("portable/data/cache");
+        for directory in [
+            old_data.join("plugins/dev.example.legacy"),
+            old_data.join("plugins/dev.example.fresh"),
+            old_data.join("plugin-data/dev.example.legacy"),
+            old_data.join("plugin-host"),
+            old_cache.join("icons"),
+        ] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        std::fs::write(
+            old_data.join("plugins/dev.example.legacy/index.html"),
+            "plugin",
+        )
+        .unwrap();
+        std::fs::write(
+            old_data.join("plugins/dev.example.legacy/old-only.js"),
+            "old asset",
+        )
+        .unwrap();
+        std::fs::write(
+            old_data.join("plugins/dev.example.fresh/index.html"),
+            "legacy plugin",
+        )
+        .unwrap();
+        std::fs::write(
+            old_data.join("plugin-data/dev.example.legacy/state.json"),
+            "data",
+        )
+        .unwrap();
+        std::fs::write(old_data.join("plugin-host/credentials.json"), "[]").unwrap();
+        std::fs::write(old_cache.join("icons/custom.png"), b"icon").unwrap();
+        {
+            let old = Database::open(&old_data.join("qtools.db")).unwrap();
+            old.save_preferences(&Preferences {
+                theme: "dark".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            old.record_use("app:legacy").unwrap();
+            old.install_plugin("dev.example.legacy", "{}", "legacy-hash", &[])
+                .unwrap();
+            old.install_plugin("dev.example.fresh", "{}", "fresh-hash", &[])
+                .unwrap();
+            old.plugin_storage_set("dev.example.legacy", "state", "kept")
+                .unwrap();
+            old.save_entry(&Entry {
+                id: "custom:legacy".into(),
+                title: "Legacy shortcut".into(),
+                subtitle: String::new(),
+                kind: "app".into(),
+                source: "custom".into(),
+                target: LaunchTarget::Shell {
+                    path: "C:\\Tools\\legacy.exe".into(),
+                },
+                icon: Some(
+                    old_cache
+                        .join("icons/custom.png")
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                aliases: vec![],
+                hidden: false,
+            })
+            .unwrap();
+        }
+        std::fs::create_dir_all(&new_data).unwrap();
+        std::fs::create_dir_all(&new_cache).unwrap();
+        std::fs::create_dir_all(new_data.join("plugins/dev.example.legacy")).unwrap();
+        std::fs::write(
+            new_data.join("plugins/dev.example.legacy/index.html"),
+            "newer plugin",
+        )
+        .unwrap();
+        std::fs::create_dir_all(new_data.join("plugin-data/dev.example.legacy")).unwrap();
+        std::fs::write(
+            new_data.join("plugin-data/dev.example.legacy/state.json"),
+            "newer data",
+        )
+        .unwrap();
+        let mut target = Database::open(&new_data.join("qtools.db")).unwrap();
+        target
+            .install_plugin("dev.example.legacy", "{}", "new-hash", &[])
+            .unwrap();
+
+        assert!(migrate_portable_profile(
+            &old_data,
+            &old_cache,
+            &new_data,
+            &new_cache,
+            &mut target
+        )
+        .unwrap());
+        assert_eq!(target.preferences().theme, "dark");
+        assert_eq!(target.usage().unwrap()["app:legacy"].count, 1);
+        assert_eq!(
+            target
+                .plugin_storage_get("dev.example.legacy", "state")
+                .unwrap()
+                .as_deref(),
+            Some("kept")
+        );
+        assert_eq!(
+            target
+                .plugin("dev.example.legacy")
+                .unwrap()
+                .unwrap()
+                .package_hash,
+            "new-hash"
+        );
+        assert_eq!(
+            target
+                .entries()
+                .unwrap()
+                .iter()
+                .find(|entry| entry.id == "custom:legacy")
+                .unwrap()
+                .icon
+                .as_deref(),
+            Some(new_cache.join("icons").join("custom.png").to_str().unwrap())
+        );
+        assert_eq!(
+            std::fs::read_to_string(new_data.join("plugins/dev.example.legacy/index.html"))
+                .unwrap(),
+            "newer plugin"
+        );
+        assert!(!new_data
+            .join("plugins/dev.example.legacy/old-only.js")
+            .exists());
+        assert_eq!(
+            std::fs::read_to_string(new_data.join("plugins/dev.example.fresh/index.html")).unwrap(),
+            "legacy plugin"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new_data.join("plugin-data/dev.example.legacy/state.json"))
+                .unwrap(),
+            "newer data"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new_data.join("plugin-host/credentials.json")).unwrap(),
+            "[]"
+        );
+        assert_eq!(
+            std::fs::read(new_cache.join("icons/custom.png")).unwrap(),
+            b"icon"
+        );
+        assert!(old_data.join("qtools.db").exists());
+
+        std::fs::write(old_data.join("plugin-host/later.json"), "later").unwrap();
+        assert!(!migrate_portable_profile(
+            &old_data,
+            &old_cache,
+            &new_data,
+            &new_cache,
+            &mut target
+        )
+        .unwrap());
+        assert!(!new_data.join("plugin-host/later.json").exists());
+    }
+
+    #[test]
+    fn migration_recovers_interrupted_plugin_install_in_snapshot_without_mutating_legacy_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let old_data = root.path().join("user-data");
+        let old_cache = root.path().join("user-cache");
+        let new_data = root.path().join("portable/data");
+        let new_cache = root.path().join("portable/data/cache");
+        let plugin_id = "dev.example.interrupted";
+        let old_hash = "a".repeat(64);
+        let new_hash = "b".repeat(64);
+        let old_plugins = old_data.join("plugins");
+        let old_backup = old_plugins.join(".backup-crash");
+        let old_stage = old_plugins.join(".stage-crash");
+        let old_journal = old_plugins.join(format!(".install-{plugin_id}.json"));
+        std::fs::create_dir_all(old_backup.join("nested")).unwrap();
+        std::fs::create_dir_all(&old_stage).unwrap();
+        std::fs::create_dir_all(&new_data).unwrap();
+        std::fs::create_dir_all(&new_cache).unwrap();
+        std::fs::write(old_backup.join("index.html"), "old package").unwrap();
+        std::fs::write(old_backup.join(".qtools-package-sha256"), &old_hash).unwrap();
+        std::fs::write(old_backup.join("nested/data.txt"), "old data").unwrap();
+        std::fs::write(old_stage.join("index.html"), "new package").unwrap();
+        std::fs::write(old_stage.join(".qtools-package-sha256"), &new_hash).unwrap();
+        std::fs::write(
+            &old_journal,
+            serde_json::json!({
+                "pluginId": plugin_id,
+                "packageHash": new_hash.clone(),
+                "previousHash": old_hash.clone(),
+                "stage": ".stage-crash",
+                "backup": ".backup-crash"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        {
+            let old = Database::open(&old_data.join("qtools.db")).unwrap();
+            old.install_plugin(plugin_id, "{}", &old_hash, &[]).unwrap();
+        }
+
+        let mut target = Database::open(&new_data.join("qtools.db")).unwrap();
+        assert!(migrate_portable_profile(
+            &old_data,
+            &old_cache,
+            &new_data,
+            &new_cache,
+            &mut target,
+        )
+        .unwrap());
+
+        let migrated_plugin = new_data.join("plugins").join(plugin_id);
+        assert_eq!(
+            std::fs::read_to_string(migrated_plugin.join("index.html")).unwrap(),
+            "old package"
+        );
+        assert_eq!(
+            std::fs::read_to_string(migrated_plugin.join("nested/data.txt")).unwrap(),
+            "old data"
+        );
+        assert_eq!(
+            std::fs::read_to_string(migrated_plugin.join(".qtools-package-sha256")).unwrap(),
+            old_hash
+        );
+        assert_eq!(
+            target.plugin(plugin_id).unwrap().unwrap().package_hash,
+            old_hash
+        );
+
+        // Recovery runs against an isolated snapshot. The legacy profile is
+        // retained byte-for-byte so a later retry or manual recovery remains
+        // possible if the database import fails.
+        assert!(!old_plugins.join(plugin_id).exists());
+        assert_eq!(
+            std::fs::read_to_string(old_backup.join("index.html")).unwrap(),
+            "old package"
+        );
+        assert_eq!(
+            std::fs::read_to_string(old_stage.join("index.html")).unwrap(),
+            "new package"
+        );
+        assert!(old_journal.is_file());
+    }
+
+    #[test]
+    fn migration_finishes_committed_plugin_install_in_snapshot_without_mutating_legacy_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let old_data = root.path().join("user-data");
+        let old_cache = root.path().join("user-cache");
+        let new_data = root.path().join("portable/data");
+        let new_cache = root.path().join("portable/data/cache");
+        let plugin_id = "dev.example.committed";
+        let old_hash = "a".repeat(64);
+        let new_hash = "b".repeat(64);
+        let old_plugins = old_data.join("plugins");
+        let old_installed = old_plugins.join(plugin_id);
+        let old_backup = old_plugins.join(".backup-crash");
+        let old_stage = old_plugins.join(".stage-crash");
+        let old_journal = old_plugins.join(format!(".install-{plugin_id}.json"));
+        for directory in [
+            &old_installed,
+            &old_backup,
+            &old_stage,
+            &new_data,
+            &new_cache,
+        ] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        std::fs::write(old_installed.join("index.html"), "new package").unwrap();
+        std::fs::write(old_installed.join(".qtools-package-sha256"), &new_hash).unwrap();
+        std::fs::write(old_backup.join("index.html"), "old package").unwrap();
+        std::fs::write(old_backup.join(".qtools-package-sha256"), &old_hash).unwrap();
+        std::fs::write(old_stage.join("index.html"), "new staged package").unwrap();
+        std::fs::write(old_stage.join(".qtools-package-sha256"), &new_hash).unwrap();
+        std::fs::write(
+            &old_journal,
+            serde_json::json!({
+                "pluginId": plugin_id,
+                "packageHash": new_hash.clone(),
+                "previousHash": old_hash.clone(),
+                "stage": ".stage-crash",
+                "backup": ".backup-crash"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        {
+            let old = Database::open(&old_data.join("qtools.db")).unwrap();
+            old.install_plugin(plugin_id, "{}", &new_hash, &[]).unwrap();
+        }
+
+        let mut target = Database::open(&new_data.join("qtools.db")).unwrap();
+        assert!(migrate_portable_profile(
+            &old_data,
+            &old_cache,
+            &new_data,
+            &new_cache,
+            &mut target,
+        )
+        .unwrap());
+
+        let migrated_plugin = new_data.join("plugins").join(plugin_id);
+        assert_eq!(
+            std::fs::read_to_string(migrated_plugin.join("index.html")).unwrap(),
+            "new package"
+        );
+        assert_eq!(
+            std::fs::read_to_string(migrated_plugin.join(".qtools-package-sha256")).unwrap(),
+            new_hash
+        );
+        assert_eq!(
+            target.plugin(plugin_id).unwrap().unwrap().package_hash,
+            new_hash
+        );
+        assert!(old_installed.is_dir());
+        assert!(old_backup.is_dir());
+        assert!(old_stage.is_dir());
+        assert!(old_journal.is_file());
+    }
+
+    #[test]
+    fn migration_preserves_unregistered_leftovers_without_registering_the_wrong_package() {
+        let root = tempfile::tempdir().unwrap();
+        let old_data = root.path().join("user-data");
+        let old_cache = root.path().join("user-cache");
+        let new_data = root.path().join("portable/data");
+        let new_cache = root.path().join("portable/data/cache");
+        let plugin_id = "dev.example.leftover";
+        let old_plugin = old_data.join("plugins").join(plugin_id);
+        let new_plugin = new_data.join("plugins").join(plugin_id);
+        for directory in [&old_plugin, &new_plugin] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        std::fs::write(old_plugin.join("index.html"), "legacy package").unwrap();
+        std::fs::write(old_plugin.join(".qtools-package-sha256"), "legacy-hash").unwrap();
+        std::fs::write(new_plugin.join("index.html"), "unregistered content").unwrap();
+        {
+            let old = Database::open(&old_data.join("qtools.db")).unwrap();
+            old.install_plugin(plugin_id, "{}", "legacy-hash", &[])
+                .unwrap();
+        }
+        let mut target = Database::open(&new_data.join("qtools.db")).unwrap();
+        assert!(migrate_portable_profile(
+            &old_data,
+            &old_cache,
+            &new_data,
+            &new_cache,
+            &mut target
+        )
+        .unwrap());
+        assert_eq!(
+            target.plugin(plugin_id).unwrap().unwrap().package_hash,
+            "legacy-hash"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new_plugin.join("index.html")).unwrap(),
+            "legacy package"
+        );
+        let backup = std::fs::read_dir(new_data.join("plugins"))
+            .unwrap()
+            .map(|item| item.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".migration-backup-")
+            })
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(backup.join(plugin_id).join("index.html")).unwrap(),
+            "unregistered content"
+        );
     }
 }
 
@@ -3058,6 +4499,7 @@ mod window_size_tests {
             runtime_url: String::new(),
             granted_permissions: Vec::new(),
             view_state: None,
+            development: None,
         }
     }
 

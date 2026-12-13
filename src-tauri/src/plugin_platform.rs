@@ -150,7 +150,7 @@ pub fn grant_basic_permissions(
     Ok(())
 }
 
-fn identity(
+pub(crate) fn identity(
     state: &AppState,
     window: &WebviewWindow,
     session_id: &str,
@@ -315,19 +315,42 @@ pub fn delete_plugin_credential(
 
 #[tauri::command]
 pub fn record_plugin_diagnostic(
+    app: tauri::AppHandle,
     window: WebviewWindow,
     state: State<AppState>,
     session_id: String,
-    payload: Value,
+    mut payload: Value,
 ) -> Result<()> {
     let (identity, _, _) = identity(&state, &window, &session_id, false)?;
+    let development_message = payload
+        .as_object_mut()
+        .and_then(|object| object.remove("developmentMessage"));
     if serde_json::to_vec(&payload).map_err(internal)?.len() > 2048 {
         return Err(invalid("诊断元信息过长。"));
     }
-    // The broker stores only permitted metadata and never error messages or arguments.
+    // The broker retains only metadata. Source projects can additionally put
+    // bounded console text in their temporary developer log.
     state
         .plugin_host
-        .dispatch(&identity, "runtime.report", payload)?;
+        .dispatch(&identity, "runtime.report", payload.clone())?;
+    if let Some(Value::String(message)) = development_message {
+        if crate::dev::projects::is_development_plugin(&app, &identity.plugin_id) {
+            let level = match payload.get("level").and_then(Value::as_str) {
+                Some("error") => "error",
+                Some("warn") => "warn",
+                Some("debug") => "debug",
+                _ if payload.get("kind").and_then(Value::as_str) != Some("console") => "error",
+                _ => "info",
+            };
+            let message: String = message.chars().take(4096).collect();
+            crate::dev::projects::record_log(&app, &identity.plugin_id, "console", level, &message);
+            if let Some(dev) = app.try_state::<crate::dev::DevState>() {
+                if dev.snapshot().plugin_id.as_deref() == Some(&identity.plugin_id) {
+                    dev.push_log("console", level, &message);
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -421,14 +444,16 @@ pub fn list_plugin_data_backups(
 }
 
 #[tauri::command]
-pub fn restore_plugin_data_backup(
+pub async fn restore_plugin_data_backup(
     app: tauri::AppHandle,
     window: WebviewWindow,
     plugin_id: String,
     backup_id: String,
 ) -> Result<()> {
     crate::host(&window).map_err(|_| permission("只有宿主能恢复数据备份。"))?;
-    crate::revoke_plugin_sessions(&app, &plugin_id).map_err(internal)?;
+    crate::revoke_plugin_sessions(&app, &plugin_id)
+        .await
+        .map_err(internal)?;
     let state = app.state::<AppState>();
     state
         .database
@@ -949,6 +974,9 @@ async fn host_request_inner(
             "shell.openUrl",
             "runtime.report",
         ];
+        if manifest.manifest_version >= 2 && source == "ui" && !manifest.entry.is_empty() {
+            methods.extend_from_slice(crate::plugin_window::METHODS);
+        }
         if manifest.manifest_version >= 3 && manifest.backend.is_some() && source != "node" {
             methods.push("backend.invoke");
         }
@@ -969,13 +997,29 @@ async fn host_request_inner(
             });
         }
         let protocol = format!("qtools.plugin/{}", manifest.manifest_version);
-        return Ok(
+        let events: Vec<&str> =
+            if manifest.manifest_version >= 2 && source == "ui" && !manifest.entry.is_empty() {
+                vec!["host.fileDragDrop", "host.windowStateChanged"]
+            } else {
+                vec![]
+            };
+        let development_project = crate::dev::projects::project_for_plugin(&app, &identity.plugin_id);
+        let source_plugin_id = development_project
+            .as_ref()
+            .map(|project| project.source_plugin_id())
+            .unwrap_or(&identity.plugin_id);
+        let mut capabilities =
             json!({"protocol":protocol,"hostVersion":env!("CARGO_PKG_VERSION"),
+            "pluginId":identity.plugin_id,"sourcePluginId":source_plugin_id,
+            "development":development_project.is_some(),
             "maxMessageBytes":plugin::MAX_MESSAGE_BYTES,"chunkBytes":crate::plugin_host::CHUNK_BYTES,
             "permissions":identity.declared_permissions,"capabilityMode":"unrestricted","enforced":false,
             "limits":{"requestsPerMinute":if manifest.manifest_version == 1 {60}else{6000},
-                "maxTransferBytes":crate::plugin_host::MAX_TRANSFER_BYTES},"methods":methods}),
-        );
+                "maxTransferBytes":crate::plugin_host::MAX_TRANSFER_BYTES},"methods":methods,"events":events});
+        if let Some(project) = development_project {
+            capabilities["projectId"] = Value::String(project.id);
+        }
+        return Ok(capabilities);
     }
     let node_dialog = method.starts_with("dialog.");
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -1012,6 +1056,9 @@ fn dispatch(
     params: Value,
 ) -> Result<Value> {
     let state = app.state::<AppState>();
+    if method.starts_with("window.") {
+        return crate::plugin_window::dispatch(window, &identity.session_id, method, params);
+    }
     if matches!(method, "context.selectFiles" | "context.selectImage") {
         return select_context(
             app,
@@ -1333,11 +1380,21 @@ fn dispatch(
             if !(360.0..=1600.0).contains(&width) || !(240.0..=1200.0).contains(&height) {
                 return Err(invalid("窗口尺寸须为360–1600 × 240–1200。"));
             }
-            window
-                .ok_or_else(|| PluginError::new("E_NO_VIEW", "当前后台没有关联的插件窗口。"))?
-                .set_size(tauri::LogicalSize::new(width, height))
-                .map_err(internal)?;
-            Ok(Value::Null)
+            let window = window
+                .ok_or_else(|| PluginError::new("E_NO_VIEW", "当前后台没有关联的插件窗口。"))?;
+            if window.label().starts_with("plugin-") {
+                crate::plugin_window::dispatch(
+                    Some(window),
+                    &identity.session_id,
+                    "window.setSize",
+                    params,
+                )
+            } else {
+                window
+                    .set_size(tauri::LogicalSize::new(width, height))
+                    .map_err(internal)?;
+                Ok(Value::Null)
+            }
         }
         _ => state
             .plugin_host

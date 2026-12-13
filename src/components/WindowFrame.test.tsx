@@ -7,7 +7,7 @@ import { WindowFrame } from './WindowFrame';
 const api = vi.hoisted(() => ({ isMaximized: vi.fn(), onResized: vi.fn() }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => api }));
 
-describe('native window shadow frame', () => {
+describe('native window frame', () => {
   let root: Root;
   let container: HTMLElement;
   let resized: () => void;
@@ -32,7 +32,7 @@ describe('native window shadow frame', () => {
     vi.unstubAllGlobals();
   });
 
-  it('keeps the shadow inset when restored and fills the window when maximized', async () => {
+  it('updates the frame corners when maximizing and restoring', async () => {
     await render();
     expect(frame().classList.contains('is-maximized')).toBe(false);
     expect(frame().textContent).toBe('窗口内容');
@@ -42,6 +42,14 @@ describe('native window shadow frame', () => {
     api.isMaximized.mockResolvedValue(false);
     await act(async () => { resized(); });
     expect(frame().classList.contains('is-maximized')).toBe(false);
+  });
+
+  it('uses native corner clipping only for windows configured with a native shadow', async () => {
+    await act(async () => { root.render(<WindowFrame nativeShadow><main>窗口内容</main></WindowFrame>); });
+    expect(frame().classList.contains('is-native-shadow')).toBe(true);
+    await act(async () => { root.render(<WindowFrame custom><main>自绘窗口</main></WindowFrame>); });
+    expect(frame().classList.contains('is-native-shadow')).toBe(false);
+    expect(frame().classList.contains('is-custom')).toBe(true);
   });
 
   it('reads an initially maximized window and releases its resize subscription', async () => {

@@ -5,11 +5,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PluginManager } from './PluginManager';
 import type { InspectedPlugin, PluginDescriptor } from '../types';
 
-const api = vi.hoisted(() => ({ request: vi.fn() }));
+const api = vi.hoisted(() => ({
+  request: vi.fn(), listen: vi.fn(),
+  handlers: [] as ((event: { payload: unknown }) => void)[], stops: [] as ReturnType<typeof vi.fn>[],
+}));
 vi.mock('../services/api', () => ({
   desktop: true, request: api.request, errorText: String,
   subscribe: async () => () => {},
 }));
+vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ onDragDropEvent: api.listen }) }));
 
 const installed: PluginDescriptor = {
   id: 'dev.test.update', name: 'Update test', version: '1.0.0', description: '', publisher: '',
@@ -33,6 +37,10 @@ const notify = vi.fn();
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   api.request.mockReset();
+  api.listen.mockReset(); api.handlers.length = 0; api.stops.length = 0;
+  api.listen.mockImplementation(async (handler: (event: { payload: unknown }) => void) => {
+    const stop = vi.fn(); api.handlers.push(handler); api.stops.push(stop); return stop;
+  });
   notify.mockReset();
   vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => window.setTimeout(() => callback(performance.now()), 0));
   vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
@@ -44,6 +52,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -81,6 +90,9 @@ const press = async (key: string, shiftKey = false) => {
   return event;
 };
 const reviewDialog = () => container.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]');
+const sendNativeDropEvent = async (payload: unknown) => {
+  await act(async () => { api.handlers.at(-1)!({ payload }); });
+};
 
 it('shows declared capabilities as information and installs without granting them', async () => {
   await inspectPackage(true);
@@ -115,6 +127,121 @@ it('accepts Node packages above the previous size cap and rejects packages large
   await choosePackage(256 * 1024 * 1024 + 1);
   expect(api.request).not.toHaveBeenCalledWith('inspect_plugin', expect.anything());
   expect(notify).toHaveBeenCalledWith('插件包不能超过 256 MiB。');
+});
+
+it('accepts a dropped .qplugin through the same review and install flow at 200% display scaling', async () => {
+  mockPackages(false);
+  vi.stubGlobal('devicePixelRatio', 2);
+  await act(async () => root.render(<PluginManager notify={notify} />));
+  const workspace = container.querySelector<HTMLElement>('.plugin-manager-workspace')!;
+  vi.spyOn(workspace, 'getBoundingClientRect').mockReturnValue({
+    left: 10, top: 20, right: 900, bottom: 800, width: 890, height: 780, x: 10, y: 20, toJSON() {},
+  });
+
+  workspace.scrollTop = 500;
+  await sendNativeDropEvent({ type: 'enter', paths: ['C:\\Tools\\update.QPLUGIN'], position: { x: 1200, y: 1000 } });
+  expect(workspace.classList.contains('plugin-drop-active')).toBe(true);
+  const overlay = container.querySelector('.plugin-drop-overlay')!;
+  expect(overlay.textContent).toContain('松开即可检查插件包');
+  expect(workspace.contains(overlay)).toBe(false);
+  expect(workspace.scrollTop).toBe(500);
+  await sendNativeDropEvent({ type: 'drop', paths: ['C:\\Tools\\update.QPLUGIN'], position: { x: 1200, y: 1000 } });
+
+  expect(api.request).toHaveBeenCalledWith('inspect_plugin', { packagePath: 'C:\\Tools\\update.QPLUGIN' });
+  expect(reviewDialog()).not.toBeNull();
+  await click(button('安装插件'));
+  expect(api.request).toHaveBeenCalledWith('install_plugin', expect.objectContaining({
+    packagePath: 'C:\\Tools\\update.QPLUGIN', expectedHash: 'new', grantedPermissions: [],
+  }));
+  expect(reviewDialog()).toBeNull();
+});
+
+it('keeps the first package when native drops arrive before the inspection state renders and while its preview is open', async () => {
+  mockPackages(false);
+  await act(async () => root.render(<PluginManager notify={notify} />));
+  const workspace = container.querySelector<HTMLElement>('.plugin-manager-workspace')!;
+  vi.spyOn(workspace, 'getBoundingClientRect').mockReturnValue({
+    left: 10, top: 20, right: 900, bottom: 800, width: 890, height: 780, x: 10, y: 20, toJSON() {},
+  });
+  let finish!: (result: InspectedPlugin) => void;
+  const pending = new Promise<InspectedPlugin>(resolve => { finish = resolve; });
+  const fallback = api.request.getMockImplementation()!;
+  api.request.mockImplementation((method: string, ...args: unknown[]) => method === 'inspect_plugin' ? pending : fallback(method, ...args));
+  const drop = (name: string) => api.handlers.at(-1)!({ payload: { type: 'drop', paths: [`C:\\Tools\\${name}.qplugin`], position: { x: 400, y: 250 } } });
+
+  await act(async () => { drop('first'); drop('second'); });
+  expect(api.request.mock.calls.filter(([method]) => method === 'inspect_plugin')).toHaveLength(1);
+  expect(api.request).toHaveBeenCalledWith('inspect_plugin', { packagePath: 'C:\\Tools\\first.qplugin' });
+  expect(reviewDialog()).toBeNull();
+  await act(async () => finish({ ...inspected, existing: undefined }));
+  expect(reviewDialog()?.querySelector('#plugin-review-title')?.textContent).toBe(inspected.manifest.name);
+  await act(async () => drop('third'));
+  expect(api.request.mock.calls.filter(([method]) => method === 'inspect_plugin')).toHaveLength(1);
+  await click(button('安装插件'));
+  expect(api.request).toHaveBeenCalledWith('install_plugin', expect.objectContaining({ packagePath: 'C:\\Tools\\first.qplugin' }));
+  expect(reviewDialog()).toBeNull();
+});
+
+it('allows retrying a dropped package after inspection fails and choosing another after cancellation', async () => {
+  mockPackages(false);
+  await act(async () => root.render(<PluginManager notify={notify} />));
+  const workspace = container.querySelector<HTMLElement>('.plugin-manager-workspace')!;
+  vi.spyOn(workspace, 'getBoundingClientRect').mockReturnValue({
+    left: 10, top: 20, right: 900, bottom: 800, width: 890, height: 780, x: 10, y: 20, toJSON() {},
+  });
+  const fallback = api.request.getMockImplementation()!;
+  let attempts = 0;
+  api.request.mockImplementation((method: string, ...args: unknown[]) => {
+    if (method === 'inspect_plugin' && ++attempts === 1) return Promise.reject(new Error('插件包读取失败'));
+    return fallback(method, ...args);
+  });
+  const drop = { type: 'drop', paths: ['C:\\Tools\\update.qplugin'], position: { x: 400, y: 250 } };
+  await sendNativeDropEvent(drop);
+  expect(notify).toHaveBeenCalledWith(expect.stringContaining('插件包读取失败'));
+  expect(reviewDialog()).toBeNull();
+  await sendNativeDropEvent(drop);
+  expect(reviewDialog()).not.toBeNull();
+  await click(button('取消'));
+  await sendNativeDropEvent({ ...drop, paths: ['C:\\Tools\\another.qplugin'] });
+  expect(api.request).toHaveBeenCalledWith('inspect_plugin', { packagePath: 'C:\\Tools\\another.qplugin' });
+  expect(reviewDialog()).not.toBeNull();
+});
+
+it.each(['resolve', 'reject'] as const)('ignores a late inspection %s after leaving plugin management', async outcome => {
+  mockPackages(false);
+  await act(async () => root.render(<PluginManager notify={notify} />));
+  let finish!: (result: InspectedPlugin) => void;
+  let fail!: (reason: Error) => void;
+  const pending = new Promise<InspectedPlugin>((resolve, reject) => { finish = resolve; fail = reject; });
+  const fallback = api.request.getMockImplementation()!;
+  api.request.mockImplementation((method: string, ...args: unknown[]) => method === 'inspect_plugin' ? pending : fallback(method, ...args));
+  await choosePackage();
+  expect(api.request).toHaveBeenCalledWith('inspect_plugin', expect.anything());
+  await act(async () => root.render(<div>已返回搜索</div>));
+  notify.mockClear();
+  await act(async () => { if (outcome === 'resolve') finish(inspected); else fail(new Error('插件包读取失败')); });
+  expect(notify).not.toHaveBeenCalled();
+  expect(api.stops.at(-1)).toHaveBeenCalledTimes(1);
+  expect(reviewDialog()).toBeNull();
+  expect(container.textContent).toBe('已返回搜索');
+});
+
+it('clears plugin drag highlighting and ignores drops outside the workspace or without a .qplugin', async () => {
+  mockPackages(false);
+  await act(async () => root.render(<PluginManager notify={notify} />));
+  const workspace = container.querySelector<HTMLElement>('.plugin-manager-workspace')!;
+  vi.spyOn(workspace, 'getBoundingClientRect').mockReturnValue({
+    left: 10, top: 20, right: 900, bottom: 800, width: 890, height: 780, x: 10, y: 20, toJSON() {},
+  });
+
+  await sendNativeDropEvent({ type: 'enter', paths: ['C:\\Tools\\update.qplugin'], position: { x: 400, y: 250 } });
+  expect(workspace.classList.contains('plugin-drop-active')).toBe(true);
+  await sendNativeDropEvent({ type: 'leave' });
+  expect(workspace.classList.contains('plugin-drop-active')).toBe(false);
+  await sendNativeDropEvent({ type: 'drop', paths: ['C:\\Tools\\update.qplugin'], position: { x: 5, y: 5 } });
+  await sendNativeDropEvent({ type: 'drop', paths: ['C:\\Tools\\update.zip'], position: { x: 400, y: 250 } });
+  expect(api.request).not.toHaveBeenCalledWith('inspect_plugin', expect.anything());
+  expect(notify).toHaveBeenCalledWith('请一次拖入一个 .qplugin 插件包。');
 });
 
 it('previews and installs a local package over the current repository page without changing its navigation or scroll', async () => {

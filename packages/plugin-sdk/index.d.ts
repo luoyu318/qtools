@@ -9,7 +9,19 @@ export type Lifetime = 'once' | 'session' | 'persistent';
 export interface Permission { id: PermissionId; reason: string }
 export interface Command { id: string; title: string; description?: string; keywords: string[]; accepts?: { textMimeTypes?: string[]; fileExtensions?: string[]; image?: boolean } }
 export interface DataCompatibility { version: number; compatibleVersions?: number[] }
-export interface Manifest { manifestVersion: 1 | 2 | 3; id: string; version: string; name: string; description?: string; publisher?: string; engines: { qtools: string; node?: string }; entry?: string; backend?: string; lifecycle?: 'on-demand' | 'persistent'; capabilities?: { id: string; reason: string }[]; resources?: string[]; icon?: string; contributes: { commands: Command[] }; /** Legacy declaration metadata, never an approval requirement. */ permissions?: Permission[]; /** Storage schema; omitted means version 1. */ data?: DataCompatibility }
+/** Independent-window configuration; requires a UI entry and Qtools >=0.4.2. Dimensions are logical pixels. */
+export interface PluginWindowOptions {
+  /** Defaults to the host title bar. Custom framing only applies to independent windows. */
+  frame?: 'host' | 'custom';
+  width?: number; height?: number; minWidth?: number; minHeight?: number; maxWidth?: number; maxHeight?: number;
+  resizable?: boolean; maximizable?: boolean;
+  /** Defaults to true for host framing and false for custom framing. */
+  transparent?: boolean;
+  /** Native shadow; defaults to true for host framing and false for custom framing. Explicit values take precedence. */
+  shadow?: boolean;
+  position?: 'center' | 'remember';
+}
+export interface Manifest { manifestVersion: 1 | 2 | 3; id: string; version: string; name: string; description?: string; publisher?: string; engines: { qtools: string; node?: string }; entry?: string; backend?: string; lifecycle?: 'on-demand' | 'persistent'; capabilities?: { id: string; reason: string }[]; resources?: string[]; icon?: string; window?: PluginWindowOptions; contributes: { commands: Command[] }; /** Legacy declaration metadata, never an approval requirement. */ permissions?: Permission[]; /** Storage schema; omitted means version 1. */ data?: DataCompatibility }
 /** @deprecated Legacy compatibility metadata; scopes do not grant or restrict calls. */
 export type Scope = { kind: 'paths'; paths: string[]; recursive?: boolean }
   | { kind: 'all-user-accessible'; includeRemovable?: boolean }
@@ -34,12 +46,52 @@ export interface HostEvents {
   'host.resume': { reason: string };
   'host.permissionsChanged': unknown;
   'host.dispose': { reason: string };
+  'host.fileDragDrop': FileDragDropEvent;
+  'host.windowStateChanged': PluginWindowState;
 }
-export type ErrorCode = 'E_PERMISSION_DENIED' | 'E_PERMISSION_EXPIRED' | 'E_SCOPE_DENIED' | 'E_SCOPE_MISMATCH' | 'E_CONTEXT_EXPIRED' | 'E_SUSPENDED' | 'E_NOT_FOUND' | 'E_CONFLICT' | 'E_INVALID_PARAMS' | 'E_TOO_LARGE' | 'E_RATE_LIMITED' | 'E_STORAGE_QUOTA' | 'E_CANCELLED' | 'E_TIMEOUT' | 'E_UNSUPPORTED' | 'E_IO' | 'E_NETWORK' | 'E_PROCESS' | 'E_INTERNAL';
+export type ErrorCode = 'E_PERMISSION_DENIED' | 'E_PERMISSION_EXPIRED' | 'E_SCOPE_DENIED' | 'E_SCOPE_MISMATCH' | 'E_CONTEXT_EXPIRED' | 'E_SUSPENDED' | 'E_NOT_FOUND' | 'E_NO_VIEW' | 'E_CONFLICT' | 'E_INVALID_PARAMS' | 'E_TOO_LARGE' | 'E_RATE_LIMITED' | 'E_STORAGE_QUOTA' | 'E_CANCELLED' | 'E_TIMEOUT' | 'E_UNSUPPORTED' | 'E_IO' | 'E_NETWORK' | 'E_PROCESS' | 'E_INTERNAL';
 export class QtoolsError extends Error { readonly code: ErrorCode; constructor(code: ErrorCode, message: string) }
 export const SDK_VERSION: string;
 export interface RequestOptions { signal?: AbortSignal; timeoutMs?: number; /** Local promise cancellation callback, not a host rollback. */ onCancel?: (requestId: string) => void }
-export interface Capabilities { protocol?: Protocol; methods: string[]; permissions?: PermissionId[]; limits?: Record<string, number>; [key: string]: unknown }
+export interface Capabilities {
+  protocol?: Protocol; methods: string[]; events?: (keyof HostEvents)[]; permissions?: PermissionId[]; limits?: Record<string, number>;
+  /** Runtime and original source identities, when reported by the host. */
+  pluginId?: string; sourcePluginId?: string; development?: boolean; projectId?: string;
+  [key: string]: unknown;
+}
+/** Relative to the plugin iframe viewport, in CSS pixels; matches getBoundingClientRect(). */
+export interface PluginViewportPosition { x: number; y: number }
+export interface DroppedFile { path: string; name: string; kind: 'file' | 'directory'; /** null for a directory or unavailable metadata. */ size: number | null }
+export interface FileDropError { index: number; code: ErrorCode; message: string }
+/** Paths are exposed only after the user drops real filesystem entries into this plugin. */
+export type FileDragDropEvent =
+  | { phase: 'enter' | 'over'; position: PluginViewportPosition }
+  | { phase: 'leave'; position: null; reason?: string }
+  | { phase: 'drop'; position: PluginViewportPosition; items: DroppedFile[]; errors: FileDropError[] };
+export type WindowResizeDirection = 'North' | 'NorthEast' | 'East' | 'SouthEast' | 'South' | 'SouthWest' | 'West' | 'NorthWest';
+/** Client dimensions include host chrome/padding, not just the iframe viewport.
+ * Outer screen position uses logical pixels at the current scaleFactor; x/y may be negative. */
+export interface PluginWindowState {
+  mode: 'embedded' | 'detached'; frame: 'host' | 'custom';
+  width: number; height: number; x: number; y: number; scaleFactor: number;
+  minimized: boolean; maximized: boolean; alwaysOnTop: boolean;
+  resizable: boolean; maximizable: boolean; transparent: boolean; shadow: boolean;
+}
+/** Mutations require the current independent UI window. They never change the main host window. */
+export interface PluginWindow {
+  getState(options?: RequestOptions): Promise<PluginWindowState>;
+  startDragging(options?: RequestOptions): Promise<void>;
+  startResize: Call<{ direction: WindowResizeDirection }, void>;
+  minimize(options?: RequestOptions): Promise<void>;
+  maximize(options?: RequestOptions): Promise<void>;
+  restore(options?: RequestOptions): Promise<void>;
+  close(options?: RequestOptions): Promise<void>;
+  setSize: Call<{ width: number; height: number }, void>;
+  setPosition: Call<{ x: number; y: number }, void>;
+  setTitle: Call<{ title: string }, void>;
+  setAlwaysOnTop: Call<{ alwaysOnTop: boolean }, void>;
+  onStateChanged(listener: (state: PluginWindowState) => void): () => void;
+}
 export interface FileEntry { path: string; name: string; size: number; isDirectory: boolean }
 export interface FileStat extends FileEntry { version: string; modifiedAt?: number | null; [key: string]: unknown }
 export interface FileRead { data: string; encoding: 'utf8' | 'base64'; version?: string; [key: string]: unknown }
@@ -78,7 +130,8 @@ export interface Qtools {
   context: { selectPaths(options?: PathPickerOptions, requestOptions?: RequestOptions): Promise<string[] | null>; selectFiles: Call<Record<string, never>, Context | null>; selectImage: Call<Record<string, never>, Context | null>; readFile: Call<{ ref: string; offset?: number; length?: number }, { dataBase64: string; offset: number; nextOffset: number; eof: boolean; size: number }>; closeFile: Call<{ ref: string }, void>; readChunks(ref: string, options?: RequestOptions): AsyncGenerator<Uint8Array>; saveFile(options?: SaveFileOptions, requestOptions?: RequestOptions): Promise<SavedFile | null>; writeFile(ref: string, data: ByteSource, options?: RequestOptions): Promise<{ bytesWritten: number }> };
   storage: { get<T = Json>(key: string, options?: RequestOptions): Promise<T | null>; set(key: string, value: Json, options?: RequestOptions): Promise<void>; delete(key: string, options?: RequestOptions): Promise<void> };
   clipboard: { readText(options?: RequestOptions): Promise<string | null>; writeText(text: string, options?: RequestOptions): Promise<void>; readImage(options?: RequestOptions): Promise<Context | null>; writeImage(image: { dataBase64: string } | { ref: string }, options?: RequestOptions): Promise<void> };
-  ui: { notify(message: string, title?: string, options?: RequestOptions): Promise<void>; resize: Call<{ width: number; height: number }, unknown> };
+  ui: { notify(message: string, title?: string, options?: RequestOptions): Promise<void>; resize: Call<{ width: number; height: number }, unknown>; onFileDragDrop(listener: (event: FileDragDropEvent) => void): () => void };
+  window: PluginWindow;
   notifications: { show: Call<SystemNotification, void> };
   dialog: {
     confirm(params: { title: string; message: string; confirmLabel?: string; cancelLabel?: string }, options?: RequestOptions): Promise<boolean>;

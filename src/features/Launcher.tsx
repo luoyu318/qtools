@@ -34,7 +34,7 @@ function readImage(file: File): Promise<string> {
   });
 }
 
-export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: Bootstrap; notify: (message: string) => void; onPreviewSettings: () => void }) {
+export function Launcher({ bootstrap, notify, onPreviewSettings, nativeShadow = false }: { bootstrap: Bootstrap; notify: (message: string) => void; onPreviewSettings: () => void; nativeShadow?: boolean }) {
   const [query, setQuery] = useState('');
   const [resultQuery, setResultQuery] = useState('');
   const [items, setItems] = useState<Entry[]>([]);
@@ -44,6 +44,14 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   const [fileSearchStatus, setFileSearchStatus] = useState<FileSearchStatus>({ state: 'idle', message: null });
   const [fileSearchEnabled, setFileSearchEnabled] = useState(bootstrap.preferences.fileSearchEnabled ?? false);
   const [pluginLaunch, setPluginLaunch] = useState<PluginLaunch | null>(null);
+  const pluginLaunchRef = useRef<PluginLaunch | null>(null);
+  const showPlugin = useCallback((launch: PluginLaunch | null) => {
+    pluginLaunchRef.current = launch;
+    setPluginLaunch(launch);
+  }, []);
+  const leavePlugin = useCallback((sessionId: string) => {
+    if (pluginLaunchRef.current?.activation.sessionId === sessionId) showPlugin(null);
+  }, [showPlugin]);
   const [executing, setExecuting] = useState(false);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -60,6 +68,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   const searchInput = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLUListElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const panelContent = useRef<HTMLDivElement>(null);
   const fileList = useRef<HTMLUListElement>(null);
   const requestId = useRef(0);
   const searchSession = useRef<Promise<number> | null>(null);
@@ -102,7 +111,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   // Match the backend's 70% work-area cap without depending on the current
   // window height; doing so would prevent the launcher growing with its results.
   const fileListMaxHeight = Math.max(FILE_ROW_HEIGHT, Math.min(FILE_LIST_MAX_HEIGHT,
-    Math.floor(screenHeight * 0.7) - 77 - (appItems.length ? 108 : 0) - 18 - 12 - 2
+    Math.floor(screenHeight * 0.7) - 77 - (appItems.length ? 108 : 0) - 12 - 2
       - (showFileStatus ? 39 : 0) - (status.error || status.shortcutError ? 38 : 0)));
   const focus = useCallback(() => { setTimeout(() => { if (!pluginLaunch) searchInput.current?.focus(); }, 0); }, [pluginLaunch]);
   const invalidateClipboardRead = () => {
@@ -260,22 +269,26 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   }, [fileSearchEnabled, fileSearchStatus.state, query]);
   useEffect(() => { focus(); }, [focus]);
   useEffect(() => {
-    if (!desktop || !panel.current) return;
+    const surface = panel.current;
+    const content = panelContent.current;
+    if (!desktop || !surface || !content) return;
     const observer = new ResizeObserver(() => {
       if (!autoResizeEnabled.current) return;
       if (resizeFrame.current !== null) window.cancelAnimationFrame(resizeFrame.current);
       resizeFrame.current = window.requestAnimationFrame(() => {
         resizeFrame.current = null;
-        const pluginContent = panel.current?.querySelector('.plugin-view.is-embedded');
-        const height = pluginContent ? 622 : panel.current?.scrollHeight;
+        const height = pluginLaunch ? 620 : content.scrollHeight;
         if (!height) return;
-        const requestedHeight = height + 18;
+        const style = getComputedStyle(surface);
+        const borderHeight = (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
+        const requestedHeight = height + borderHeight;
         if (lastResizeHeight.current !== null && Math.abs(lastResizeHeight.current - requestedHeight) < 2) return;
         lastResizeHeight.current = requestedHeight;
         void request('resize_main', { height: requestedHeight }).catch(console.error);
       });
     });
-    observer.observe(panel.current);
+    observer.observe(content);
+    observer.observe(surface);
     return () => {
       observer.disconnect();
       if (resizeFrame.current !== null) window.cancelAnimationFrame(resizeFrame.current);
@@ -306,7 +319,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
           return;
         }
         const launch = await request<PluginLaunch>('start_plugin_session', { input });
-        setPluginLaunch(launch);
+        showPlugin(launch);
         setQuery(''); setMatchedContext(null); setSelected(0);
       } else {
         await request('execute_entry', entry.source === 'everything' && fileResultToken
@@ -316,7 +329,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       }
     } catch (error) { notify(errorText(error)); }
     finally { executeLock.current = false; setExecuting(false); }
-  }, [matchedContext, notify, query, searchPending, fileResultsCurrent, visibleFiles, fileResultToken]);
+  }, [matchedContext, notify, query, searchPending, fileResultsCurrent, visibleFiles, fileResultToken, showPlugin]);
   const matchPastedText = useCallback(async (text: string, preventDefault: () => void, isCurrent: () => boolean = () => true, source: PluginTextContext['source'] = 'paste', mimeType = 'text/plain') => {
     if (!text.trim()) return false;
     autoResizeEnabled.current = true;
@@ -369,8 +382,17 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
     setRevision(value => value + 1);
     focus(); applyClipboard(); setScreenHeight(availableScreenHeight());
   });
+  useEvent<{ launch: PluginLaunch }>('dev-command-launch', ({ launch }) => {
+    if (!launch.development) return;
+    const ownerLabel = launch.development.activeView?.windowLabel;
+    if (desktop && ownerLabel && ownerLabel !== getCurrentWindow().label) return;
+    invalidateClipboardRead();
+    autoResizeEnabled.current = true;
+    setQuery(''); setMatchedContext(null); setSelected(0);
+    showPlugin(launch);
+  });
   useEvent<string>('plugin-detached', sessionId => {
-    setPluginLaunch(current => current?.activation.sessionId === sessionId ? null : current);
+    leavePlugin(sessionId);
   });
   useEffect(() => { applyClipboard(); }, [applyClipboard]);
   const matchImageContext = useCallback(async (file: File) => {
@@ -434,7 +456,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       if (event.key === 'Escape') {
         event.preventDefault();
         invalidateClipboardRead();
-        if (pluginLaunch) { setPluginLaunch(null); return; }
+        if (pluginLaunch) { leavePlugin(pluginLaunch.activation.sessionId); return; }
         if (matchedContext) { setMatchedContext(null); setSelected(0); return; }
         if (query) { setQuery(''); setSelected(0); } else void request('hide_main').catch(error => notify(errorText(error)));
         return;
@@ -470,7 +492,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       if ((event.key === 'Enter' || event.key === ' ') && navigableItems[selected]) { event.preventDefault(); void open(navigableItems[selected]); }
     };
     document.addEventListener('keydown', onKey); return () => document.removeEventListener('keydown', onKey);
-  }, [navigableItems, appItems.length, visibleFiles.length, selected, pluginLaunch, query, matchedContext, open, notify, showHistory, historyColumns]);
+  }, [navigableItems, appItems.length, visibleFiles.length, selected, pluginLaunch, query, matchedContext, open, notify, showHistory, historyColumns, leavePlugin]);
   useEffect(() => {
     if (selected >= appItems.length && visibleFiles.length) {
       const fileIndex = selected - appItems.length;
@@ -485,8 +507,9 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
   }, [selected, appItems.length, visibleFiles.length]);
 
   const settings = async () => { try { if (desktop) await request('open_settings'); else onPreviewSettings(); } catch (error) { notify(errorText(error)); } };
-  return <section className="launcher" ref={panel} aria-label="Qtools 搜索">
-    {pluginLaunch ? <PluginView key={pluginLaunch.activation.sessionId} launch={pluginLaunch} onBack={() => setPluginLaunch(null)} onError={notify} />
+  return <section className={`launcher${nativeShadow ? ' is-native-shadow-frame' : ''}`} ref={panel} aria-label="Qtools 搜索">
+    <div className={`launcher-content${pluginLaunch ? ' has-plugin' : ''}`} ref={panelContent}>
+    {pluginLaunch ? <PluginView launch={pluginLaunch} onBack={leavePlugin} onError={notify} />
       : <>
       <header className="search-header" onDragOver={event => event.preventDefault()} onDrop={event => void handleDrop(event)} onMouseDown={event => {
         dragStarted.current = false;
@@ -564,5 +587,6 @@ export function Launcher({ bootstrap, notify, onPreviewSettings }: { bootstrap: 
       </div>
       {(status.error || status.shortcutError) && <button className="index-warning" onClick={() => void settings()}><AlertCircle size={14} /><span>{status.error || status.shortcutError}</span><ArrowUpRight size={13} /></button>}
     </>}
+    </div>
   </section>;
 }

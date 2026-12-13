@@ -4,7 +4,7 @@ import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginView, pluginFailure } from './PluginView';
-import type { PluginLaunch } from '../types';
+import type { PluginLaunch, PluginWindowFrame } from '../types';
 
 const api = vi.hoisted(() => ({
   request: vi.fn(),
@@ -119,8 +119,8 @@ describe('PluginView header interactions and lifecycle', () => {
     vi.unstubAllGlobals();
   });
 
-  const mount = async (detached = false, strict = false, currentLaunch = launch) => {
-    const view = <PluginView launch={currentLaunch} detached={detached} onBack={onBack} onError={onError} />;
+  const mount = async (detached = false, strict = false, currentLaunch = launch, devBinding?: { generation: number; viewId: string; pluginSessionId: string }, onWindowFrameChanged?: (frame: PluginWindowFrame) => void) => {
+    const view = <PluginView launch={currentLaunch} detached={detached} devBinding={devBinding} onWindowFrameChanged={onWindowFrameChanged} onBack={onBack} onError={onError} />;
     await act(async () => { root.render(strict ? <StrictMode>{view}</StrictMode> : view); });
   };
   it.each([false, true])('shows the plugin icon in its header with detached=%s', async detached => {
@@ -398,6 +398,173 @@ describe('PluginView header interactions and lifecycle', () => {
     await loadFrame();
     await act(async () => { await vi.waitFor(() => { expect(api.request).toHaveBeenCalledWith('plugin_session_ready', { sessionId: launch.activation.sessionId }); }); });
   };
+
+  it.each([false, true])('uses custom chrome only in detached windows (detached=%s)', async detached => {
+    await mount(detached, false, { ...v2Launch(), runtime: { ...launch.runtime, manifest: { ...v2Launch().runtime.manifest, window: { frame: 'custom', transparent: true } } } });
+    expect(container.querySelector('.plugin-view')?.classList.contains('is-custom')).toBe(detached);
+    expect(container.querySelector('.plugin-header') !== null).toBe(!detached);
+    expect(container.querySelector('iframe')).not.toBeNull();
+    if (!detached) expect(button('独立窗口')).toBeDefined();
+  });
+
+  it('restores the host title bar without replacing the plugin iframe', async () => {
+    const runtime = simulateRuntime();
+    const current = { ...v2Launch(), runtime: { ...launch.runtime, manifest: { ...v2Launch().runtime.manifest, window: { frame: 'custom' as const } } } };
+    await mount(true, false, current); await becomeReady();
+    const iframe = container.querySelector('iframe');
+    expect(container.querySelector('.plugin-header')).toBeNull();
+    await act(async () => { api.listeners.get('plugin-window-frame-changed')?.({ sessionId: launch.activation.sessionId, frame: 'host' }); });
+    expect(container.querySelector('.plugin-header')).not.toBeNull();
+    expect(container.querySelector('iframe')).toBe(iframe);
+    await act(async () => { runtime.statePort!.postMessage({ event: 'runtime.restore-window-frame' }); });
+    expect(api.request).toHaveBeenCalledWith('set_plugin_window_frame', { sessionId: launch.activation.sessionId, frame: 'host' });
+    api.request.mockImplementation(async (command, args) => command === 'set_plugin_window_frame' ? { frame: args.frame } : undefined);
+    await press(button('使用自绘标题栏'));
+    expect(api.request).toHaveBeenCalledWith('set_plugin_window_frame', { sessionId: launch.activation.sessionId, frame: 'custom' });
+    expect(container.querySelector('.plugin-header')).toBeNull();
+    expect(container.querySelector('iframe')).toBe(iframe);
+  });
+
+  it('restores host chrome from the recovery shortcut in the host page', async () => {
+    await mount(true, false, v2Launch());
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F12', ctrlKey: true, altKey: true, shiftKey: true, cancelable: true })); });
+    expect(api.request).toHaveBeenCalledWith('set_plugin_window_frame', { sessionId: launch.activation.sessionId, frame: 'host' });
+  });
+
+  it('restores host controls before ending a failed custom window startup', async () => {
+    simulateRuntime();
+    const onWindowFrameChanged = vi.fn();
+    let restore!: (state: { frame: 'host'; alwaysOnTop: boolean; maximizable: boolean }) => void;
+    api.request.mockImplementation(command => {
+      if (command === 'plugin_session_ready') return Promise.reject(new Error('启动确认失败'));
+      if (command === 'set_plugin_window_frame') return new Promise(resolve => { restore = resolve; });
+      return Promise.resolve();
+    });
+    const current = { ...v2Launch(), runtime: { ...launch.runtime, manifest: { ...v2Launch().runtime.manifest, window: { frame: 'custom' as const, width: 64, height: 64 } } } };
+    await mount(true, false, current, undefined, onWindowFrameChanged);
+    expect(api.request).toHaveBeenCalledWith('set_plugin_window_frame', { sessionId: launch.activation.sessionId, frame: 'host' });
+    expect(api.request.mock.calls.some(([command]) => command === 'end_plugin_session')).toBe(false);
+    expect(container.querySelector('.plugin-header')).toBeNull();
+    await act(async () => { restore({ frame: 'host', alwaysOnTop: false, maximizable: true }); });
+    expect(onWindowFrameChanged).toHaveBeenCalledExactlyOnceWith('host');
+    expect(container.querySelector('.plugin-header')).not.toBeNull();
+    expect(container.querySelector('.plugin-failure')?.textContent).toContain('启动确认失败');
+    expect(button('使用自绘标题栏')).toBeUndefined();
+    expect(api.request).toHaveBeenCalledWith('end_plugin_session', { sessionId: launch.activation.sessionId });
+    expect(onBack).not.toHaveBeenCalled();
+    const closeFailure = [...container.querySelectorAll<HTMLButtonElement>('button')].find(control => control.textContent === '关闭窗口')!;
+    await press(closeFailure);
+    expect(onBack).toHaveBeenCalledExactlyOnceWith(launch.activation.sessionId);
+  });
+
+  it('closes a revoked custom window when host frame recovery is no longer authorized', async () => {
+    simulateRuntime();
+    const current = { ...v2Launch(), runtime: { ...launch.runtime, manifest: { ...v2Launch().runtime.manifest, window: { frame: 'custom' as const } } } };
+    await mount(true, false, current); await becomeReady();
+    api.request.mockImplementation(command => command === 'set_plugin_window_frame'
+      ? Promise.reject({ code: 'E_CONTEXT_EXPIRED', message: '插件会话已结束。' }) : Promise.resolve());
+    await act(async () => { api.listeners.get('plugin-revoked')?.(launch.runtime.manifest.id); });
+    expect(api.request).toHaveBeenCalledWith('set_plugin_window_frame', { sessionId: launch.activation.sessionId, frame: 'host' });
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining('插件会话已结束。'));
+    expect(onBack).toHaveBeenCalledExactlyOnceWith(launch.activation.sessionId);
+    expect(api.request.mock.calls.filter(([command]) => command === 'end_plugin_session')).toHaveLength(1);
+    expect(container.querySelector('.plugin-failure')).toBeNull();
+  });
+
+  const mockDragGeometry = () => {
+    const iframe = container.querySelector('iframe')!;
+    vi.spyOn(iframe, 'getClientRects').mockReturnValue([{ left: 8, top: 66, width: 800, height: 600 }] as unknown as DOMRectList);
+    vi.spyOn(iframe, 'getBoundingClientRect').mockReturnValue({ left: 8, top: 66, width: 800, height: 600 } as DOMRect);
+    for (const [key, value] of Object.entries({ offsetWidth: 800, offsetHeight: 600, clientWidth: 800, clientHeight: 600, clientLeft: 0, clientTop: 0 })) {
+      Object.defineProperty(iframe, key, { configurable: true, value });
+    }
+  };
+  const nativeDrag = async (payload: object) => {
+    await act(async () => { api.listeners.get('plugin-native-file-drag')?.({ sessionId: launch.activation.sessionId, ...payload }); });
+  };
+
+  it('delivers drop paths only after readiness, iframe hit testing and native record resolution', async () => {
+    const runtime = simulateRuntime();
+    let ready!: () => void;
+    api.request.mockImplementation(command => command === 'plugin_session_ready' ? new Promise<void>(resolve => { ready = resolve; }) : Promise.resolve());
+    await mount(false, false, v2Launch()); mockDragGeometry();
+    const position = { x: 108, y: 166 };
+    await nativeDrag({ phase: 'drop', position, dropId: 'before-ready' });
+    expect(api.request).not.toHaveBeenCalledWith('resolve_plugin_file_drop', expect.anything());
+    await act(async () => { ready(); });
+    const result = { items: [{ path: 'C:\\Files\\sample.txt', name: 'sample.txt', kind: 'file', size: 42 }], errors: [] };
+    api.request.mockImplementation(async command => command === 'resolve_plugin_file_drop' ? result : undefined);
+    await nativeDrag({ phase: 'enter', position, paths: ['must-not-leak'] });
+    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.fileDragDrop', payload: { phase: 'enter', position: { x: 100, y: 100 } } }));
+    await nativeDrag({ phase: 'drop', position: { x: 108, y: 20 }, dropId: 'host-title' });
+    await nativeDrag({ sessionId: 'other-session', phase: 'drop', position, dropId: 'other-session' });
+    expect(api.request).not.toHaveBeenCalledWith('resolve_plugin_file_drop', expect.anything());
+    await nativeDrag({ phase: 'drop', position, dropId: 'valid-drop' });
+    expect(api.request).toHaveBeenCalledWith('resolve_plugin_file_drop', { sessionId: launch.activation.sessionId, dropId: 'valid-drop' });
+    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.fileDragDrop', payload: { phase: 'drop', position: { x: 100, y: 100 }, ...result } }));
+  });
+
+  it('clears drag feedback on modal entry and discards metadata resolved while the modal is open', async () => {
+    const runtime = simulateRuntime();
+    await mount(false, false, v2Launch()); mockDragGeometry(); await becomeReady();
+    let finish!: (value: unknown) => void;
+    api.request.mockImplementation(command => command === 'resolve_plugin_file_drop' ? new Promise(resolve => { finish = resolve; }) : Promise.resolve());
+    await nativeDrag({ phase: 'enter', position: { x: 108, y: 166 } });
+    await nativeDrag({ phase: 'drop', position: { x: 108, y: 166 }, dropId: 'pending-drop' });
+    await act(async () => { document.dispatchEvent(new CustomEvent('qtools:host-dialog-visibility', { detail: true })); });
+    await act(async () => { finish({ items: [], errors: [] }); });
+    expect(runtime.hostEvents.some(event => event.event === 'host.fileDragDrop' && (event.payload as { phase: string }).phase === 'drop')).toBe(false);
+    expect(container.querySelector('iframe')?.hasAttribute('inert')).toBe(true);
+  });
+
+  it('emits window state after a native move without consuming plugin request sequence numbers', async () => {
+    const runtime = simulateRuntime();
+    await mount(true, false, v2Launch()); await becomeReady();
+    const state = { mode: 'detached', frame: 'host', width: 800, height: 600, x: -200, y: 100, scaleFactor: 1.25, minimized: false, maximized: false, alwaysOnTop: false, resizable: true, maximizable: true, transparent: true, shadow: false };
+    api.request.mockImplementation(async command => command === 'get_plugin_window_state' ? state : undefined);
+    await act(async () => { api.listeners.get('tauri://move')?.({ x: -250, y: 125 }); });
+    expect(api.request).toHaveBeenCalledWith('get_plugin_window_state', { sessionId: launch.activation.sessionId });
+    expect(api.request.mock.calls.some(([command]) => command === 'plugin_request')).toBe(false);
+    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.windowStateChanged', payload: state }));
+  });
+
+  it('refreshes state for native window operations only in the matching plugin session', async () => {
+    const runtime = simulateRuntime();
+    await mount(true, false, v2Launch()); await becomeReady();
+    const state = { mode: 'detached', frame: 'host', width: 800, height: 600, x: 0, y: 0, scaleFactor: 1, minimized: false, maximized: false, alwaysOnTop: true, resizable: true, maximizable: true, transparent: true, shadow: false };
+    api.request.mockClear();
+    api.request.mockImplementation(async command => command === 'get_plugin_window_state' ? state : undefined);
+    await act(async () => { api.listeners.get('plugin-window-state-changed')?.({ sessionId: 'another-session' }); });
+    expect(api.request).not.toHaveBeenCalled();
+    await act(async () => { api.listeners.get('plugin-window-state-changed')?.({ sessionId: launch.activation.sessionId }); });
+    expect(api.request).toHaveBeenCalledExactlyOnceWith('get_plugin_window_state', { sessionId: launch.activation.sessionId });
+    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.windowStateChanged', payload: state }));
+    expect(button('取消置顶')?.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('relays only the active generation UI requests into the plugin and returns the result to the host', async () => {
+    simulateRuntime();
+    const binding = { generation: 4, viewId: 'dev-view-active', pluginSessionId: launch.activation.sessionId };
+    await mount(false, false, launch, binding);
+    await becomeReady();
+    const send = api.listeners.get('dev-ui-request');
+    await act(async () => send?.({ requestId: '4-7', generation: 3, viewId: binding.viewId, method: 'inspect', params: {} }));
+    expect(framePostMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'qtools:dev-control' }), '*');
+
+    await act(async () => send?.({ requestId: '4-8', generation: 4, viewId: binding.viewId, method: 'inspect', params: {} }));
+    expect(framePostMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'qtools:dev-control', requestId: '4-8', generation: 4, viewId: binding.viewId, operation: 'inspect',
+    }), '*');
+
+    const source = container.querySelector('iframe')!.contentWindow;
+    await act(async () => window.dispatchEvent(new MessageEvent('message', {
+      source,
+      data: { type: 'qtools:dev-result', requestId: '4-8', generation: 4, viewId: binding.viewId, result: { title: 'Ready' } },
+    })));
+    expect(api.request).toHaveBeenCalledWith('dev_bridge_reply', {
+      requestId: '4-8', generation: 4, viewId: binding.viewId, result: { title: 'Ready' }, error: undefined,
+    });
+  });
   const header = () => container.querySelector<HTMLElement>('.plugin-header')!;
   const button = (name: string) => [...container.querySelectorAll<HTMLButtonElement>('button')]
     .find(element => element.getAttribute('aria-label') === name || element.textContent?.trim() === name)!;
@@ -408,6 +575,261 @@ describe('PluginView header interactions and lifecycle', () => {
       element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ...options }));
     });
   };
+
+  const developmentLaunch = (sessionId = launch.activation.sessionId, mode: 'static' | 'server' = 'static', generation = 1): PluginLaunch => ({
+    ...launch,
+    activation: { ...launch.activation, sessionId, query: 'development command input' },
+    development: {
+      projectId: 'local-project-test', projectRoot: 'D:\\Plugins\\example', mode,
+      entry: mode === 'server' ? 'http://127.0.0.1:5173/' : 'src/index.html',
+      activeView: { generation, viewId: `view-${sessionId}`, pluginSessionId: sessionId, windowLabel: 'main' },
+    },
+  });
+  const mountReadyDevelopment = async (current: PluginLaunch) => {
+    await mount(false, false, current);
+    await act(async () => { await vi.waitFor(() => {
+      expect(api.request).toHaveBeenCalledWith('plugin_session_ready', { sessionId: current.activation.sessionId });
+    }); });
+  };
+
+  it('refreshes only the active source project and binds the replacement session after it succeeds', async () => {
+    simulateRuntime();
+    const current = developmentLaunch();
+    const next = developmentLaunch('plugin-session-updated', 'static', 2);
+    await mountReadyDevelopment(current);
+    const originalFrame = container.querySelector('iframe');
+    let complete!: (value: PluginLaunch) => void;
+    api.request.mockImplementation((command: string) => command === 'dev_run_project'
+      ? new Promise<PluginLaunch>(resolve => { complete = resolve; }) : Promise.resolve());
+
+    await act(async () => { api.listeners.get('dev-source-changed')?.({ projectId: 'another-project', pluginId: 'another-plugin' }); });
+    expect(api.request.mock.calls.some(([command]) => command === 'dev_run_project')).toBe(false);
+    await act(async () => { api.listeners.get('dev-source-changed')?.({ projectId: current.development!.projectId, pluginId: current.runtime.manifest.id }); });
+    expect(api.request).toHaveBeenCalledWith('dev_run_project', {
+      projectId: current.development!.projectId, commandId: current.activation.commandId, text: current.activation.query,
+      expectedSessionId: current.activation.sessionId,
+    });
+    expect(container.querySelector('iframe')).toBe(originalFrame);
+    expect(button('重载开发插件').disabled).toBe(true);
+    expect(onBack).not.toHaveBeenCalled();
+
+    await act(async () => { complete(next); });
+    expect(container.querySelector('iframe')).not.toBe(originalFrame);
+    expect(button('重载开发插件').disabled).toBe(false);
+    await act(async () => { await vi.waitFor(() => {
+      expect(api.request).toHaveBeenCalledWith('plugin_session_ready', { sessionId: next.activation.sessionId });
+    }); });
+    await act(async () => { api.listeners.get('dev-ui-request')?.({
+      requestId: '2-1', generation: 2, viewId: next.development!.activeView!.viewId, method: 'inspect', params: {},
+    }); });
+    expect(framePostMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'qtools:dev-control', generation: 2, viewId: next.development!.activeView!.viewId,
+    }), '*');
+  });
+
+  it('keeps the current iframe on a failed refresh and clears the error after recovery', async () => {
+    simulateRuntime();
+    const current = developmentLaunch();
+    await mountReadyDevelopment(current);
+    const originalFrame = container.querySelector('iframe');
+    api.request.mockImplementation(async (command: string) => {
+      if (command === 'dev_run_project') throw new Error('manifest.json 格式无效');
+    });
+    await press(button('重载开发插件'));
+    expect(container.querySelector('iframe')).toBe(originalFrame);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('manifest.json 格式无效');
+    expect(button('重载开发插件').disabled).toBe(false);
+    expect(onBack).not.toHaveBeenCalled();
+    expect(api.request.mock.calls.some(([command]) => command === 'end_plugin_session')).toBe(false);
+
+    const recovered = developmentLaunch('plugin-session-recovered', 'static', 2);
+    api.request.mockImplementation(async (command: string) => command === 'dev_run_project' ? recovered : undefined);
+    await act(async () => { api.listeners.get('dev-source-changed')?.({ pluginId: current.runtime.manifest.id }); });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('iframe')).not.toBe(originalFrame);
+    await press(button('调试开发插件'));
+    expect(api.request).toHaveBeenCalledWith('dev_open_devtools', { sessionId: recovered.activation.sessionId });
+  });
+
+  it.each([
+    { projectId: 'local-project-test', message: '源码清单无效' },
+    { pluginId: launch.runtime.manifest.id, message: '插件源码不可用' },
+  ])('reports source errors for the current project while retaining its frame ($message)', async payload => {
+    await mount(false, false, developmentLaunch());
+    const originalFrame = container.querySelector('iframe');
+    await act(async () => { api.listeners.get('dev-project-error')?.({ projectId: 'another-project', pluginId: 'another-plugin', message: '无关错误' }); });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => { api.listeners.get('dev-project-error')?.(payload); });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(payload.message);
+    expect(container.querySelector('iframe')).toBe(originalFrame);
+    expect(api.request.mock.calls.some(([command]) => command === 'dev_run_project' || command === 'end_plugin_session')).toBe(false);
+  });
+
+  it('leaves unrelated ended sessions open and returns when the current development session ends', async () => {
+    const current = developmentLaunch();
+    await mount(false, false, current);
+    await act(async () => { api.listeners.get('dev-session-ended')?.({
+      sessionId: 'another-session', pluginId: current.runtime.manifest.id,
+    }); });
+    expect(onBack).not.toHaveBeenCalled();
+    await act(async () => { api.listeners.get('dev-session-ended')?.({
+      sessionId: current.activation.sessionId, pluginId: current.runtime.manifest.id,
+    }); });
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(onBack).toHaveBeenCalledWith(current.activation.sessionId);
+    expect(api.request.mock.calls.some(([command]) => command === 'end_plugin_session')).toBe(false);
+  });
+
+  it('ignores ended development notifications for production views', async () => {
+    await mount();
+    await act(async () => { api.listeners.get('dev-session-ended')?.({
+      sessionId: launch.activation.sessionId, pluginId: launch.runtime.manifest.id,
+    }); });
+    expect(onBack).not.toHaveBeenCalled();
+    expect(api.request.mock.calls.some(([command]) => command === 'end_plugin_session')).toBe(false);
+  });
+
+  it('matches ended notifications against the refreshed development session', async () => {
+    const current = developmentLaunch();
+    const next = developmentLaunch('plugin-session-replacement', 'static', 2);
+    await mount(false, false, current);
+    api.request.mockImplementation(async (command: string) => command === 'dev_run_project' ? next : undefined);
+    await press(button('重载开发插件'));
+    await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); });
+    api.request.mockClear();
+    await act(async () => { api.listeners.get('dev-session-ended')?.({
+      sessionId: current.activation.sessionId, pluginId: current.runtime.manifest.id,
+    }); });
+    expect(onBack).not.toHaveBeenCalled();
+    await act(async () => { api.listeners.get('dev-session-ended')?.({
+      sessionId: next.activation.sessionId, pluginId: next.runtime.manifest.id,
+    }); });
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(api.request.mock.calls.some(([command]) => command === 'end_plugin_session')).toBe(false);
+  });
+
+  it('keeps the refreshed iframe when the parent receives the same session after the run response', async () => {
+    simulateRuntime();
+    const current = developmentLaunch();
+    const next = developmentLaunch('plugin-session-response-first', 'static', 2);
+    await mountReadyDevelopment(current);
+    api.request.mockImplementation(async (command: string) => command === 'dev_run_project' ? next : undefined);
+    await press(button('重载开发插件'));
+    await act(async () => { await vi.waitFor(() => {
+      expect(api.request).toHaveBeenCalledWith('plugin_session_ready', { sessionId: next.activation.sessionId });
+    }); });
+    const refreshedFrame = container.querySelector('iframe');
+
+    await mount(false, false, { ...next, activation: { ...next.activation } });
+    await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); });
+    expect(container.querySelector('iframe')).toBe(refreshedFrame);
+    expect(api.request).not.toHaveBeenCalledWith('end_plugin_session', { sessionId: next.activation.sessionId });
+    expect(api.request.mock.calls.filter(([command]) => command === 'dev_run_project')).toHaveLength(1);
+    await press(button('调试开发插件'));
+    expect(api.request).toHaveBeenCalledWith('dev_open_devtools', { sessionId: next.activation.sessionId });
+  });
+
+  it('keeps the current iframe when the parent receives the new session before the run response', async () => {
+    simulateRuntime();
+    const current = developmentLaunch();
+    const next = developmentLaunch('plugin-session-event-first', 'static', 2);
+    await mountReadyDevelopment(current);
+    let complete!: (value: PluginLaunch) => void;
+    api.request.mockImplementation((command: string) => command === 'dev_run_project'
+      ? new Promise<PluginLaunch>(resolve => { complete = resolve; }) : Promise.resolve());
+    await act(async () => { api.listeners.get('dev-source-changed')?.({ pluginId: current.runtime.manifest.id }); });
+    await mount(false, false, next);
+    await act(async () => { await vi.waitFor(() => {
+      expect(api.request).toHaveBeenCalledWith('plugin_session_ready', { sessionId: next.activation.sessionId });
+    }); });
+    const refreshedFrame = container.querySelector('iframe');
+
+    await act(async () => { complete({ ...next, activation: { ...next.activation } }); });
+    await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 0)); });
+    expect(container.querySelector('iframe')).toBe(refreshedFrame);
+    expect(api.request).not.toHaveBeenCalledWith('end_plugin_session', { sessionId: next.activation.sessionId });
+    expect(api.request.mock.calls.filter(([command]) => command === 'dev_run_project')).toHaveLength(1);
+    expect(button('重载开发插件').disabled).toBe(false);
+  });
+
+  it.each(['static', 'server', 'production'] as const)('uses the expected iframe sandbox for %s plugins', async mode => {
+    await mount(false, false, mode === 'production' ? launch : developmentLaunch(undefined, mode));
+    expect(container.querySelector('iframe')?.getAttribute('sandbox')).toBe(mode === 'server' ? 'allow-scripts allow-same-origin' : 'allow-scripts');
+    expect(button('重载开发插件') !== undefined).toBe(mode !== 'production');
+    expect(button('调试开发插件') !== undefined).toBe(mode !== 'production');
+    if (mode === 'production') {
+      await act(async () => { api.listeners.get('dev-source-changed')?.({ pluginId: launch.runtime.manifest.id }); });
+      expect(api.request.mock.calls.some(([command]) => command === 'dev_run_project')).toBe(false);
+    }
+  });
+
+  it('uses the current development session for reload and debugging buttons and shortcuts', async () => {
+    await mount(false, false, developmentLaunch());
+    const next = developmentLaunch('plugin-session-button-reload', 'static', 2);
+    api.request.mockImplementation(async (command: string) => command === 'dev_run_project' ? next : undefined);
+    await press(button('调试开发插件'));
+    expect(api.request).toHaveBeenCalledWith('dev_open_devtools', { sessionId: launch.activation.sessionId });
+    await press(button('重载开发插件'));
+    expect(api.request).toHaveBeenCalledWith('dev_run_project', {
+      projectId: 'local-project-test', commandId: launch.activation.commandId, text: 'development command input',
+      expectedSessionId: launch.activation.sessionId,
+    });
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'I', ctrlKey: true, shiftKey: true, cancelable: true })); });
+    expect(api.request).toHaveBeenCalledWith('dev_open_devtools', { sessionId: next.activation.sessionId });
+    const second = developmentLaunch('plugin-session-keyboard-reload', 'static', 3);
+    api.request.mockImplementation(async (command: string) => command === 'dev_run_project' ? second : undefined);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', metaKey: true, cancelable: true })); });
+    expect(api.request.mock.calls.filter(([command]) => command === 'dev_run_project')).toHaveLength(2);
+    await press(button('调试开发插件'));
+    expect(api.request).toHaveBeenCalledWith('dev_open_devtools', { sessionId: second.activation.sessionId });
+  });
+
+  it('merges source changes received during a refresh into one additional refresh', async () => {
+    await mount(false, false, developmentLaunch());
+    const complete: ((value: PluginLaunch) => void)[] = [];
+    api.request.mockImplementation((command: string) => command === 'dev_run_project'
+      ? new Promise<PluginLaunch>(resolve => { complete.push(resolve); }) : Promise.resolve());
+    await act(async () => {
+      for (let index = 0; index < 3; index++) api.listeners.get('dev-source-changed')?.({ pluginId: launch.runtime.manifest.id });
+    });
+    expect(api.request.mock.calls.filter(([command]) => command === 'dev_run_project')).toHaveLength(1);
+    await act(async () => { complete[0](developmentLaunch('plugin-session-first-refresh', 'static', 2)); });
+    expect(api.request.mock.calls.filter(([command]) => command === 'dev_run_project')).toHaveLength(2);
+    await act(async () => { complete[1](developmentLaunch('plugin-session-final-refresh', 'static', 3)); });
+    expect(api.request.mock.calls.filter(([command]) => command === 'dev_run_project')).toHaveLength(2);
+    expect(button('重载开发插件').disabled).toBe(false);
+    await press(button('调试开发插件'));
+    expect(api.request).toHaveBeenCalledWith('dev_open_devtools', { sessionId: 'plugin-session-final-refresh' });
+  });
+
+  it.each(['resolve', 'reject'] as const)('does not replay a queued development refresh after unmount (%s)', async outcome => {
+    await mount(false, false, developmentLaunch());
+    let complete!: (value: PluginLaunch) => void;
+    let fail!: (error: unknown) => void;
+    api.request.mockImplementation((command: string) => command === 'dev_run_project'
+      ? new Promise<PluginLaunch>((resolve, reject) => { complete = resolve; fail = reject; }) : Promise.resolve());
+    await act(async () => {
+      api.listeners.get('dev-source-changed')?.({ pluginId: launch.runtime.manifest.id });
+      api.listeners.get('dev-source-changed')?.({ pluginId: launch.runtime.manifest.id });
+    });
+    expect(api.request.mock.calls.filter(([command]) => command === 'dev_run_project')).toHaveLength(1);
+    await unmount();
+    await act(async () => {
+      if (outcome === 'resolve') complete(developmentLaunch('disposed-refresh-session', 'static', 2));
+      else fail(new Error('插件窗口已关闭'));
+    });
+    expect(api.request.mock.calls.filter(([command]) => command === 'dev_run_project')).toHaveLength(1);
+    expect(onBack).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late source event after its development view has unmounted', async () => {
+    await mount(false, false, developmentLaunch());
+    const listener = api.listeners.get('dev-source-changed')!;
+    await unmount();
+    await act(async () => { listener({ pluginId: launch.runtime.manifest.id }); });
+    expect(api.request.mock.calls.some(([command]) => command === 'dev_run_project')).toBe(false);
+  });
 
   it('opens embedded with a detach action and without native window controls', async () => {
     await mount();
@@ -629,6 +1051,22 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(container.querySelector('iframe')).not.toBeNull();
     expect(container.querySelector('.plugin-moving')).not.toBeNull();
     expect(api.request.mock.calls.some(([name]) => name === 'end_plugin_session')).toBe(false);
+  });
+
+  it('moves a development plugin through the header action with its current input state', async () => {
+    const runtime = simulateRuntime();
+    const current = developmentLaunch();
+    await mountReadyDevelopment(current);
+    const detach = button('独立窗口');
+    expect(container.querySelector('.plugin-header-actions')?.contains(detach)).toBe(true);
+    expect(button('重载开发插件')).toBeDefined();
+    expect(button('调试开发插件')).toBeDefined();
+    expect(detach.disabled).toBe(false);
+    await press(detach);
+    expect(api.request).toHaveBeenCalledWith('open_plugin_window', { sessionId: current.activation.sessionId, viewState: runtime.snapshot });
+    expect(runtime.stateCalls.map(call => call.method)).toEqual(['ready', 'snapshot']);
+    expect(onBack).not.toHaveBeenCalled();
+    expect(api.request.mock.calls.some(([command]) => command === 'end_plugin_session')).toBe(false);
   });
 
   it('preserves the source and re-enables its action when the transfer is cancelled', async () => {

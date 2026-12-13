@@ -121,6 +121,104 @@
         }
       }
     },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Independent UI window configuration, available in Qtools 0.4.2. Omitted configuration keeps the host title bar. Cross-field size bounds are also checked by the CLI and host.",
+      "properties": {
+        "frame": {
+          "enum": [
+            "host",
+            "custom"
+          ],
+          "default": "host"
+        },
+        "width": {
+          "type": "number",
+          "minimum": 64,
+          "maximum": 8192
+        },
+        "height": {
+          "type": "number",
+          "minimum": 64,
+          "maximum": 8192
+        },
+        "minWidth": {
+          "type": "number",
+          "minimum": 64,
+          "maximum": 8192
+        },
+        "minHeight": {
+          "type": "number",
+          "minimum": 64,
+          "maximum": 8192
+        },
+        "maxWidth": {
+          "type": "number",
+          "minimum": 64,
+          "maximum": 8192
+        },
+        "maxHeight": {
+          "type": "number",
+          "minimum": 64,
+          "maximum": 8192
+        },
+        "resizable": {
+          "type": "boolean",
+          "default": true
+        },
+        "maximizable": {
+          "type": "boolean",
+          "default": true
+        },
+        "transparent": {
+          "type": "boolean"
+        },
+        "shadow": {
+          "type": "boolean",
+          "description": "Native window shadow. Defaults to true for host framing and false for custom framing; an explicit value takes precedence."
+        },
+        "position": {
+          "enum": [
+            "center",
+            "remember"
+          ],
+          "default": "center"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "required": [
+                "frame"
+              ],
+              "properties": {
+                "frame": {
+                  "const": "custom"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "minWidth": {
+                "minimum": 520
+              },
+              "minHeight": {
+                "minimum": 380
+              },
+              "width": {
+                "minimum": 520
+              },
+              "height": {
+                "minimum": 380
+              }
+            }
+          }
+        }
+      ]
+    },
     "backend": {
       "$ref": "#/$defs/packagePath",
       "pattern": "\\.(?:mjs|cjs|js)$"
@@ -320,6 +418,24 @@
         "required": [
           "backend"
         ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "window"
+        ]
+      },
+      "then": {
+        "required": [
+          "entry"
+        ],
+        "properties": {
+          "entry": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
       }
     }
   ]

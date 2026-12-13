@@ -50,6 +50,60 @@ export interface Bootstrap {
   version: string;
   mainWindowSizeSaved?: boolean;
 }
+export interface UpdateStatus {
+  state: 'idle' | 'checking' | 'available' | 'downloading' | 'verifying' | 'ready' | 'preparing' | 'applying' | 'completed' | 'cancelled' | 'failed' | 'recovery-required' | string;
+  currentVersion: string;
+  availableVersion?: string | null;
+  notes?: string | null;
+  bytes?: number | null;
+  downloadedBytes?: number | null;
+  error?: string | null;
+  checkedAt?: number | null;
+  ignoredVersion?: string | null;
+  distribution?: 'nsis' | 'portable' | 'unknown' | string;
+}
+export interface DevStatus {
+  isolated?: boolean;
+  sessionId: string | null;
+  projectRoot: string | null;
+  profileRoot: string | null;
+  pluginId?: string | null;
+  sourcePluginId?: string | null;
+  generation: number;
+  state: string;
+  manifest?: PluginManifest | null;
+  activeView?: { viewId: string; pluginSessionId: string; generation: number; windowLabel: string } | null;
+  viewReady: boolean;
+  runtimeReady: boolean;
+  capabilities: string[];
+  lastError?: string | null;
+  error?: string | null;
+}
+export interface DevLog { cursor: number; time: number; source: string; level: string; message: string; generation: number }
+export type DevProjectTemplate = 'ui' | 'react' | 'vue' | 'node' | 'hybrid';
+export interface DevProject {
+  id: string;
+  projectRoot: string;
+  pluginId: string;
+  sourcePluginId?: string;
+  name: string;
+  version: string;
+  mode: 'static' | 'server' | 'node';
+  developmentEntry: string | null;
+  manifest: PluginManifest;
+  running: boolean;
+  lastError?: string | null;
+  updatedAt: number;
+}
+export interface PluginDevelopmentLaunch {
+  projectId: string;
+  projectRoot: string;
+  pluginId?: string;
+  sourcePluginId?: string;
+  mode: 'static' | 'server' | 'node';
+  entry: string | null;
+  activeView?: { viewId: string; pluginSessionId: string; generation: number; windowLabel: string } | null;
+}
 export interface FileSearchStatus { state: 'idle' | 'ready' | 'indexing' | 'ipc-unavailable' | 'unavailable' | 'unsupported' | 'error' | 'disabled'; message: string | null }
 export interface SearchResponse { requestId: number; items: Entry[]; files: Entry[]; filesPending: boolean; fileSearchStatus: FileSearchStatus; status: IndexStatus }
 export interface FileSearchResponse { sessionId: number; requestId: number; files: Entry[]; fileSearchStatus: FileSearchStatus }
@@ -75,11 +129,24 @@ export interface PluginPermission { id: PluginPermissionId; reason: string }
 export interface PluginAcceptedContext { textMimeTypes?: string[]; fileExtensions?: string[]; image?: boolean }
 export interface PluginCommand { id: string; title: string; description?: string; keywords: string[]; accepts?: PluginAcceptedContext }
 export interface PluginDataCompatibility { version: number; compatibleVersions?: number[] }
+export type PluginWindowFrame = 'host' | 'custom';
+export interface PluginWindowOptions {
+  frame?: PluginWindowFrame; width?: number; height?: number; minWidth?: number; minHeight?: number;
+  maxWidth?: number; maxHeight?: number; resizable?: boolean; maximizable?: boolean;
+  transparent?: boolean; shadow?: boolean; position?: 'center' | 'remember';
+}
+export interface PluginWindowState {
+  mode: 'embedded' | 'detached'; frame: PluginWindowFrame;
+  width: number; height: number; x: number; y: number; scaleFactor: number;
+  minimized: boolean; maximized: boolean; alwaysOnTop: boolean;
+  resizable: boolean; maximizable: boolean; transparent: boolean; shadow: boolean;
+}
 export interface PluginManifest {
   manifestVersion: 1 | 2 | 3; id: string; version: string; name: string; description?: string; publisher?: string;
   engines: { qtools: string; node?: string }; entry?: string; backend?: string; lifecycle?: 'on-demand' | 'persistent';
   icon?: string; contributes: { commands: PluginCommand[] }; permissions?: PluginPermission[]; capabilities?: PluginPermission[];
   data?: PluginDataCompatibility;
+  window?: PluginWindowOptions;
 }
 export interface PluginDescriptor {
   id: string; version: string; name: string; description: string; publisher: string; commands: PluginCommand[];
@@ -118,7 +185,7 @@ export interface PluginActivation {
   sessionId: string; commandId: string; invocation: 'search' | 'superPanel'; query: string; context: PluginContext | null;
   theme: string; accentColor: string;
 }
-export interface PluginLaunch { activation: PluginActivation; runtime: PluginRuntimeBundle; runtimeUrl: string; grantedPermissions: string[]; viewState?: unknown }
+export interface PluginLaunch { activation: PluginActivation; runtime: PluginRuntimeBundle; runtimeUrl: string; grantedPermissions: string[]; viewState?: unknown; development?: PluginDevelopmentLaunch }
 export interface InspectedPlugin {
   manifest: PluginManifest; packageHash: string; compressedBytes: number; unpackedBytes: number;
   existing?: { version: string; packageHash: string; grantedPermissions: string[] };

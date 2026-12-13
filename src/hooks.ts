@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
-import { subscribe } from './services/api';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { desktop, subscribe } from './services/api';
 import type { Theme } from './types';
 
 export function useEvent<T>(name: string, callback: (payload: T) => void) {
@@ -8,7 +9,7 @@ export function useEvent<T>(name: string, callback: (payload: T) => void) {
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    subscribe<T>(name, payload => current.current(payload)).then(stop => {
+    subscribe<T>(name, payload => { if (!disposed) current.current(payload); }).then(stop => {
       if (disposed) stop(); else unlisten = stop;
     }).catch(console.error);
     return () => { disposed = true; unlisten?.(); };
@@ -18,7 +19,12 @@ export function useEvent<T>(name: string, callback: (payload: T) => void) {
 export function useTheme(theme: Theme, skin: string, accentColor: string) {
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
-    const apply = () => document.documentElement.dataset.theme = theme === 'system' ? (media.matches ? 'dark' : 'light') : theme;
+    const apply = () => {
+      document.documentElement.dataset.theme = theme === 'system' ? (media.matches ? 'dark' : 'light') : theme;
+      if (desktop) {
+        void getCurrentWindow().setTheme(theme === 'system' ? null : theme).catch(error => console.error('Could not update native window theme', error));
+      }
+    };
     document.documentElement.dataset.skin = skin;
     document.documentElement.style.setProperty('--qtools-accent', accentColor);
     const rgb = accentColor.match(/^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i);

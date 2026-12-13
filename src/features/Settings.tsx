@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { ArrowLeft, Check, ChevronRight, Command, Database, Folder, Keyboard, LoaderCircle, Palette, Plus, Puzzle, RefreshCw, Search, Settings2, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, Code2, Command, Database, Folder, Keyboard, LoaderCircle, Palette, Plus, Puzzle, RefreshCw, Search, Settings2, Trash2, X } from 'lucide-react';
 import { AppIcon } from '../components/AppIcon';
 import { BrandLogo } from '../components/BrandLogo';
 import { GiteeIcon } from '../components/GiteeIcon';
@@ -9,15 +9,17 @@ import { desktop, errorText, request } from '../services/api';
 import { useEvent } from '../hooks';
 import { PluginManager } from './PluginManager';
 import { ShortcutDropPanel } from './ShortcutDropPanel';
-import { accentColors, themeSkins, type Bootstrap, type Entry, type FileSearchStatus, type Preferences, type ShortcutInput } from '../types';
+import { accentColors, themeSkins, type Bootstrap, type Entry, type FileSearchStatus, type Preferences, type ShortcutInput, type UpdateStatus } from '../types';
+import { DeveloperWorkspace } from './DeveloperWorkspace';
 
-type Page = 'general' | 'appearance' | 'search' | 'shortcuts' | 'plugins' | 'about';
+type Page = 'general' | 'appearance' | 'search' | 'shortcuts' | 'plugins' | 'developer' | 'about';
 const pages = [
   { id: 'general', title: '通用', icon: Settings2, description: '让 Qtools 适应你的使用习惯。' },
   { id: 'appearance', title: '主题与外观', icon: Palette, description: '更换界面风格与主题颜色。' },
   { id: 'search', title: '搜索', icon: Search, description: '管理应用、搜索别名和可见性。' },
   { id: 'shortcuts', title: '快捷入口', icon: Folder, description: '把常用文件、目录和网址变成可搜索入口。' },
   { id: 'plugins', title: '插件管理', icon: Puzzle, description: '安装本地插件，查看能力声明、宿主 API 使用和后台运行状态。' },
+  { id: 'developer', title: '开发者', icon: Code2, description: '管理本地源码项目，在宿主中实时运行和调试插件。' },
   { id: 'about', title: '数据与关于', icon: Database, description: '你的设置、历史和插件数据保存在本机。' },
 ] as const;
 
@@ -49,6 +51,8 @@ export function SettingsView({ bootstrap, notify, onBack }: {
   const [shortcutAliases, setShortcutAliases] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [dropModalOpen, setDropModalOpen] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ state: 'idle', currentVersion: bootstrap.version, checkedAt: null, error: null });
+  const [updateBusy, setUpdateBusy] = useState(false);
   const loadEntries = () => request<Entry[]>('list_entries').then(setEntries).catch(error => notify(errorText(error)));
   useEffect(() => { void loadEntries(); }, []);
   useEvent('entries-changed', () => { void loadEntries(); });
@@ -58,6 +62,11 @@ export function SettingsView({ bootstrap, notify, onBack }: {
     if (!prefs.fileSearchEnabled) setFileSearchStatus({ state: 'disabled', message: null });
     else setFileSearchStatus(current => current?.state === 'disabled' ? null : current);
   });
+  useEvent<UpdateStatus>('update-status', setUpdateStatus);
+  useEffect(() => {
+    if (!desktop || page !== 'about') return;
+    void request<UpdateStatus>('get_update_status').then(setUpdateStatus).catch(error => notify(errorText(error)));
+  }, [page]);
   useEffect(() => {
     if (!desktop || page !== 'search' || !preferences.fileSearchEnabled) return;
     if (fileSearchStatus && fileSearchStatus.state !== 'disabled') return;
@@ -101,6 +110,15 @@ export function SettingsView({ bootstrap, notify, onBack }: {
     } catch (error) { notify(errorText(error)); }
     finally { setBusy(false); }
   };
+  const update = async (command: string, args: Record<string, unknown> = {}) => {
+    setUpdateBusy(true);
+    try {
+      const next = await request<UpdateStatus>(command, args);
+      setUpdateStatus(next);
+      if (command === 'check_for_updates' && next.state === 'available') notify(`发现 Qtools ${next.availableVersion || ''} 更新`);
+    } catch (error) { notify(errorText(error)); }
+    finally { setUpdateBusy(false); }
+  };
   const current = pages.find(item => item.id === page)!;
   const filtered = entries.filter(entry => [entry.title, ...entry.aliases].some(text => text.toLowerCase().includes(filter.toLowerCase())));
   const hasOtherModal = Boolean(editing || shortcut || confirmClear);
@@ -139,9 +157,9 @@ export function SettingsView({ bootstrap, notify, onBack }: {
       <nav aria-label="设置导航">{pages.map(item => <button key={item.id} className={page === item.id ? 'active' : ''} onClick={() => setPage(item.id)}><item.icon size={16} />{item.title}</button>)}</nav>
       <div className="sidebar-bottom"><Keyboard size={14} />{preferences.hotkey.replaceAll('+', ' + ')}</div>
     </aside>
-    <main className={`settings-main${page === 'plugins' ? ' plugin-settings-main' : page === 'search' ? ' search-settings-main' : ''}`} onMouseDown={handleWindowDragMouseDown}>
-      {page !== 'plugins' && <header className="settings-heading"><div><h1>{current.title}</h1><p>{current.description}</p></div>{onBack && <button className="button small" onClick={onBack}><ArrowLeft size={14} />返回搜索</button>}</header>}
-      {!desktop && page !== 'plugins' && page !== 'search' && <div className="notice">浏览器预览使用示例应用。系统快捷键、索引和独立窗口请在桌面版体验。</div>}
+    <main className={`settings-main${page === 'plugins' ? ' plugin-settings-main' : page === 'search' ? ' search-settings-main' : page === 'developer' ? ' developer-settings-main' : ''}`} onMouseDown={handleWindowDragMouseDown}>
+      {page !== 'plugins' && page !== 'developer' && <header className="settings-heading"><div><h1>{current.title}</h1><p>{current.description}</p></div>{onBack && <button className="button small" onClick={onBack}><ArrowLeft size={14} />返回搜索</button>}</header>}
+      {!desktop && page !== 'plugins' && page !== 'search' && page !== 'developer' && <div className="notice">浏览器预览使用示例应用。系统快捷键、索引和独立窗口请在桌面版体验。</div>}
       {page === 'general' && <>
         {status.shortcutError && <div className="notice error">{status.shortcutError}</div>}
         <div className="settings-group">
@@ -213,11 +231,21 @@ export function SettingsView({ bootstrap, notify, onBack }: {
         {!entries.some(entry => entry.source === 'custom') && <div className="empty-state settings-empty"><Folder size={30} /><strong>把常用入口放进搜索框</strong><span>添加文件夹、便携程序、文件或网址。</span></div>}
       </>}
       {page === 'plugins' && <PluginManager notify={notify} onBack={onBack} onDetailChange={setPluginDetailOpen} onModalChange={setPluginModalOpen} />}
+      {page === 'developer' && <DeveloperWorkspace notify={notify} />}
       {page === 'about' && <>
         <div className="about-brand"><BrandLogo large /><h2>Qtools</h2><span>版本 {bootstrap.version}</span><p>想到，即可到达。</p></div>
         <Row title="Gitee 开源仓库" description="查看源代码、提交问题或了解项目更新。"><button className="button small about-repository-link" type="button" onClick={() => void request('open_project_repository').catch(error => notify(errorText(error)))}><GiteeIcon />在 Gitee 查看<ChevronRight size={13} /></button></Row>
         <Row title="历史记录" description="只保存已执行入口的使用次数与时间，不保存原始搜索词。"><button className="button small" onClick={() => setConfirmClear(true)}><Trash2 size={14} />清空记录</button></Row>
         <Row title="本地数据" description="设置、快捷入口、使用记录和插件数据保存在本机 SQLite 数据库。"><span className="badge"><Check size={12} />本地优先</span></Row>
+        <section className="update-panel" aria-labelledby="update-heading">
+          <div className="update-panel-heading"><div><h2 id="update-heading">版本与更新</h2><p>从公开 Gitee 更新源检查稳定版。默认只检查，不会自动安装。</p></div><button className="button small" disabled={!desktop || updateBusy || ['checking', 'downloading', 'preparing', 'applying'].includes(updateStatus.state)} onClick={() => void update('check_for_updates')}><RefreshCw size={13} className={updateStatus.state === 'checking' ? 'spin' : ''} />检查更新</button></div>
+          <div className="update-panel-status"><span>当前版本 <b>{updateStatus.currentVersion || bootstrap.version}</b></span><span>发行类型 <b>{updateStatus.distribution || 'unknown'}</b></span><span>状态 <b>{updateStatus.state}</b></span></div>
+          {updateStatus.error && <div className="notice error">{updateStatus.error}</div>}
+          {updateStatus.state === 'available' && <div className="update-available"><div><strong>Qtools {updateStatus.availableVersion}</strong><span>{updateStatus.bytes ? `${Math.round(updateStatus.bytes / 1024 / 1024)} MB` : '可用更新'}{updateStatus.notes ? ` · ${updateStatus.notes}` : ''}</span></div><div className="update-panel-actions"><button className="button primary small" disabled={updateBusy} onClick={() => void update('download_update')}><LoaderCircle size={13} className={updateBusy ? 'spin' : ''} />下载更新</button><button className="button small" onClick={() => void update('ignore_update', { version: updateStatus.availableVersion })}>忽略</button></div></div>}
+          {updateStatus.state === 'downloading' && <div className="notice">正在下载更新… {updateStatus.downloadedBytes && updateStatus.bytes ? `${Math.round(updateStatus.downloadedBytes / updateStatus.bytes * 100)}%` : ''}<button className="button small" onClick={() => void update('cancel_update')}>取消</button></div>}
+          {updateStatus.state === 'ready' && <div className="update-available"><div><strong>更新包已验证</strong><span>退出并重启后完成更新。</span></div><button className="button primary small" disabled={updateBusy} onClick={() => void update('install_update')}>重启并更新</button></div>}
+          {!desktop && <div className="helper">浏览器预览不会连接远程更新源，请使用桌面版测试。</div>}
+        </section>
         <Row title="退出 Qtools" description="退出后全局快捷键和托盘入口将停止工作。"><button className="button small" onClick={() => void request('quit').catch(error => notify(errorText(error)))}>退出<ChevronRight size={14} /></button></Row>
       </>}
     </main>

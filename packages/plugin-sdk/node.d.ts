@@ -6,7 +6,13 @@ export interface NodeActivation extends Omit<Activation, 'invocation' | 'theme'>
   theme: Activation['theme'] | 'system';
 }
 export interface NodeRuntime {
+  /** Host runtime identity; source projects receive a stable development suffix. */
   readonly pluginId: string;
+  /** Original source manifest ID. Older hosts may omit this field. */
+  readonly sourcePluginId?: string;
+  /** Present for source projects in hosts that provide development identities. */
+  readonly projectId?: string;
+  readonly development?: boolean;
   readonly version: string;
   readonly sessionId: string;
   readonly dataPath: string;

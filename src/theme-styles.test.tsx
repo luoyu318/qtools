@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { useTheme } from './hooks';
 import type { Theme, ThemeSkin } from './types';
 
-vi.mock('./services/api', () => ({ subscribe: vi.fn() }));
+vi.mock('./services/api', () => ({ desktop: false, subscribe: vi.fn() }));
 const styles = readFileSync('src/styles.css', 'utf8');
 
 function ThemeProbe({ theme, skin, accent }: { theme: Theme; skin: ThemeSkin; accent: string }) {
@@ -119,6 +119,14 @@ describe('theme and settings styles', () => {
     expect(getComputedStyle(fixture.querySelector('.file-result-name')!).fontSize).toBe('12px');
     expect(getComputedStyle(fixture.querySelector('.file-result-path')!).fontSize).toBe('9px');
     expect(getComputedStyle(fixture.querySelector('.file-result-type')!).fontSize).toBe('11px');
+  });
+
+  it.each(['light', 'dark'] as const)('keeps native launcher corners visible against a %s backdrop', async theme => {
+    await renderTheme(theme);
+    const nativeLauncherRule = styles.match(/\.launcher\.is-native-shadow-frame\{([^}]*)\}/)?.[1] ?? '';
+    expect(nativeLauncherRule).toContain('border:0');
+    expect(nativeLauncherRule).toContain('border-radius:0');
+    expect(document.documentElement.dataset.theme).toBe(theme);
   });
 
   it('keeps settings scrollports below the window controls without moving their initial content', async () => {

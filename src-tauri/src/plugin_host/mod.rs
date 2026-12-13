@@ -260,6 +260,28 @@ impl PluginHost {
         files::selected_file(&self.core, path)
     }
 
+    pub(crate) fn describe_dropped_path(&self, path: &std::path::Path) -> Result<Value> {
+        path.to_str()
+            .ok_or_else(|| PluginError::invalid("拖放路径无法无损转换为文本。"))?;
+        let raw = files::display_path(path);
+        let checked = files::checked_path(&self.core, &raw, false)?;
+        let metadata = checked.file.as_ref()
+            .ok_or_else(|| PluginError::new("E_NOT_FOUND", "拖放项目不存在。"))?
+            .metadata().map_err(PluginError::io)?;
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err(PluginError::new("E_UNSUPPORTED", "只支持普通文件和目录。"));
+        }
+        let name = checked.path.file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| files::display_path(&checked.path));
+        Ok(json!({
+            "path":files::display_path(&checked.path), "name":name,
+            "kind":if metadata.is_dir() { "directory" } else { "file" },
+            "size":if metadata.is_file() { Some(metadata.len()) } else { None },
+        }))
+    }
+
     pub fn new(data_directory: PathBuf, reserved_roots: Vec<PathBuf>) -> Result<Self> {
         fs::create_dir_all(&data_directory).map_err(PluginError::io)?;
         let directory = fs::canonicalize(data_directory).map_err(PluginError::io)?;

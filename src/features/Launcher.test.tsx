@@ -29,8 +29,8 @@ vi.mock('../services/api', () => ({
   },
 }));
 vi.mock('../components/AppIcon', () => ({ AppIcon: () => null }));
-vi.mock('./PluginView', () => ({ PluginView: ({ launch, onBack }: { launch: PluginLaunch; onBack: () => void }) => <section className="plugin-stub" data-session={launch.activation.sessionId}><span>{launch.runtime.manifest.name}</span><button onClick={onBack}>插件返回</button></section> }));
-vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ startDragging: async () => {} }) }));
+vi.mock('./PluginView', () => ({ PluginView: ({ launch, onBack }: { launch: PluginLaunch; onBack: (sessionId: string) => void }) => <section className="plugin-stub" data-session={launch.activation.sessionId}><span>{launch.runtime.manifest.name}</span><button onClick={() => onBack(launch.activation.sessionId)}>插件返回</button></section> }));
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'main', startDragging: async () => {} }) }));
 
 const bootstrap: Bootstrap = {
   preferences: { hotkey: 'Alt+Space', theme: 'light', skin: 'classic', accentColor: '#695CDB', hideOnBlur: true, autostart: false, pinyin: true, fileSearchEnabled: false, screen: 'mouse' },
@@ -582,7 +582,7 @@ describe('Launcher context', () => {
     const list = container.querySelector<HTMLUListElement>('.file-result-list')!;
     const maxHeight = Number.parseFloat(list.style.maxHeight);
     expect(maxHeight).toBeGreaterThan(52);
-    expect(maxHeight + 77 + 108 + 18 + 12 + 2).toBeLessThanOrEqual(600 * 0.7);
+    expect(maxHeight + 77 + 108 + 12 + 2).toBeLessThanOrEqual(600 * 0.7);
 
     vi.spyOn(window.screen, 'availHeight', 'get').mockReturnValue(1200);
     await act(async () => { window.dispatchEvent(new Event('resize')); });
@@ -982,6 +982,9 @@ describe('Launcher context', () => {
   });
 
   it('keeps a restored panel size until the user changes its contents', async () => {
+    stylesheet = document.createElement('style');
+    stylesheet.textContent = launcherStyles;
+    document.head.append(stylesheet);
     const restoredBootstrap = { ...bootstrap, mainWindowSizeSaved: true };
     await act(async () => { root.render(<Launcher bootstrap={restoredBootstrap} notify={notify} onPreviewSettings={() => {}} />); });
     await settle();
@@ -989,14 +992,23 @@ describe('Launcher context', () => {
     expect(api.request.mock.calls.some(([command]) => command === 'resize_main')).toBe(false);
 
     await changeSearch('json');
-    Object.defineProperty(container.querySelector('.launcher'), 'scrollHeight', { configurable: true, value: 200 });
+    Object.defineProperty(container.querySelector('.launcher'), 'scrollHeight', { configurable: true, value: 800 });
+    const content = container.querySelector('.launcher-content')!;
+    Object.defineProperty(content, 'scrollHeight', { configurable: true, value: 200 });
     await act(async () => {
       resizeCallback?.([], {} as ResizeObserver);
       resizeCallback?.([], {} as ResizeObserver);
       await new Promise<void>(resolve => setTimeout(resolve, 5));
     });
-    expect(api.request.mock.calls.some(([command]) => command === 'resize_main')).toBe(true);
+    expect(api.request).toHaveBeenCalledWith('resize_main', { height: 202 });
     expect(api.request.mock.calls.filter(([command]) => command === 'resize_main')).toHaveLength(1);
+
+    Object.defineProperty(content, 'scrollHeight', { configurable: true, value: 140 });
+    await act(async () => {
+      resizeCallback?.([], {} as ResizeObserver);
+      await new Promise<void>(resolve => setTimeout(resolve, 5));
+    });
+    expect(api.request).toHaveBeenLastCalledWith('resize_main', { height: 142 });
   });
 
   it('leaves unrecognized clipboard text out of the search field', async () => {
@@ -1147,6 +1159,71 @@ describe('Launcher context', () => {
     expect(container.querySelector('.search-input')).toBeNull();
     expect(api.request.mock.calls.some(([command]) => command === 'set_tool_active')).toBe(false);
     expect(api.request.mock.calls.some(([command]) => command === 'open_plugin_window' || command === 'hide_main')).toBe(false);
+  });
+
+  it('opens a developer-center launch in the main panel and clears the previous search', async () => {
+    await mount();
+    await changeSearch('unfinished query');
+    const development = { projectId: 'local-project', projectRoot: 'D:\\Plugins\\local', mode: 'static' as const, entry: 'src/index.html' };
+    const next = { ...pluginLaunch, development };
+    await emit('dev-command-launch', { launch: next });
+    expect(container.querySelector('.plugin-stub')?.getAttribute('data-session')).toBe(next.activation.sessionId);
+    expect(container.querySelector('.search-input')).toBeNull();
+    expect(api.request.mock.calls.some(([command]) => command === 'start_plugin_session' || command === 'open_plugin_window')).toBe(false);
+    await act(async () => { container.querySelector<HTMLButtonElement>('.plugin-stub button')!.click(); });
+    expect(search().value).toBe('');
+    expect(chip()).toBeNull();
+  });
+
+  it('keeps the plugin wrapper mounted across development reload events and detaches the current session', async () => {
+    await mount();
+    const development = { projectId: 'local-project', projectRoot: 'D:\\Plugins\\local', mode: 'static' as const, entry: 'src/index.html' };
+    await emit('dev-command-launch', { launch: { ...pluginLaunch, development } });
+    const view = container.querySelector('.plugin-stub');
+    const next = { ...pluginLaunch, development, activation: { ...pluginLaunch.activation, sessionId: 'reloaded-development-session' } };
+    await emit('dev-command-launch', { launch: next });
+    expect(container.querySelector('.plugin-stub')).toBe(view);
+    expect(view?.getAttribute('data-session')).toBe(next.activation.sessionId);
+    await emit('dev-command-launch', { launch: { ...next, activation: { ...next.activation } } });
+    expect(container.querySelector('.plugin-stub')).toBe(view);
+    await emit('plugin-detached', pluginLaunch.activation.sessionId);
+    expect(container.querySelector('.plugin-stub')).toBe(view);
+    await emit('plugin-detached', next.activation.sessionId);
+    expect(container.querySelector('.plugin-stub')).toBeNull();
+    expect(container.querySelector('.search-input')).not.toBeNull();
+  });
+
+  it('keeps search open when a detached development session reloads after its transfer', async () => {
+    await mount();
+    const development = {
+      projectId: 'local-project', projectRoot: 'D:\\Plugins\\local', mode: 'static' as const, entry: 'src/index.html',
+      activeView: { viewId: 'initial-view', pluginSessionId: pluginLaunch.activation.sessionId, generation: 1, windowLabel: 'main' },
+    };
+    await emit('dev-command-launch', { launch: { ...pluginLaunch, development } });
+    await emit('plugin-detached', pluginLaunch.activation.sessionId);
+    await changeSearch('current main query');
+    await emit('dev-command-launch', { launch: {
+      ...pluginLaunch,
+      activation: { ...pluginLaunch.activation, sessionId: 'detached-reloaded-session' },
+      development: { ...development, activeView: { viewId: 'detached-view', pluginSessionId: 'detached-reloaded-session', generation: 2, windowLabel: 'plugin-independent' } },
+    } });
+    expect(container.querySelector('.plugin-stub')).toBeNull();
+    expect(search().value).toBe('current main query');
+  });
+
+  it('keeps the new development launch if the previous view returns before React renders it', async () => {
+    await mount();
+    const development = { projectId: 'local-project', projectRoot: 'D:\\Plugins\\local', mode: 'static' as const, entry: 'src/index.html' };
+    await emit('dev-command-launch', { launch: { ...pluginLaunch, development } });
+    const previousBack = container.querySelector<HTMLButtonElement>('.plugin-stub button')!;
+    const next = { ...pluginLaunch, development, activation: { ...pluginLaunch.activation, sessionId: 'current-development-session' } };
+    await act(async () => {
+      api.listeners.get('dev-command-launch')?.({ launch: next });
+      previousBack.click();
+    });
+    expect(container.querySelector('.plugin-stub')?.getAttribute('data-session')).toBe(next.activation.sessionId);
+    await act(async () => { container.querySelector<HTMLButtonElement>('.plugin-stub button')!.click(); });
+    expect(container.querySelector('.search-input')).not.toBeNull();
   });
 
   it('focuses an already detached copy of the searched plugin command', async () => {

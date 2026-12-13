@@ -1,6 +1,6 @@
 # @qtools/plugin-sdk
 
-Qtools 0.4.0 插件 SDK。浏览器普通脚本使用 `runtime.js` 与 `QtoolsPlugin.createQtools()`；打包器使用 `import { createQtools } from '@qtools/plugin-sdk/browser'`。Node 后台使用 `import { qtools } from '@qtools/plugin-sdk/node'` 或 CommonJS 的 `require('@qtools/plugin-sdk/node')`。
+Qtools 插件 SDK 0.5.0。窗口与原生文件拖放能力需要 Qtools 0.4.2；原有方法保持兼容。浏览器普通脚本使用 `runtime.js` 与 `QtoolsPlugin.createQtools()`；打包器使用 `import { createQtools } from '@qtools/plugin-sdk/browser'`。Node 后台使用 `import { qtools } from '@qtools/plugin-sdk/node'` 或 CommonJS 的 `require('@qtools/plugin-sdk/node')`。
 
 普通 `<script>` 中使用异步函数等待激活：
 
@@ -17,7 +17,47 @@ main().catch(error => { console.error(error.code, error.message); });
 
 调用方法与资源范围见 [开发指南](../../docs/plugins/developer-guide.md)。v3 的 capabilities 是信息披露字段，缺少声明不会阻止调用；宿主展示实际使用的 Qtools API。Node 后台可直接使用 Node 标准库、npm 生产依赖、子进程、原生模块和随包资源，调用按当前操作系统用户权限执行。
 
+当前开发宿主允许源码项目与同 ID 正式插件共存。源码清单保持原 ID，宿主在内存中生成带项目 key 的独立开发运行 ID，打包仍使用源码原 ID。UI/Node 的 `await qtools.capabilities()` 可返回 `pluginId`、`sourcePluginId`、`projectId` 与 `development`：`pluginId` 是宿主运行身份，`sourcePluginId` 是原清单身份，后两个字段标识开发项目。正式实例的两个 ID 相同；兼容旧宿主时这些新增字段均视为可选，不解析开发后缀反推原 ID。
+
+Node 的 `qtools.runtime` 同样提供上述信息，原有 `dataPath` 指向当前实例的数据目录。例如：
+
+```js
+import { qtools } from '@qtools/plugin-sdk/node';
+import { join } from 'node:path';
+
+const sourcePluginId = qtools.runtime.sourcePluginId ?? qtools.runtime.pluginId;
+const settingsPath = join(qtools.runtime.dataPath, 'settings.json');
+```
+
+SDK `storage`、Node 宿主管理数据及窗口状态按开发项目分开，停止或移除开发项目不操作正式实例。Node 原生 `fs`、自定绝对路径和外部服务不由此自动隔离，业务测试应使用自己的测试资源。此变更没有正式数据快照入口。旧开发数据迁移的归属检查、目标保留和凭据重新配置规则见[正式版与开发版共存](../../docs/plugins/developer-guide.md#正式版与开发版共存)。
+
+多个开发项目的登记、数据与独立窗口可以共存；同一宿主的 CLI 通道关联当前联调项目。切换时先在开发者中心运行目标项目，再用该目录的 `--project` 连接并重新读取状态。
+
 `qtools.notifications.show({ message, title? })` 发送系统通知；应用内提示仍使用 `qtools.ui.notify(message, title?)`。
+
+插件可在 manifest v2/v3 的 `window.frame` 选择 `host` 或 `custom`，默认使用宿主标题栏。`custom` 只影响独立窗口，插件页面铺满客户区，自行绘制标题栏与缩放边缘；嵌入主窗口时保留宿主返回、调试和独立窗口入口。独立窗口内按 `Ctrl+Alt+Shift+F12` 可恢复宿主标题栏，再点击「使用自绘标题栏」切回；插件根据有效 `frame` 更新界面。启动失败时会自动恢复宿主标题栏，错误页只提供宿主窗口控件，不提供切回自绘模式的入口。窗口尺寸、最小最大尺寸、透明背景、阴影与位置策略见 `PluginWindowOptions`。透明背景允许 CSS 圆角和视觉异形，原生命中区域仍为矩形。
+
+`window.shadow` 在 `host` 模式默认 `true`，在 `custom` 模式默认 `false`，清单显式值优先。阴影由操作系统绘制，宿主外框继续铺满客户区，无需通过页面外边距预留阴影空间。`window.transparent` 的默认值仍为 `host: true`、`custom: false`。
+
+```js
+const capabilities = await qtools.capabilities();
+if (capabilities.methods.includes('window.getState')) {
+  const state = await qtools.window.getState();
+  if (state.mode === 'detached') await qtools.window.setSize({ width: 720, height: 600 });
+}
+const offWindow = qtools.window.onStateChanged(state => { /* 更新自绘窗口按钮 */ });
+const offDrop = qtools.ui.onFileDragDrop(event => {
+  if (event.phase === 'drop') {
+    for (const item of event.items) { /* item.path 可交给 fs 或 Node 后台处理 */ }
+  }
+});
+```
+
+`qtools.window` 提供拖动、八向缩放、最小化、最大化、还原、关闭、尺寸、位置、标题和置顶控制。尺寸与屏幕位置使用逻辑像素，允许负屏幕坐标。除 `getState` 外只操作当前独立插件窗口；嵌入页面调用变更方法返回 `E_UNSUPPORTED`。Node SDK 不提供窗口对象。
+
+`width/height` 是原生窗口客户区尺寸，包含宿主标题栏和内边距，不等于插件 iframe 视口。`x/y` 是外窗左上角屏幕坐标，按当前显示器的 `scaleFactor` 换算；跨 DPI 显示器移动后重新读取状态。原生移动、缩放异步生效，应通过状态事件确认结果。
+
+`onFileDragDrop` 的 `enter/over/drop.position` 是插件 iframe 视口内 CSS 像素，与 `getBoundingClientRect()` 一致，不加文档滚动距离；`leave.position` 为 `null`。仅 `drop` 提供 `items: { path, name, kind, size }[]` 与逐项 `errors`，目录的 `size` 为 `null`。最多 64 项，超出时整批拒绝；目录不递归，文件内容不会自动读取，也不自动创建文件引用。纯 UI 插件可用现有 `qtools.fs` 流式读取，后台可按路径处理；这些操作继续遵守各自的限制。提示层直接绘制在插件 DOM。两个订阅方法均返回取消函数；`capabilities.events` 可检查事件支持。真实磁盘文件与目录之外的虚拟拖放首版不支持。
 
 `qtools.context.selectPaths(options?, requestOptions?)` 打开原生选择器，返回所选文件或目录的真实绝对路径数组；取消返回 `null`。浏览器 UI 与 Node 后台使用相同接口：
 

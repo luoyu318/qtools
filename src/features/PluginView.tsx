@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowUpRight, AlertTriangle, LoaderCircle } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, AlertTriangle, Bug, LoaderCircle, PanelTop, RefreshCw } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { WindowControls } from '../components/WindowControls';
 import { PluginIcon } from '../components/PluginIcon';
 import { PluginRuntimePanel } from './PluginRuntimePanel';
 import { desktop, errorText, request } from '../services/api';
+import { createPluginFileDrop, frameDragGeometry, type NativePluginFileDrag, type PluginDropResult } from '../services/plugin-file-drop';
 import { useEvent } from '../hooks';
-import type { PluginLaunch, Preferences } from '../types';
+import type { PluginLaunch, PluginWindowFrame, PluginWindowState, Preferences } from '../types';
 
 type WireMessage = { protocol?: string; id?: unknown; method?: string; params?: unknown };
+type DevBinding = { generation: number; viewId: string; pluginSessionId: string };
+type DevUiRequest = { requestId: string; generation: number; viewId: string; method: 'inspect' | 'action'; params?: Record<string, unknown> };
 
 export function pluginFailure(error: unknown): { code: string; message: string } {
   let value: unknown = error;
@@ -23,8 +26,83 @@ function resolvedTheme(theme: string) {
   return theme === 'dark' || theme === 'light' ? theme : window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-export function PluginView({ launch, detached = false, onBack, onError }: {
-  launch: PluginLaunch; detached?: boolean; onBack: () => void; onError: (message: string) => void;
+type PluginViewProps = {
+  launch: PluginLaunch; detached?: boolean; windowFrame?: PluginWindowFrame; onWindowFrameChanged?: (frame: PluginWindowFrame) => void;
+  devBinding?: DevBinding; onBack: (sessionId: string) => void; onError: (message: string) => void;
+};
+
+export function PluginView(props: PluginViewProps) {
+  const [current, setCurrent] = useState(props.launch);
+  const [refreshing, setRefreshing] = useState(false);
+  const [developmentError, setDevelopmentError] = useState('');
+  const refreshingRef = useRef(false);
+  const queuedRefresh = useRef(false);
+  const mounted = useRef(false);
+  const currentRef = useRef(current);
+  currentRef.current = current;
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; queuedRefresh.current = false; };
+  }, []);
+  useEffect(() => { setCurrent(props.launch); setDevelopmentError(''); }, [props.launch]);
+  const reload = useCallback(async () => {
+    if (!mounted.current) return;
+    if (refreshingRef.current) { queuedRefresh.current = true; return; }
+    const launch = currentRef.current;
+    if (!launch.development) return;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    try {
+      const next = await request<PluginLaunch>('dev_run_project', {
+        projectId: launch.development.projectId, commandId: launch.activation.commandId, text: launch.activation.query,
+        expectedSessionId: launch.activation.sessionId,
+      });
+      if (mounted.current && currentRef.current.activation.sessionId === launch.activation.sessionId) {
+        currentRef.current = next;
+        setCurrent(next); setDevelopmentError('');
+      }
+    } catch (error) {
+      if (mounted.current && currentRef.current.activation.sessionId === launch.activation.sessionId) setDevelopmentError(errorText(error));
+    }
+    finally {
+      refreshingRef.current = false;
+      if (!mounted.current) return;
+      setRefreshing(false);
+      if (queuedRefresh.current) { queuedRefresh.current = false; void reload(); }
+    }
+  }, []);
+  useEvent<{ pluginId: string }>('dev-source-changed', event => {
+    if (event.pluginId === currentRef.current.runtime.manifest.id && currentRef.current.development) void reload();
+  });
+  useEvent<{ pluginId?: string; projectId?: string; message?: string; error?: string }>('dev-project-error', event => {
+    const launch = currentRef.current;
+    if (launch.development && (event.pluginId === launch.runtime.manifest.id || event.projectId === launch.development.projectId)) setDevelopmentError(event.message || event.error || '源码检查失败。');
+  });
+  useEvent<{ sessionId: string }>('dev-session-ended', event => {
+    if (currentRef.current.development && event.sessionId === currentRef.current.activation.sessionId) props.onBack(event.sessionId);
+  });
+  const debug = useCallback(() => {
+    void request('dev_open_devtools', { sessionId: currentRef.current.activation.sessionId }).catch(error => props.onError(errorText(error)));
+  }, [props.onError]);
+  useEffect(() => {
+    if (!current.development) return;
+    const keydown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'i') { event.preventDefault(); debug(); }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'r') { event.preventDefault(); void reload(); }
+    };
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  }, [current.development, debug, reload]);
+  const binding = current.development?.activeView || props.devBinding;
+  return <>
+    {developmentError && <div className="notice error" role="alert">源码更新失败：{developmentError}</div>}
+    <PluginViewContent key={current.activation.sessionId} {...props} launch={current} devBinding={binding || undefined}
+      developmentReload={current.development ? reload : undefined} developmentDebug={current.development ? debug : undefined} developmentRefreshing={refreshing} />
+  </>;
+}
+
+function PluginViewContent({ launch, detached = false, windowFrame, onWindowFrameChanged, devBinding, onBack, onError, developmentReload, developmentDebug, developmentRefreshing }: PluginViewProps & {
+  developmentReload?: () => Promise<void>; developmentDebug?: () => void; developmentRefreshing: boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const port = useRef<MessagePort | null>(null);
@@ -41,12 +119,15 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
   const suspension = useRef(false);
   const suspensionGeneration = useRef(0);
   const seenRequestId = useRef(0);
-  const callbacks = useRef({ onBack, onError });
-  callbacks.current = { onBack, onError };
+  const callbacks = useRef({ onBack, onError, onWindowFrameChanged });
+  callbacks.current = { onBack, onError, onWindowFrameChanged };
   const [failed, setFailed] = useState('');
   const [connecting, setConnecting] = useState(true);
   const [busy, setBusy] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(hostDialogOpen.current);
+  const [localFrame, setLocalFrame] = useState<PluginWindowFrame>(launch.runtime.manifest.window?.frame ?? 'host');
+  const [nativeState, setNativeState] = useState<PluginWindowState | null>(null);
+  const nativeStateRevision = useRef(0);
   const preferences = useRef({ theme: launch.activation.theme, accentColor: launch.activation.accentColor });
   const source = launch.runtimeUrl;
   const name = launch.runtime.manifest.name;
@@ -55,15 +136,100 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
     : name;
   const protocol = `qtools.plugin/${launch.runtime.manifest.manifestVersion}`;
   const headless = !launch.runtime.manifest.entry;
+  const customFrame = detached && (windowFrame ?? localFrame) === 'custom';
 
   const emit = useCallback((event: string, payload: unknown) => {
     if (closed.current) return;
     try { port.current?.postMessage({ protocol, event, payload }); } catch { /* Closed transport. */ }
   }, [protocol]);
 
+  const dropController = useRef<ReturnType<typeof createPluginFileDrop> | null>(null);
+  const dropAvailable = useCallback(() => ready.current && !closed.current && !moving.current && !suspension.current
+    && !hostDialogOpen.current && !document.hidden && !headless, [headless]);
+  useEffect(() => {
+    if (!desktop || headless || launch.runtime.manifest.manifestVersion < 2) return;
+    const controller = createPluginFileDrop({
+      available: dropAvailable,
+      geometry: () => frameDragGeometry(frame.current),
+      pixelRatio: () => window.devicePixelRatio || 1,
+      emit: payload => emit('host.fileDragDrop', payload),
+      resolve: dropId => request<PluginDropResult>('resolve_plugin_file_drop', { sessionId: launch.activation.sessionId, dropId }),
+      onError: error => {
+        if (!['E_CONTEXT_EXPIRED', 'E_PERMISSION_DENIED', 'E_CANCELLED'].includes(pluginFailure(error).code)) callbacks.current.onError(pluginFailure(error).message);
+      },
+    });
+    dropController.current = controller;
+    return () => { controller.dispose(); if (dropController.current === controller) dropController.current = null; };
+  }, [dropAvailable, emit, headless, launch.activation.sessionId, launch.runtime.manifest.manifestVersion]);
+  useEvent<NativePluginFileDrag>('plugin-native-file-drag', payload => {
+    if (payload.sessionId === launch.activation.sessionId) dropController.current?.receive(payload);
+  });
+  useEffect(() => {
+    const element = frame.current;
+    if (!element) return;
+    const reset = () => dropController.current?.reset('geometry-changed');
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(reset) : null;
+    observer?.observe(element);
+    window.addEventListener('scroll', reset, true);
+    return () => { observer?.disconnect(); window.removeEventListener('scroll', reset, true); };
+  }, []);
+
+  const refreshWindowState = useCallback(async () => {
+    if (!desktop || !ready.current || closed.current || moving.current || headless || launch.runtime.manifest.manifestVersion < 2) return;
+    const revision = ++nativeStateRevision.current;
+    try {
+      const state = await request<PluginWindowState>('get_plugin_window_state', { sessionId: launch.activation.sessionId });
+      if (state && revision === nativeStateRevision.current && !closed.current && !moving.current && ready.current) {
+        setLocalFrame(state.frame);
+        callbacks.current.onWindowFrameChanged?.(state.frame);
+        setNativeState(state);
+        emit('host.windowStateChanged', state);
+      }
+    } catch { /* Source views can lose ownership while a native event is queued. */ }
+  }, [emit, headless, launch.activation.sessionId, launch.runtime.manifest.manifestVersion]);
+  useEffect(() => { if (!connecting) void refreshWindowState(); }, [connecting, refreshWindowState]);
+  const geometryChanged = () => { dropController.current?.reset('geometry-changed'); void refreshWindowState(); };
+  useEvent('tauri://move', geometryChanged);
+  useEvent('tauri://resize', geometryChanged);
+  useEvent('tauri://scale-change', geometryChanged);
+  useEvent('tauri://focus', () => { void refreshWindowState(); });
+  useEvent('tauri://blur', () => { void refreshWindowState(); });
+  useEvent<{ sessionId: string }>('plugin-window-state-changed', value => {
+    if (value.sessionId === launch.activation.sessionId) void refreshWindowState();
+  });
+  useEvent<{ sessionId: string; frame: PluginWindowFrame }>('plugin-window-frame-changed', value => {
+    if (value.sessionId !== launch.activation.sessionId) return;
+    dropController.current?.reset('geometry-changed');
+    nativeStateRevision.current += 1;
+    setLocalFrame(value.frame); callbacks.current.onWindowFrameChanged?.(value.frame); void refreshWindowState();
+  });
+  const changeWindowFrame = useCallback(async (next: PluginWindowFrame) => {
+    if (!detached || closed.current || moving.current || hostDialogOpen.current) return;
+    try {
+      dropController.current?.reset('geometry-changed');
+      const state = await request<PluginWindowState>('set_plugin_window_frame', { sessionId: launch.activation.sessionId, frame: next });
+      if (!closed.current && state) {
+        nativeStateRevision.current += 1; setLocalFrame(state.frame); setNativeState(state);
+        callbacks.current.onWindowFrameChanged?.(state.frame); emit('host.windowStateChanged', state);
+      }
+    } catch (error) { if (!closed.current) callbacks.current.onError(errorText(error)); }
+  }, [detached, emit, launch.activation.sessionId]);
+  const restoreWindowFrame = useCallback(() => changeWindowFrame('host'), [changeWindowFrame]);
+  useEffect(() => {
+    if (!detached) return;
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === 'F12' && event.ctrlKey && event.altKey && event.shiftKey && !event.isComposing) {
+        event.preventDefault(); void restoreWindowFrame();
+      }
+    };
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  }, [detached, restoreWindowFrame]);
+
   const setSuspended = useCallback(async (next: boolean) => {
     if (!ready.current || closed.current || moving.current || suspension.current === next) return;
     suspension.current = next;
+    if (next) dropController.current?.reset('suspended');
     const generation = ++suspensionGeneration.current;
     try {
       await request('set_plugin_session_suspended', { sessionId: launch.activation.sessionId, suspended: next });
@@ -105,6 +271,7 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
 
   const close = useCallback((error?: string) => {
     if (closed.current) return;
+    dropController.current?.reset('closed');
     closed.current = true;
     const channel = port.current;
     try { channel?.postMessage({ protocol, event: 'host.dispose', payload: { reason: error ? 'error' : 'closed' } }); } catch { /* The sandbox may already be gone. */ }
@@ -112,13 +279,30 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
     if (!ready.current && launch.viewState != null) {
       void request('cancel_plugin_transfer', { sessionId: launch.activation.sessionId }).catch(() => {});
       if (error) callbacks.current.onError(error);
-      callbacks.current.onBack();
+      callbacks.current.onBack(launch.activation.sessionId);
+      return;
+    }
+    if (error && detached) {
+      void (async () => {
+        try {
+          const state = await request<PluginWindowState>('set_plugin_window_frame', { sessionId: launch.activation.sessionId, frame: 'host' });
+          nativeStateRevision.current += 1;
+          setLocalFrame('host'); setNativeState(state);
+          callbacks.current.onWindowFrameChanged?.('host');
+          setFailed(error);
+        } catch (failure) {
+          callbacks.current.onError(`${error}（恢复宿主标题栏失败：${pluginFailure(failure).message}）`);
+          callbacks.current.onBack(launch.activation.sessionId);
+        } finally {
+          void request('end_plugin_session', { sessionId: launch.activation.sessionId }).catch(() => {});
+        }
+      })();
       return;
     }
     void request('end_plugin_session', { sessionId: launch.activation.sessionId }).catch(() => {});
     if (error) setFailed(error);
-    else callbacks.current.onBack();
-  }, [disconnect, launch.activation.sessionId, launch.viewState, protocol]);
+    else callbacks.current.onBack(launch.activation.sessionId);
+  }, [detached, disconnect, launch.activation.sessionId, launch.viewState, protocol]);
 
   const respondError = useCallback((channel: MessagePort, id: string, error: unknown) => {
     if (closed.current) return;
@@ -173,12 +357,14 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
       });
       if (method === 'context.selectFiles' || method === 'context.selectImage') emit('host.context', result);
       if (!closed.current) channel.postMessage({ protocol, id, ok: true, result });
+      if (method.startsWith('window.') && method !== 'window.close') void refreshWindowState();
     } catch (error) {
       respondError(channel, id, error);
     }
-  }, [close, emit, launch, protocol, respondError, stateRequest]);
+  }, [close, emit, launch, protocol, refreshWindowState, respondError, stateRequest]);
 
   const onFrameLoad = useCallback(() => {
+    if (!closed.current && port.current && developmentReload) { void developmentReload(); return; }
     if (closed.current || port.current) return;
     const channel = new MessageChannel();
     const stateChannel = new MessageChannel();
@@ -194,9 +380,14 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
         if (!detached && !moving.current && !hostDialogOpen.current) close();
         return;
       }
+      if (message?.event === 'runtime.development-reload' && developmentReload) { void developmentReload(); return; }
+      if (message?.event === 'runtime.development-debug' && developmentDebug) { developmentDebug(); return; }
+      if (message?.event === 'runtime.restore-window-frame') { void restoreWindowFrame(); return; }
       if (message?.event === 'runtime.report' && message.payload && typeof message.payload === 'object') {
-        const { kind, name: errorName, source: sourceFile, line, column, level, argumentCount } = message.payload;
-        void request('record_plugin_diagnostic', { sessionId: launch.activation.sessionId, payload: { kind, name: errorName, source: sourceFile, line, column, level, argumentCount } }).catch(() => {});
+        const { kind, name: errorName, source: sourceFile, line, column, level, argumentCount, developmentMessage } = message.payload;
+        void request('record_plugin_diagnostic', { sessionId: launch.activation.sessionId, payload: { kind, name: errorName, source: sourceFile, line, column, level, argumentCount,
+          ...(launch.development && typeof developmentMessage === 'string' ? { developmentMessage: developmentMessage.slice(0, 4096) } : {}),
+        } }).catch(() => {});
         return;
       }
       if (!message || typeof message.id !== 'string') return;
@@ -207,15 +398,16 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
       else pending.reject(new Error(typeof message.error === 'string' ? message.error : '插件界面迁移失败。'));
     };
     stateChannel.port1.start();
-    frame.current?.contentWindow?.postMessage({ type: 'qtools:state-init', escapeToHost: !detached }, '*', [stateChannel.port2]);
+    frame.current?.contentWindow?.postMessage({ type: 'qtools:state-init', escapeToHost: !detached, restoreWindowFrame: detached, developmentConsole: Boolean(launch.development) }, '*', [stateChannel.port2]);
     frame.current?.contentWindow?.postMessage({ type: 'qtools:init', protocol }, '*', [channel.port2]);
     startupTimer.current = setTimeout(() => {
       if (!ready.current && !closed.current) close('插件启动超时，入口脚本没有完成与 Qtools 的连接。');
     }, 10_000);
-  }, [close, detached, handleRequest, launch.activation.sessionId, protocol]);
+  }, [close, detached, developmentReload, developmentDebug, handleRequest, launch.activation.sessionId, launch.development, protocol, restoreWindowFrame]);
 
   const detach = async () => {
     if (!ready.current || closed.current || moving.current) return;
+    dropController.current?.reset('moving');
     moving.current = true; setBusy(true);
     try {
       const viewState = await stateRequest('snapshot');
@@ -243,6 +435,7 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
   useEffect(() => {
     const dialogVisibilityChanged = (event: Event) => {
       hostDialogOpen.current = (event as CustomEvent<boolean>).detail === true;
+      if (hostDialogOpen.current) dropController.current?.reset('dialog');
       setDialogOpen(hostDialogOpen.current);
     };
     document.addEventListener('qtools:host-dialog-visibility', dialogVisibilityChanged);
@@ -267,12 +460,55 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
   useEvent<string>('plugin-transfer-cancelled', sessionId => {
     if (sessionId !== launch.activation.sessionId || closed.current) return;
     if (!ready.current && launch.viewState != null) {
-      closed.current = true; disconnect(); callbacks.current.onBack();
+      closed.current = true; disconnect(); callbacks.current.onBack(launch.activation.sessionId);
     } else if (moving.current) {
       moving.current = false; setBusy(false);
       callbacks.current.onError('插件窗口切换未完成，当前内容已保留，请重试。');
     }
   });
+
+  useEvent<DevUiRequest>('dev-ui-request', message => {
+    if (!devBinding || !ready.current || closed.current || !frame.current?.contentWindow
+      || launch.activation.sessionId !== devBinding.pluginSessionId
+      || message.generation !== devBinding.generation || message.viewId !== devBinding.viewId
+      || typeof message.requestId !== 'string' || !['inspect', 'action'].includes(message.method)) return;
+    try {
+      frame.current.contentWindow.postMessage({
+        type: 'qtools:dev-control',
+        requestId: message.requestId,
+        generation: message.generation,
+        viewId: message.viewId,
+        operation: message.method,
+        params: message.params && typeof message.params === 'object' ? message.params : {},
+      }, '*');
+    } catch (error) {
+      void request('dev_bridge_reply', {
+        requestId: message.requestId, generation: message.generation, viewId: message.viewId,
+        error: errorText(error),
+      }).catch(() => {});
+    }
+  });
+
+  useEffect(() => {
+    if (!devBinding) return;
+    const respond = (event: MessageEvent) => {
+      const message = event.data;
+      if (event.source !== frame.current?.contentWindow || !message || message.type !== 'qtools:dev-result'
+        || typeof message.requestId !== 'string' || message.generation !== devBinding.generation
+        || message.viewId !== devBinding.viewId || !/^[\w-]{1,80}$/.test(message.requestId)) return;
+      const result = message.error === undefined ? message.result : undefined;
+      const error = typeof message.error === 'string' ? message.error.slice(0, 512) : undefined;
+      void request('dev_bridge_reply', {
+        requestId: message.requestId,
+        generation: message.generation,
+        viewId: message.viewId,
+        result,
+        error,
+      }).catch(() => {});
+    };
+    window.addEventListener('message', respond);
+    return () => window.removeEventListener('message', respond);
+  }, [devBinding?.generation, devBinding?.viewId]);
 
   useEffect(() => {
     if (!headless) return;
@@ -299,8 +535,8 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
     };
   }, [disconnect, emit, launch.activation.sessionId, launch.viewState]);
 
-  return <section className={`plugin-view ${detached ? 'is-detached' : 'is-embedded'}`} aria-label={title}>
-    <header className="plugin-header" onMouseDown={event => {
+  return <section className={`plugin-view ${detached ? 'is-detached' : 'is-embedded'}${customFrame ? ' is-custom' : ''}`} aria-label={title}>
+    {!customFrame && <header className="plugin-header" onMouseDown={event => {
       const target = event.target;
       if (!desktop || event.button !== 0) return;
       if (target instanceof Element && target.closest('button, .window-controls')) return;
@@ -308,19 +544,22 @@ export function PluginView({ launch, detached = false, onBack, onError }: {
     }} onDragStart={event => { event.preventDefault(); }}>
       {!detached && <button className="icon-button" aria-label="返回搜索" title="返回搜索" disabled={busy} onClick={() => close()}><ArrowLeft size={18} /></button>}
       <PluginIcon icon={launch.runtime.icon} className="plugin-header-icon" size={17} /><strong>{title}</strong>
+      {launch.development && <span className="developer-badge">开发中</span>}
       <div className="plugin-header-actions">
+        {detached && !failed && launch.runtime.manifest.window?.frame === 'custom' && <button className="icon-button" aria-label="使用自绘标题栏" title="使用自绘标题栏" onClick={() => void changeWindowFrame('custom')}><PanelTop size={15} /></button>}
+        {launch.development && <><button className="icon-button" aria-label="重载开发插件" title="重载开发插件（Ctrl+R）" disabled={developmentRefreshing} onClick={() => void developmentReload?.()}><RefreshCw size={15} className={developmentRefreshing ? 'spin' : ''} /></button><button className="icon-button" aria-label="调试开发插件" title="调试开发插件（Ctrl+Shift+I）" onClick={developmentDebug}><Bug size={15} /></button></>}
         {!detached && !headless && <button type="button" className="icon-button detach-button" aria-label="独立窗口" title={busy ? '正在迁移到独立窗口…' : '独立窗口'} aria-busy={busy}
           onClick={() => void detach()} disabled={connecting || busy || Boolean(failed)}>
           <ArrowUpRight size={15} />
         </button>}
-        {detached && <WindowControls allowAlwaysOnTop onError={onError} />}
+        {detached && <WindowControls allowAlwaysOnTop nativeState={nativeState} maximizable={nativeState?.maximizable ?? launch.runtime.manifest.window?.maximizable ?? true} onError={onError} onStateChanged={() => { void refreshWindowState(); }} />}
       </div>
-    </header>
-    {failed ? <div className="plugin-failure" role="alert"><AlertTriangle size={21} /><strong>插件无法继续运行</strong><span>{failed}</span><button className="button small" onClick={onBack}>返回搜索</button></div>
+    </header>}
+    {failed ? <div className="plugin-failure" role="alert"><AlertTriangle size={21} /><strong>插件无法继续运行</strong><span>{failed}</span><button className="button small" onClick={() => onBack(launch.activation.sessionId)}>{detached ? '关闭窗口' : '返回搜索'}</button></div>
       : headless ? <div className="plugin-headless-view"><PluginRuntimePanel pluginId={launch.runtime.manifest.id} onError={onError} /><p>这个插件通过 Node 后台工作，没有需要显示的页面。</p></div> : <div className="plugin-frame-wrap">
         {connecting && <div className="plugin-loading"><LoaderCircle className="spin" size={20} /><span>正在启动 {title}…</span></div>}
         {busy && <div className="plugin-loading plugin-moving"><LoaderCircle className="spin" size={20} /><span>正在切换窗口…</span></div>}
-        <iframe ref={frame} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer" src={source} onLoad={onFrameLoad} inert={busy || dialogOpen} />
+        <iframe ref={frame} title={title} sandbox={launch.development?.mode === 'server' ? 'allow-scripts allow-same-origin' : 'allow-scripts'} referrerPolicy="no-referrer" src={source} onLoad={onFrameLoad} inert={busy || dialogOpen} />
       </div>}
   </section>;
 }

@@ -75,4 +75,15 @@ describe('plugin and launcher icons', () => {
     expect(container.querySelector('img')?.getAttribute('src')).toBe(firstIcon);
     expect(native.convertFileSrc).not.toHaveBeenCalled();
   });
+
+  it('retries a repaired shortcut icon at the same cache path when the host refreshes the entry', async () => {
+    const shortcut: Entry = { ...entry, id: 'custom:icons', kind: 'file', source: 'custom', target: { type: 'shell', path: 'C:\\Icons.exe' }, icon: 'C:\\cache\\shortcut.png' };
+    await act(async () => { root.render(<AppIcon entry={shortcut} />); });
+    await act(async () => { container.querySelector('img')!.dispatchEvent(new Event('error')); });
+    expect(container.querySelector('img')).toBeNull();
+    await act(async () => { root.render(<AppIcon entry={shortcut} />); });
+    expect(container.querySelector('img')).toBeNull();
+    await act(async () => { root.render(<AppIcon entry={{ ...shortcut }} />); });
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(`asset://localhost/${encodeURIComponent(shortcut.icon!)}`);
+  });
 });

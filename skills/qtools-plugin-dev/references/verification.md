@@ -1,8 +1,8 @@
 # 验证与交付
 
-运行插件真实业务测试，随后 build、validate、pack、validate 归档并计算 SHA-256。按 [工具链](tooling-and-manifest.md) 安装到项目的 CLI，使用本地 npm scripts；校验显式传目标 `--host-version`，0.4.1 不是 CLI 默认值。validate 只读；同字节源码重复打包应得到同一哈希。仅在构建机安装依赖/执行构建，终端用户安装不执行 npm install。
+运行插件真实业务测试，随后 build、validate、pack、validate 归档并计算 SHA-256。按 [工具链](tooling-and-manifest.md) 安装到项目的 CLI，使用本地 npm scripts；校验显式传目标 `--host-version`，当前 CLI 默认值为 0.4.2，其他目标版本应显式指定。validate 只读；同字节源码重复打包应得到同一哈希。仅在构建机安装依赖/执行构建，终端用户安装不执行 npm install。
 
-在插件目录可运行 `npm test`、`npm run build`、`npm run validate`、`npm run pack`，随后 `node ./node_modules/qtools-plugin/bin/qtools-plugin.mjs validate ./dev.example.my-plugin-0.1.0.qplugin --host-version 0.4.1`。项目名/输出以实际清单与 pack 脚本为准；模板测试只校验清单，新增业务必须测试实际输入输出。纯 Node 项目没有 UI，不把 dev 预览当成后台联调。
+在插件目录可运行 `npm test`、`npm run build`、`npm run validate`、`npm run pack`，随后 `node ./node_modules/qtools-plugin/bin/qtools-plugin.mjs validate ./dev.example.my-plugin-0.1.0.qplugin --host-version 0.4.2`。项目名/输出以实际清单与 pack 脚本为准；模板测试只校验清单，新增业务必须测试实际输入输出。纯 Node 项目没有 UI，不把 dev 预览当成后台联调。
 
 UI 模拟可验证布局、消息路由与业务逻辑，不能替代真实 Windows 宿主。按插件实际能力验证安装、启动、ESM/CJS、生产 npm、fs 流、子进程、原生模块、系统通知、对话框、保存、关闭UI后后台继续、停用/更新/卸载清理、崩溃隔离和数据兼容。缺少能力声明的调用仍应执行，并在面板显示为未声明使用。
 
@@ -18,6 +18,18 @@ UI 模拟可验证布局、消息路由与业务逻辑，不能替代真实 Wind
 
 使用 context.selectPaths 的插件应在真实宿主验证文件/目录单选、多选、用户取消返回 null，以及 UI/Node 得到的真实路径可用于预期业务。验证 AbortSignal、超时与会话结束后不再使用过期选择结果；selectFiles/selectImage 的文件引用合同保持兼容。SDK mock 和单元测试不证明原生选择器已弹出。
 
+使用窗口与原生拖放的插件，真实宿主验证可选 host/custom 两种标题栏、嵌入时保留宿主控件、独立窗拖动/八向缩放/窗口按钮、恢复宿主外框、透明背景与状态迁移。拖放覆盖内容边界和业务子区域、取消、暂停/弹窗/刷新后的清理、多文件/目录/空文件/大文件及逐项错误。对比 getBoundingClientRect 与事件 CSS 坐标，覆盖 100/125/150/200% DPI、混合 DPI 跨屏及负屏幕坐标；停靠调试器的已知坐标限制单列记录。未实测的 DPI 或虚拟文件范围如实写明，不把注入事件当成原生拖放证据。
+
 使用隔离测试数据目录，只停止自己启动的测试进程并恢复测试改变的剪贴板。升级递增插件软件版本；data.version 是持久数据格式，兼容列表必须有真实迁移测试。UI state.register.version 是独立合同。
+
+当前开发宿主先在「设置 → 开发者」导入源码并点击「运行插件」，UI 应出现在主搜索窗口。项目卡片下方的设置可以展开和收起，运行界面右上角可重载、调试或切换「独立窗口」。验证窗口迁移时检查 `state.register` 恢复编辑状态，并重新读取当前视图；Node 项目通过项目日志观察后台。
+
+验证同 ID 共存时，先在专用测试宿主安装正式包并写入可辨认数据，再导入原 ID 的源码及其另一目录副本。检查三个实例分别运行：开发搜索有标记，项目卡片展示同一源码 ID 和不同开发运行 ID，SDK KV、Node `dataPath`、窗口状态互不覆盖。多个开发登记、数据与独立窗口可以共存，同一宿主的 CLI 通道关联当前联调项目；依次在开发者中心运行两个源码项目，切换后用对应目录的 `--project` 重新读取状态，验证能连接当前项目，另一目录不会串连。热刷新、停止或移除某个开发项目后检查正式插件和另一开发项目的数据及会话仍在；再次导入原路径可继续其开发数据。对比导入运行前后磁盘清单的字节及最终归档 ID，避免把派生 ID 写进源码或发行包。
+
+若交付涉及旧开发登记升级，验证来源 hash 匹配才复制旧 KV、Node 文件与窗口状态，源仍在、已有目标不覆盖，正式记录不匹配时保持不动；迁移失败应保留可重试的原登记与数据。凭据需按新身份重新配置。不要把这些宿主管理数据检查称为 Node 任意文件、浏览器持久存储或外部服务已经隔离；本期未提供正式数据快照。
+
+CLI 0.6.0 可用 `qtools-plugin dev . --host --watch --json` 连接已有真实宿主会话，再用 `session status/run/logs/inspect/action/screenshot/stop` 联调。它不会启动另一个宿主；无会话时先从开发者中心运行。`project.loaded` 表示项目已挂载，运行命令后等待对应 `view.ready` / `runtime.ready`，后续操作绑定当前 generation 和 `viewId`。
+
+源码会话由宿主监听：静态源码保存、清单或后台变更会建立新会话并重新激活当前命令及输入，应验证副作用不会意外重复；框架 HMR 通常保留会话。内部旧快照会话由 CLI 构建，失败保留上一成功代次，更新成功后不自动重放命令。不要把两种 watch 行为混为一谈。
 
 交付可维护源码和无本机绝对路径的脚本、README、包路径、版本、SHA-256、最低宿主版本、能力说明和实际验证结果。准确列出未验证范围；不把浏览器mock、dev --once 或类型校验称为桌面验收。

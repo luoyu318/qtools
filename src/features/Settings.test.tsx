@@ -88,6 +88,16 @@ describe('Settings shortcut drag integration', () => {
     expect(labels).toContain('插件管理');
   });
 
+  it('opens general settings without querying a separate developer instance', async () => {
+    await render();
+
+    expect(api.request).not.toHaveBeenCalledWith('dev_status');
+    expect(container.querySelector('.settings-sidebar button.active')?.textContent?.trim()).toBe('通用');
+    expect(container.querySelector('.developer-workspace')).toBeNull();
+    expect(api.subscribe.mock.calls.some(([event]) => event === 'dev-command-launch')).toBe(false);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it('opens the fixed Gitee project repository from the About page', async () => {
     api.request.mockImplementation(async (command: string) => {
       if (command === 'list_entries') return [];
