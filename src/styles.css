@@ -25,7 +25,10 @@
 .desktop-window-frame .settings-shell,.desktop-window-frame .plugin-view.is-detached{height:100%}
 .desktop-window-frame.is-maximized,.desktop-window-frame.is-custom{border-radius:0}
 .desktop-window-frame.is-native-shadow{border-radius:0}
+.desktop-window-frame.is-custom-shadow-frame{width:calc(100% - 32px);height:calc(100vh - 32px);margin:16px auto;border-radius:12px;box-shadow:0 10px 32px #0003}
+.desktop-window-frame.is-custom-shadow-frame.is-maximized{width:100%;height:100vh;margin:0;border-radius:0;box-shadow:none}
 .launcher.is-native-shadow-frame{border:0;border-radius:0}
+.launcher.is-custom-shadow-frame{width:calc(100% - 32px);height:calc(100vh - 32px);margin:16px auto;border:1px solid var(--border);border-radius:12px;box-shadow:0 10px 32px #0003}
 .search-header{user-select:none}
 .search-input{user-select:text}
 .super-panel-chip{display:flex;align-items:center;gap:6px;flex:0 1 auto;width:max-content;min-width:0;max-width:20%;height:34px;padding:0 8px;border:1px dashed var(--muted);border-radius:6px;color:var(--text);background:transparent}

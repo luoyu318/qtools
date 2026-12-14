@@ -53,6 +53,7 @@ export function SettingsView({ bootstrap, notify, onBack }: {
   const [dropModalOpen, setDropModalOpen] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ state: 'idle', currentVersion: bootstrap.version, checkedAt: null, error: null });
   const [updateBusy, setUpdateBusy] = useState(false);
+  const [installRequested, setInstallRequested] = useState(false);
   const loadEntries = () => request<Entry[]>('list_entries').then(setEntries).catch(error => notify(errorText(error)));
   useEffect(() => { void loadEntries(); }, []);
   useEvent('entries-changed', () => { void loadEntries(); });
@@ -62,7 +63,10 @@ export function SettingsView({ bootstrap, notify, onBack }: {
     if (!prefs.fileSearchEnabled) setFileSearchStatus({ state: 'disabled', message: null });
     else setFileSearchStatus(current => current?.state === 'disabled' ? null : current);
   });
-  useEvent<UpdateStatus>('update-status', setUpdateStatus);
+  useEvent<UpdateStatus>('update-status', next => {
+    setUpdateStatus(next);
+    if (next.state === 'failed' || next.state === 'recovery-required') setInstallRequested(false);
+  });
   useEffect(() => {
     if (!desktop || page !== 'about') return;
     void request<UpdateStatus>('get_update_status').then(setUpdateStatus).catch(error => notify(errorText(error)));
@@ -111,12 +115,26 @@ export function SettingsView({ bootstrap, notify, onBack }: {
     finally { setBusy(false); }
   };
   const update = async (command: string, args: Record<string, unknown> = {}) => {
+    const installing = command === 'install_update';
+    setInstallRequested(false);
     setUpdateBusy(true);
     try {
+      if (installing) {
+        await request<void>(command, args);
+        setInstallRequested(true);
+        return;
+      }
       const next = await request<UpdateStatus>(command, args);
       setUpdateStatus(next);
       if (command === 'check_for_updates' && next.state === 'available') notify(`发现 Qtools ${next.availableVersion || ''} 更新`);
-    } catch (error) { notify(errorText(error)); }
+    } catch (error) {
+      const message = errorText(error);
+      if (installing) {
+        setInstallRequested(false);
+        setUpdateStatus(current => ({ ...current, state: 'failed', error: message }));
+      }
+      notify(message);
+    }
     finally { setUpdateBusy(false); }
   };
   const current = pages.find(item => item.id === page)!;
@@ -243,7 +261,8 @@ export function SettingsView({ bootstrap, notify, onBack }: {
           {updateStatus.error && <div className="notice error">{updateStatus.error}</div>}
           {updateStatus.state === 'available' && <div className="update-available"><div><strong>Qtools {updateStatus.availableVersion}</strong><span>{updateStatus.bytes ? `${Math.round(updateStatus.bytes / 1024 / 1024)} MB` : '可用更新'}{updateStatus.notes ? ` · ${updateStatus.notes}` : ''}</span></div><div className="update-panel-actions"><button className="button primary small" disabled={updateBusy} onClick={() => void update('download_update')}><LoaderCircle size={13} className={updateBusy ? 'spin' : ''} />下载更新</button><button className="button small" onClick={() => void update('ignore_update', { version: updateStatus.availableVersion })}>忽略</button></div></div>}
           {updateStatus.state === 'downloading' && <div className="notice">正在下载更新… {updateStatus.downloadedBytes && updateStatus.bytes ? `${Math.round(updateStatus.downloadedBytes / updateStatus.bytes * 100)}%` : ''}<button className="button small" onClick={() => void update('cancel_update')}>取消</button></div>}
-          {updateStatus.state === 'ready' && <div className="update-available"><div><strong>更新包已验证</strong><span>退出并重启后完成更新。</span></div><button className="button primary small" disabled={updateBusy} onClick={() => void update('install_update')}>重启并更新</button></div>}
+          {updateStatus.state === 'ready' && <div className="update-available"><div><strong>更新包已验证</strong><span>退出并重启后完成更新。</span></div><button className="button primary small" disabled={updateBusy || installRequested} onClick={() => void update('install_update')}>{updateBusy ? '正在启动…' : installRequested ? '更新已启动' : '重启并更新'}</button></div>}
+          {(updateStatus.state === 'preparing' || updateStatus.state === 'applying' || installRequested) && <div className="notice" role="status">{updateStatus.state === 'preparing' ? '正在准备更新并安全关闭插件…' : installRequested ? '更新已启动，Qtools 将退出并完成更新。' : '正在应用更新并重启 Qtools…'}</div>}
           {!desktop && <div className="helper">浏览器预览不会连接远程更新源，请使用桌面版测试。</div>}
         </section>
         <Row title="退出 Qtools" description="退出后全局快捷键和托盘入口将停止工作。"><button className="button small" onClick={() => void request('quit').catch(error => notify(errorText(error)))}>退出<ChevronRight size={14} /></button></Row>

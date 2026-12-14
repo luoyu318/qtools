@@ -94,6 +94,8 @@ public static class QtoolsShadowEvidence {
         public string foregroundBefore, foregroundAfter;
         public bool targetVisibilityRestored, targetPositionRestored, backdropRemoved;
         public List<Band> exteriorBands = new List<Band>();
+        public Dictionary<string, double> clientEdgeDarkening = new Dictionary<string, double>();
+        public Dictionary<string, double> clientInnerEdgeDarkening = new Dictionary<string, double>();
         public List<string> notes = new List<string>();
     }
 
@@ -157,6 +159,28 @@ public static class QtoolsShadowEvidence {
     static double ChannelDifference(Color first, Color second) {
         return (Math.Abs(first.R - second.R) + Math.Abs(first.G - second.G) + Math.Abs(first.B - second.B)) / 3.0;
     }
+    static double MeanEdgeDarkening(Bitmap image, int startX, int startY, int length, int stepX, int stepY) {
+        int corner = length / 5;
+        double darkening = 0;
+        for (int along = corner; along < length - corner; along++) {
+            int column = startX + (stepX == 0 ? along : 0);
+            int row = startY + (stepY == 0 ? along : 0);
+            darkening += Luminance(image.GetPixel(column + stepX, row + stepY)) - Luminance(image.GetPixel(column, row));
+        }
+        return darkening / (length - 2 * corner);
+    }
+    static void AddClientEdges(Evidence evidence, Bitmap image) {
+        Rect client = evidence.clientScreen;
+        int left = client.left - evidence.captureRoi.left, top = client.top - evidence.captureRoi.top;
+        evidence.clientEdgeDarkening["left"] = MeanEdgeDarkening(image, left - 1, top, client.height, -1, 0);
+        evidence.clientEdgeDarkening["right"] = MeanEdgeDarkening(image, left + client.width, top, client.height, 1, 0);
+        evidence.clientEdgeDarkening["top"] = MeanEdgeDarkening(image, left, top - 1, client.width, 0, -1);
+        evidence.clientEdgeDarkening["bottom"] = MeanEdgeDarkening(image, left, top + client.height, client.width, 0, 1);
+        evidence.clientInnerEdgeDarkening["left"] = MeanEdgeDarkening(image, left, top, client.height, 1, 0);
+        evidence.clientInnerEdgeDarkening["right"] = MeanEdgeDarkening(image, left + client.width - 1, top, client.height, -1, 0);
+        evidence.clientInnerEdgeDarkening["top"] = MeanEdgeDarkening(image, left, top, client.width, 0, 1);
+        evidence.clientInnerEdgeDarkening["bottom"] = MeanEdgeDarkening(image, left, top + client.height - 1, client.width, 0, -1);
+    }
     static void AddBands(Evidence evidence, Bitmap before, Bitmap beforeRepeat, Bitmap after, Bitmap afterRepeat) {
         int[] limits = new int[] { 1, 3, 7, 15, 31, evidence.padding + 1 };
         string[] edges = new string[] { "left", "top", "right", "bottom" };
@@ -218,6 +242,7 @@ public static class QtoolsShadowEvidence {
         value.notes.Add("Only the target-window ROI is copied from the display. No mouse, keyboard or foreground-activation APIs are used.");
         value.notes.Add("The native outer/client/DWM rectangles and CDP screenshots cannot by themselves prove compositor shadow pixels.");
         value.notes.Add("Bands exclude corners and report signed luminance darkening plus capture repeatability; no numeric threshold is treated as an acceptance pass.");
+        value.notes.Add("Client edge darkening measures mean luminance at the second pixel minus the first, separately outside and inside the client, excluding corners. A positive spike suggests a dark 1px border.");
         value.notes.Add("Difference image amplifies darkening in green and lightening in red by six times; the window body is included for alignment only.");
         IntPtr target = new IntPtr(selectedHandle);
         Backdrop backdrop = null;
@@ -298,6 +323,7 @@ public static class QtoolsShadowEvidence {
             before.Save(value.beforeImage, ImageFormat.Png);
             after.Save(value.afterImage, ImageFormat.Png);
             using (var difference = Difference(before, after)) difference.Save(value.differenceImage, ImageFormat.Png);
+            AddClientEdges(value, after);
             AddBands(value, before, beforeRepeat, after, afterRepeat);
             value.captureSucceeded = true;
             value.status = "captured; inspect exterior bands and repeatability, not a pass/fail claim";

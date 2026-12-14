@@ -39,7 +39,7 @@ const result = {
   passed: false, executable, runRoot, artifacts, startedAt: new Date().toISOString(),
   nativeInputSkipped: skipNativeInput,
   nativeInput: skipNativeInput ? 'Skipped by --skip-native-input; no native OLE drops or physical mouse gestures are sent.' : 'Windows WinForms FileDrop/OLE through shortcut-drop-native-fixture.ps1',
-  checks, skippedChecks, screenshots: [], hostPids: [], nativeDrops: [], nativeWindowGestures: [], windowGeometry: [], nativeWindowGeometry: [], nativeShadows: [],
+  checks, skippedChecks, screenshots: [], hostPids: [], nativeDrops: [], nativeWindowGestures: [], windowGeometry: [], shadowModes: [], nativeWindowGeometry: [], nativeShadows: [],
   coverageLimits: [
     'Only the display scale and monitor used by this run are exercised; no cross-monitor or mixed-DPI claim.',
     'DOM edge checks use WebView client bounds; native outer/client/frame rectangles are collected separately for only the owned host process without asserting platform-specific non-client insets.',
@@ -192,7 +192,7 @@ async function screenshot(name, current = owner || launcher) {
   const output = path.join(artifacts, name);
   fs.writeFileSync(output, Buffer.from(image.data, 'base64')); result.screenshots.push(output); return output;
 }
-async function assertClientEdges(page, selector, name) {
+async function assertClientEdges(page, selector, name, expectedGap = 0) {
   const geometry = await waitFor(async () => {
     const measured = await page.evaluate(`(() => {
       const surface = document.querySelector(${quote(selector)});
@@ -208,12 +208,66 @@ async function assertClientEdges(page, selector, name) {
     assert(measured, `${name} surface is missing.`);
     assert(measured.bounds.width > 0 && measured.bounds.height > 0, `${name} surface has no visible area.`);
     for (const [edge, gap] of Object.entries(measured.edges)) {
-      // The embedded plugin sits inside the launcher's 1 CSS px border.
-      assert(Math.abs(gap) <= 1.01, `${name} ${edge} edge is ${gap} CSS px from the WebView client edge: ${JSON.stringify(measured)}`);
+      assert(Math.abs(gap - expectedGap) <= 1.01, `${name} ${edge} edge should be ${expectedGap} CSS px from the WebView client edge: ${JSON.stringify(measured)}`);
     }
     return measured;
   }, `${name} did not fill the WebView client area`, 10_000);
   result.windowGeometry.push({ name, selector, ...geometry });
+  return geometry;
+}
+async function assertShadowFrame(page, selector, name, expected = process.env.QTOOLS_TEST_CSS_SHADOW_FALLBACK === '1' ? 'shadow' : 'native') {
+  const geometry = await waitFor(async () => page.evaluate(`(() => {
+    const surface = document.querySelector(${quote(selector)});
+    if (!surface || !surface.getClientRects().length) return null;
+    const bounds = surface.getBoundingClientRect(), style = getComputedStyle(surface);
+    const classes = surface.classList;
+    const native = classes.contains('is-native-shadow') || classes.contains('is-native-shadow-frame');
+    const fallback = classes.contains('is-custom-shadow-frame');
+    const maximized = classes.contains('is-maximized');
+    const mode = native ? 'native' : fallback || style.boxShadow !== 'none' ? 'css-fallback' : 'none';
+    return {
+      mode, maximized, className: surface.className,
+      viewport: { width: innerWidth, height: innerHeight, scale: devicePixelRatio },
+      bounds: { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom, width: bounds.width, height: bounds.height },
+      edges: { left: bounds.left, top: bounds.top, right: innerWidth - bounds.right, bottom: innerHeight - bounds.bottom },
+      borderRadius: style.borderRadius, boxShadow: style.boxShadow,
+    };
+  })()`).then(value => {
+    if (!value) return null;
+    if (value.mode === 'css-fallback' && !value.maximized && expected !== 'none'
+      && Object.values(value.edges).some(gap => Math.abs(gap - 16) > 1.01)) return null;
+    return value;
+  }), `${name} did not settle into its expected shadow frame`, 10_000);
+  result.windowGeometry.push({ name, selector, ...geometry });
+  result.shadowModes.push({ name, mode: geometry.mode, maximized: geometry.maximized, boxShadow: geometry.boxShadow, edges: geometry.edges });
+  assert(geometry.bounds.width > 0 && geometry.bounds.height > 0, `${name} surface has no visible area.`);
+  const tolerance = 1.01;
+  const assertEdges = expectedGap => {
+    for (const [edge, gap] of Object.entries(geometry.edges)) {
+      assert(Math.abs(gap - expectedGap) <= tolerance, `${name} ${edge} edge should be ${expectedGap} CSS px in ${geometry.mode} mode: ${JSON.stringify(geometry)}`);
+    }
+  };
+  if (expected === 'none') {
+    assert.equal(geometry.mode, 'none', `${name} explicitly disables native and CSS shadows.`);
+    assertEdges(0);
+    assert.equal(geometry.boxShadow, 'none', `${name} unexpectedly draws a CSS shadow.`);
+  } else if (expected === 'native') {
+    assert.equal(geometry.mode, 'native', `${name} must use the Windows native shadow instead of CSS: ${JSON.stringify(geometry)}`);
+    assertEdges(0);
+    assert.equal(geometry.boxShadow, 'none', `${name} native shadow must stay outside the WebView client area.`);
+  } else {
+    assert(['native', 'css-fallback'].includes(geometry.mode), `${name} must use a native shadow or CSS fallback: ${JSON.stringify(geometry)}`);
+    if (geometry.mode === 'native') {
+      assertEdges(0);
+      assert.equal(geometry.boxShadow, 'none', `${name} native shadow must stay outside the WebView client area.`);
+    } else if (geometry.maximized) {
+      assertEdges(0);
+      assert.equal(geometry.boxShadow, 'none', `${name} maximized fallback must fill the client area without a CSS shadow.`);
+    } else {
+      assertEdges(16);
+      assert.notEqual(geometry.boxShadow, 'none', `${name} CSS fallback must draw a visible shadow.`);
+    }
+  }
   return geometry;
 }
 function sampleNativeWindowGeometry(name) {
@@ -342,6 +396,14 @@ function sampleNativeShadow(name, measured, predicate) {
   assert(evidence.captureSucceeded && evidence.targetVisibilityRestored && evidence.targetPositionRestored && evidence.backdropRemoved, 'Shadow evidence or window restoration did not complete.');
   result.nativeShadows.push({ name, outputDirectory, ...evidence });
   saveJson('result.json', result);
+  const maxEdgeDarkening = 40;
+  for (const [side, readings] of [['outer', evidence.clientEdgeDarkening], ['inner', evidence.clientInnerEdgeDarkening]]) {
+    for (const edge of ['left', 'right', 'bottom', 'top']) {
+      const darkening = readings[edge];
+      assert(Number.isFinite(darkening) && darkening <= maxEdgeDarkening,
+        `${name} ${side} ${edge} edge shows a possible 1px border. Mean darkening ${darkening}, limit ${maxEdgeDarkening}. See ${evidence.afterImage}`);
+    }
+  }
   alive();
   return evidence;
 }
@@ -358,35 +420,37 @@ async function importProject(root, manifest) {
 }
 async function runProject(manifest) {
   await clickLabel(settings, `运行 ${manifest.name}`); owner = launcher;
-  await waitFor(() => pluginEvaluate('document.querySelector("#status")?.textContent.includes("已就绪")'), `Plugin did not become ready: ${manifest.name}`);
-  await installObservations();
+  await installObservations(`Plugin did not become ready: ${manifest.name}`);
 }
-async function installObservations() {
-  return pluginEvaluate(`(() => {
+async function installObservations(message) {
+  const expectedMode = owner === launcher ? 'embedded' : 'detached';
+  return waitFor(() => pluginEvaluate(`(() => {
+    if (typeof qtools === 'undefined' || !document.querySelector('#status')?.textContent.includes('已就绪')) return null;
+    if (windowState?.mode !== ${quote(expectedMode)}) return null;
     if (window.__windowDropAcceptance) return window.__windowDropAcceptance.token;
-    const log = window.__windowDropAcceptance = {token:crypto.randomUUID(), events:[], requests:[], states:[]};
-    const original = MessagePort.prototype.postMessage;
-    MessagePort.prototype.postMessage = function(message, ...rest) {
-      if (message && typeof message.method === 'string') log.requests.push({method:message.method, params:message.params});
-      return original.call(this, message, ...rest);
-    };
+    const log = {token:crypto.randomUUID(), events:[], requests:[], states:[]};
     qtools.ui.onFileDragDrop(event => {
       const bounds = document.querySelector('#chat').getBoundingClientRect();
       log.events.push({event, hintVisible:!document.querySelector('#drop-hint').hidden, bounds:{left:bounds.left,top:bounds.top,right:bounds.right,bottom:bounds.bottom}});
       if(log.events.length > 256) log.events.shift();
     });
     qtools.window.onStateChanged(state => {log.states.push(state); if(log.states.length>128)log.states.shift();});
+    const original = MessagePort.prototype.postMessage;
+    MessagePort.prototype.postMessage = function(message, ...rest) {
+      if (message && typeof message.method === 'string') log.requests.push({method:message.method, params:message.params});
+      return original.call(this, message, ...rest);
+    };
+    window.__windowDropAcceptance = log;
     return log.token;
-  })()`);
+  })()`), message);
 }
 async function detached() {
   const sessionId = await pluginEvaluate('qtools.activation.sessionId');
   await clickLabel(launcher, '独立窗口');
   owner = await pageMatching(target => target.url.includes(`?pluginSession=${sessionId}`));
-  await waitFor(() => pluginEvaluate('document.querySelector("#status")?.textContent.includes("已就绪")'), 'Detached plugin did not become ready');
-  await installObservations();
-  assert.equal(await pluginEvaluate('qtools.activation.sessionId'), sessionId, 'Migration replaced the plugin session.');
   await waitFor(() => launcher.evaluate('Boolean(document.querySelector(".search-input")) && !document.querySelector(".plugin-view")'), 'Embedded view was not released after migration');
+  await installObservations('Detached plugin did not become ready');
+  assert.equal(await pluginEvaluate('qtools.activation.sessionId'), sessionId, 'Migration replaced the plugin session.');
   return { sessionId, targetId: owner.id, state: await pluginEvaluate('qtools.window.getState()') };
 }
 function spawnTracked(file, commandArgs, options) {
@@ -604,11 +668,11 @@ async function main() {
       customProject.registration=await importProject(customProject.root,customProject.manifest);
       return {hostPid:host.pid,hostProject:hostProject.registration.id,customProject:customProject.registration.id};
     });
-    await step('launcher and settings surfaces meet every WebView client edge',async()=>{
+    await step('launcher and settings use native shadows without CSS gutters',async()=>{
       await launcher.invoke('show_main');
       const geometry={
-        launcher:await assertClientEdges(launcher,'.launcher','ordinary launcher'),
-        settings:await assertClientEdges(settings,'.desktop-window-frame','settings host frame'),
+        launcher:await assertShadowFrame(launcher,'.launcher','ordinary launcher'),
+        settings:await assertShadowFrame(settings,'.desktop-window-frame','settings host frame'),
         native:sampleNativeWindowGeometry('ordinary launcher and settings'),
       };
       assert(geometry.native.windows.some(window=>window.title==='Qtools'&&window.clientScreen.width>0),'The ordinary launcher was not included in the native measurement.');
@@ -631,7 +695,8 @@ async function main() {
       await runProject(hostProject.manifest);
       const capabilities=await pluginEvaluate('qtools.capabilities()');
       assert(capabilities.methods.includes('window.getState'));assert(capabilities.events.includes('host.fileDragDrop'));assert(capabilities.events.includes('host.windowStateChanged'));
-      const geometry={launcher:await assertClientEdges(launcher,'.launcher','embedded launcher'),plugin:await assertClientEdges(launcher,'.plugin-view.is-embedded','embedded plugin')};
+      const launcherGeometry=await assertShadowFrame(launcher,'.launcher','embedded launcher');
+      const geometry={launcher:launcherGeometry,plugin:await assertClientEdges(launcher,'.plugin-view.is-embedded','embedded plugin',launcherGeometry.mode==='css-fallback'?16:0)};
       await screenshot('01-host-embedded.png');return {capabilities,geometry,...await checkEmbeddedMutations()};
     });
     await step('omitting window configuration selects the default host title bar after migration',async()=>{
@@ -640,7 +705,8 @@ async function main() {
       assert.equal(await owner.evaluate('Boolean(document.querySelector(".plugin-header .window-controls"))'),true);
       assert.equal(await pluginEvaluate('document.querySelector("#titlebar").hidden'),true);
       assert.equal(await owner.evaluate('Boolean(document.querySelector("button[aria-label=使用自绘标题栏]"))'),false);
-      const geometry={frame:await assertClientEdges(owner,'.desktop-window-frame','default independent host frame'),plugin:await assertClientEdges(owner,'.plugin-view.is-detached','default independent plugin')};
+      const frameGeometry=await assertShadowFrame(owner,'.desktop-window-frame','default independent host frame');
+      const geometry={frame:frameGeometry,plugin:await assertClientEdges(owner,'.plugin-view.is-detached','default independent plugin',frameGeometry.mode==='css-fallback'?16:0)};
       await screenshot('02-host-detached.png');
       if(skipNativeInput){
         skipCheck('default host title-bar independent view receives a real native file drop','--skip-native-input skips only the native-drop subcheck; default host migration, title-bar rendering and close still execute.');
@@ -650,12 +716,12 @@ async function main() {
       }
       await clickLabel(owner,'最大化');
       await waitFor(()=>pluginEvaluate('qtools.window.getState().then(state=>state.maximized)'),'Default host frame did not maximize');
-      geometry.maximizedFrame=await assertClientEdges(owner,'.desktop-window-frame','maximized independent host frame');
+      geometry.maximizedFrame=await assertShadowFrame(owner,'.desktop-window-frame','maximized independent host frame');
       geometry.maximizedPlugin=await assertClientEdges(owner,'.plugin-view.is-detached','maximized independent host plugin');
       await clickLabel(owner,'还原');
       await waitFor(()=>pluginEvaluate('qtools.window.getState().then(state=>!state.maximized)'),'Default host frame did not restore');
-      geometry.restoredFrame=await assertClientEdges(owner,'.desktop-window-frame','restored independent host frame');
-      geometry.restoredPlugin=await assertClientEdges(owner,'.plugin-view.is-detached','restored independent host plugin');
+      geometry.restoredFrame=await assertShadowFrame(owner,'.desktop-window-frame','restored independent host frame');
+      geometry.restoredPlugin=await assertClientEdges(owner,'.plugin-view.is-detached','restored independent host plugin',geometry.restoredFrame.mode==='css-fallback'?16:0);
       geometry.native=sampleNativeWindowGeometry('restored default independent host window');
       sampleNativeShadow('default-plugin',geometry.native,window=>window.title===migrated.state.title||window.title.includes('Window drop host acceptance'));
       await closeDetached();return {...migrated,geometry};
@@ -681,12 +747,12 @@ async function main() {
     });
     await step('custom-frame migration preserves the plugin session and registered list state',async()=>{
       const before=await pluginEvaluate('({sessionId:qtools.activation.sessionId,entries:entries.slice()})');
-      const migrated=await detached();assert.equal(migrated.state.frame,'custom');assert.equal(migrated.sessionId,before.sessionId);
+      const migrated=await detached();assert.equal(migrated.state.frame,'custom');assert.equal(migrated.state.shadow,false,'The explicit shadow:false manifest option must remain disabled.');assert.equal(migrated.sessionId,before.sessionId);
       assert.deepEqual(await pluginEvaluate('entries'),before.entries);
       assert.equal(await owner.evaluate('Boolean(document.querySelector(".plugin-header"))'),false);
       assert.equal(await pluginEvaluate('document.querySelector("#titlebar").hidden'),false);
       assert.equal(await pluginEvaluate('document.querySelectorAll(".resize-edge").length'),8);
-      const geometry={frame:await assertClientEdges(owner,'.desktop-window-frame','custom independent frame'),plugin:await assertClientEdges(owner,'.plugin-view.is-detached','custom independent plugin')};
+      const geometry={frame:await assertShadowFrame(owner,'.desktop-window-frame','custom independent frame','none'),plugin:await assertClientEdges(owner,'.plugin-view.is-detached','custom independent plugin')};
       await screenshot('08-custom-detached.png');return {before,migrated,geometry};
     });
     await nativeInputStep('custom independent view receives a second real native file drop',async()=>{
@@ -703,13 +769,13 @@ async function main() {
       await waitFor(()=>pluginEvaluate('qtools.window.getState().then(state=>state.frame==="host")'),'Recovery shortcut did not restore host frame');
       await waitFor(()=>owner.evaluate('Boolean(document.querySelector(".plugin-header .window-controls"))'),'Recovered host title bar did not render');
       await waitFor(()=>pluginEvaluate('document.querySelector("#titlebar").hidden'),'Plugin title bar did not hide in recovered host mode');await screenshot('11-recovered-host-frame.png');
-      const geometry={recoveredHost:await assertClientEdges(owner,'.desktop-window-frame','recovered host frame')};
+      const geometry={recoveredHost:await assertShadowFrame(owner,'.desktop-window-frame','recovered host frame','none')};
       await clickLabel(owner,'使用自绘标题栏');
       await waitFor(()=>pluginEvaluate('qtools.window.getState().then(state=>state.frame==="custom")'),'Host action did not restore custom frame');
       await waitFor(()=>pluginEvaluate('!document.querySelector("#titlebar").hidden'),'Custom title bar did not return');
       assert.deepEqual(await pluginEvaluate('({token:window.__windowDropAcceptance.token,sessionId:qtools.activation.sessionId,entries:entries.slice()})'),before);
       assert.equal(await owner.evaluate('document.querySelector(".plugin-frame-wrap iframe").src'),source);
-      geometry.restoredCustom=await assertClientEdges(owner,'.desktop-window-frame','custom frame after recovery');
+      geometry.restoredCustom=await assertShadowFrame(owner,'.desktop-window-frame','custom frame after recovery','none');
       await screenshot('12-custom-restored.png');return {iframePreserved:true,sessionId:before.sessionId,geometry};
     });
     await step('custom controls update native pin, maximize, restore and constrained size state',async()=>{
@@ -721,10 +787,10 @@ async function main() {
       await pluginEvaluate('document.querySelector("#maximize").click();true');
       await waitFor(()=>pluginEvaluate('qtools.window.getState().then(state=>state.maximized)'),'Maximize button did not maximize');
       await waitFor(()=>pluginEvaluate('document.body.classList.contains("is-maximized")'),'State event did not update maximize UI');
-      const geometry={maximized:await assertClientEdges(owner,'.desktop-window-frame','maximized custom frame')};
+      const geometry={maximized:await assertShadowFrame(owner,'.desktop-window-frame','maximized custom frame','none')};
       await screenshot('13-maximized.png');await pluginEvaluate('document.querySelector("#maximize").click();true');
       await waitFor(()=>pluginEvaluate('qtools.window.getState().then(state=>!state.maximized)'),'Restore button did not restore');
-      geometry.restored=await assertClientEdges(owner,'.desktop-window-frame','restored custom frame');
+      geometry.restored=await assertShadowFrame(owner,'.desktop-window-frame','restored custom frame','none');
       await pluginEvaluate('qtools.window.setSize({width:760,height:620})');
       const size=await waitFor(()=>pluginEvaluate('qtools.window.getState().then(state=>Math.abs(state.width-760)<2&&Math.abs(state.height-620)<2?state:null)'),'Native logical window size was not applied');
       const invalid=await pluginEvaluate('qtools.window.setSize({width:10,height:10}).then(()=>"UNEXPECTED_SUCCESS",error=>error.code)');assert.equal(invalid,'E_INVALID_PARAMS');
@@ -735,7 +801,7 @@ async function main() {
       await pluginEvaluate(`qtools.window.setTitle({title:${quote(nativeTitle)}})`);
       const label=await owner.evaluate('window.__TAURI_INTERNALS__.metadata.currentWindow.label');
       await waitFor(async()=>await owner.invoke('plugin:window|title',{label})===nativeTitle,'Native window title did not roundtrip');
-      geometry.resized=await assertClientEdges(owner,'.desktop-window-frame','resized custom frame');
+      geometry.resized=await assertShadowFrame(owner,'.desktop-window-frame','resized custom frame','none');
       await screenshot('14-resized.png');return {state:positioned,requestedPosition:position,nativeTitle,geometry,stateEvents:await pluginEvaluate('window.__windowDropAcceptance.states.length')};
     });
     await nativeInputStep('system mouse input drags the custom title bar and resizes its east and south edges',async()=>{

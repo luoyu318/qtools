@@ -27,6 +27,8 @@ export function App() {
   const detachedLaunchReceived = useRef(false);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const nativeWindows = desktop && /Windows/i.test(navigator.userAgent);
+  const nativeWindowShadow = nativeWindows && (bootstrap?.nativeWindowShadow ?? true);
+  const customLauncherShadow = nativeWindows && !nativeWindowShadow;
   const notify = useCallback((message: string) => { clearTimeout(toastTimer.current); setToast(message); toastTimer.current = setTimeout(() => setToast(''), 5000); }, []);
   useTheme(bootstrap?.preferences.theme ?? 'system', bootstrap?.preferences.skin ?? 'classic', bootstrap?.preferences.accentColor ?? '#695CDB');
   useEvent<Preferences>('preferences-changed', preferences => setBootstrap(current => current ? { ...current, preferences } : current));
@@ -90,7 +92,7 @@ export function App() {
   const activePluginShadow = pluginLaunch && pluginNativeState?.sessionId === pluginLaunch.activation.sessionId
     ? pluginNativeState.state.shadow
     : pluginLaunch?.runtime.manifest.window?.shadow ?? ((pluginLaunch?.runtime.manifest.window?.frame ?? 'host') === 'host');
-  if (detachedPluginSessionId) return <WindowFrame custom={activePluginFrame === 'custom'} nativeShadow={nativeWindows && Boolean(activePluginShadow)}>{pluginLaunch
+  if (detachedPluginSessionId) return <WindowFrame custom={activePluginFrame === 'custom'} nativeShadow={nativeWindowShadow && Boolean(activePluginShadow)} customShadow={customLauncherShadow && Boolean(activePluginShadow)}>{pluginLaunch
     ? <PluginView launch={pluginLaunch} detached windowFrame={pluginFrame ?? undefined} onWindowFrameChanged={next => {
       if (pluginLaunchRef.current?.activation.sessionId !== pluginLaunch.activation.sessionId) return;
       pluginFrameRevision.current += 1; setPluginFrame(next);
@@ -101,9 +103,9 @@ export function App() {
   const content = <>
     {!desktop && !isSettings && <header className="preview-heading"><BrandLogo /><strong>Qtools</strong><span>浏览器预览 · 桌面功能请运行桌面版</span></header>}
     {isSettings ? <SettingsView bootstrap={bootstrap} notify={notify} onBack={!desktop ? () => setPreviewPage('launcher') : undefined} />
-      : <Launcher bootstrap={bootstrap} notify={notify} onPreviewSettings={() => setPreviewPage('settings')} nativeShadow={nativeWindows} />}
+      : <Launcher bootstrap={bootstrap} notify={notify} onPreviewSettings={() => setPreviewPage('settings')} nativeShadow={nativeWindowShadow} customShadow={customLauncherShadow} />}
     {toastView}
     <PluginHostDialogs onError={notify} />
   </>;
-  return desktop && isSettings ? <WindowFrame nativeShadow={nativeWindows}>{content}</WindowFrame> : content;
+  return desktop && isSettings ? <WindowFrame nativeShadow={nativeWindowShadow} customShadow={customLauncherShadow}>{content}</WindowFrame> : content;
 }

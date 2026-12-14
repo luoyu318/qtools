@@ -34,7 +34,7 @@ function readImage(file: File): Promise<string> {
   });
 }
 
-export function Launcher({ bootstrap, notify, onPreviewSettings, nativeShadow = false }: { bootstrap: Bootstrap; notify: (message: string) => void; onPreviewSettings: () => void; nativeShadow?: boolean }) {
+export function Launcher({ bootstrap, notify, onPreviewSettings, nativeShadow = false, customShadow = false }: { bootstrap: Bootstrap; notify: (message: string) => void; onPreviewSettings: () => void; nativeShadow?: boolean; customShadow?: boolean }) {
   const [query, setQuery] = useState('');
   const [resultQuery, setResultQuery] = useState('');
   const [items, setItems] = useState<Entry[]>([]);
@@ -281,7 +281,8 @@ export function Launcher({ bootstrap, notify, onPreviewSettings, nativeShadow = 
         if (!height) return;
         const style = getComputedStyle(surface);
         const borderHeight = (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
-        const requestedHeight = height + borderHeight;
+        const shadowGutter = surface.classList.contains('is-custom-shadow-frame') ? 32 : 0;
+        const requestedHeight = height + borderHeight + shadowGutter;
         if (lastResizeHeight.current !== null && Math.abs(lastResizeHeight.current - requestedHeight) < 2) return;
         lastResizeHeight.current = requestedHeight;
         void request('resize_main', { height: requestedHeight }).catch(console.error);
@@ -507,7 +508,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings, nativeShadow = 
   }, [selected, appItems.length, visibleFiles.length]);
 
   const settings = async () => { try { if (desktop) await request('open_settings'); else onPreviewSettings(); } catch (error) { notify(errorText(error)); } };
-  return <section className={`launcher${nativeShadow ? ' is-native-shadow-frame' : ''}`} ref={panel} aria-label="Qtools 搜索">
+  return <section className={`launcher${nativeShadow ? ' is-native-shadow-frame' : ''}${customShadow ? ' is-custom-shadow-frame' : ''}`} ref={panel} aria-label="Qtools 搜索">
     <div className={`launcher-content${pluginLaunch ? ' has-plugin' : ''}`} ref={panelContent}>
     {pluginLaunch ? <PluginView launch={pluginLaunch} onBack={leavePlugin} onError={notify} />
       : <>

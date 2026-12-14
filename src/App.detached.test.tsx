@@ -11,7 +11,8 @@ vi.mock('./hooks', () => ({
   useTheme: () => {},
   useEvent: (event: string, listener: (payload: unknown) => void) => { api.listeners.set(event, listener); },
 }));
-vi.mock('./components/WindowFrame', () => ({ WindowFrame: ({ children, custom }: { children: ReactNode; custom?: boolean }) => <div className="window-frame-stub" data-custom={String(Boolean(custom))}>{children}</div> }));
+vi.mock('./components/WindowFrame', () => ({ WindowFrame: ({ children, custom, nativeShadow, customShadow }: { children: ReactNode; custom?: boolean; nativeShadow?: boolean; customShadow?: boolean }) => <div className="window-frame-stub" data-custom={String(Boolean(custom))} data-native-shadow={String(Boolean(nativeShadow))} data-custom-shadow={String(Boolean(customShadow))}>{children}</div> }));
+vi.mock('./features/Settings', () => ({ SettingsView: () => <main className="settings-stub" /> }));
 vi.mock('./features/PluginHostDialogs', () => ({ PluginHostDialogs: () => null }));
 vi.mock('./features/PluginView', () => ({ PluginView: ({ launch, onBack, onWindowFrameChanged }: { launch: PluginLaunch; onBack: (sessionId: string) => void; onWindowFrameChanged: (frame: PluginWindowFrame) => void }) => {
   api.frameCallbacks.set(launch.activation.sessionId, onWindowFrameChanged);
@@ -35,6 +36,7 @@ describe('detached development window', () => {
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
     vi.resetModules();
     window.history.replaceState(null, '', '/?pluginSession=initial-session');
     api.request.mockReset(); api.close.mockReset().mockResolvedValue(undefined); api.listeners.clear(); api.frameCallbacks.clear();
@@ -121,6 +123,26 @@ describe('detached development window', () => {
     await emit(next);
     expect(frame?.getAttribute('data-custom')).toBe('false');
     expect(container.querySelector('.plugin-stub')).toBe(view);
+  });
+
+  it('uses a CSS shadow fallback for a detached host window without native DWM shadows', async () => {
+    const fallbackBootstrap = { ...bootstrap, nativeWindowShadow: false };
+    api.request.mockImplementation(async command => command === 'bootstrap' ? fallbackBootstrap
+      : command === 'get_plugin_session_launch' ? launch('initial-session') : { frame: 'host', shadow: true });
+    await mount();
+    const frame = container.querySelector('.window-frame-stub');
+    expect(frame?.getAttribute('data-native-shadow')).toBe('false');
+    expect(frame?.getAttribute('data-custom-shadow')).toBe('true');
+  });
+
+  it('uses a CSS shadow fallback for the settings window without native DWM shadows', async () => {
+    const fallbackBootstrap = { ...bootstrap, nativeWindowShadow: false };
+    window.history.replaceState(null, '', '/?settings');
+    api.request.mockImplementation(async command => command === 'bootstrap' ? fallbackBootstrap : undefined);
+    await mount();
+    const frame = container.querySelector('.window-frame-stub');
+    expect(frame?.getAttribute('data-native-shadow')).toBe('false');
+    expect(frame?.getAttribute('data-custom-shadow')).toBe('true');
   });
 
   it.each(['same-batch', 'late'] as const)('ignores a previous session frame callback after a development reload (%s)', async timing => {

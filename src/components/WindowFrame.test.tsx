@@ -52,6 +52,16 @@ describe('native window frame', () => {
     expect(frame().classList.contains('is-custom')).toBe(true);
   });
 
+  it('uses an inset CSS shadow when native shadows are unavailable', async () => {
+    await act(async () => { root.render(<WindowFrame customShadow><main>窗口内容</main></WindowFrame>); });
+    expect(frame().classList.contains('is-custom-shadow-frame')).toBe(true);
+    expect(frame().classList.contains('is-native-shadow')).toBe(false);
+    api.isMaximized.mockResolvedValue(true);
+    await act(async () => { resized(); });
+    expect(frame().classList.contains('is-maximized')).toBe(true);
+    expect(frame().classList.contains('is-custom-shadow-frame')).toBe(true);
+  });
+
   it('reads an initially maximized window and releases its resize subscription', async () => {
     api.isMaximized.mockResolvedValue(true);
     await render();

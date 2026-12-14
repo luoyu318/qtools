@@ -554,6 +554,10 @@ impl PluginRuntimeManager {
         while tasks.join_next().await.is_some() {}
     }
 
+    pub fn resume_after_update_failure(&self) {
+        self.shutdown.store(false, Ordering::SeqCst);
+    }
+
     pub async fn restart(&self, app: &tauri::AppHandle, plugin_id: &str) -> Result<(), String> {
         let _gate = self.start_gate.lock().await;
         self.check_start_allowed(plugin_id)?;
@@ -1348,6 +1352,16 @@ mod tests {
         assert!(manager.begin_mutation("dev.example.plugin").await.is_err());
         assert!(manager.check_start_allowed("dev.example.other").is_ok());
         drop(mutation);
+        assert!(manager.check_start_allowed("dev.example.plugin").is_ok());
+    }
+
+    #[test]
+    fn update_failure_allows_plugin_runtimes_to_start_again() {
+        let manager = PluginRuntimeManager::new();
+        manager.shutdown.store(true, Ordering::SeqCst);
+
+        manager.resume_after_update_failure();
+
         assert!(manager.check_start_allowed("dev.example.plugin").is_ok());
     }
 

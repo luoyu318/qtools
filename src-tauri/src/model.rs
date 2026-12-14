@@ -156,6 +156,8 @@ pub struct Bootstrap {
     pub status: IndexStatus,
     pub version: String,
     #[serde(default)]
+    pub native_window_shadow: bool,
+    #[serde(default)]
     pub main_window_size_saved: bool,
 }
 

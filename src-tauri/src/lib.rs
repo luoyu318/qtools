@@ -41,6 +41,7 @@ use tauri::{
     WebviewWindowBuilder,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use window_frame::ShadowMode;
 
 struct AppState {
     database: Mutex<storage::Database>,
@@ -104,13 +105,7 @@ fn copy_tree_for_backup(source: &Path, destination: &Path) -> Result<(), String>
 
 pub async fn prepare_update(app: &tauri::AppHandle) -> Result<UpdateBackup, String> {
     let state = app.state::<AppState>();
-    plugin_runtime::stop_all_blocking(app);
-    if let Ok(mut sessions) = state.plugin_sessions.lock() {
-        sessions.clear();
-    }
-    if let Ok(mut launches) = state.plugin_launches.lock() {
-        launches.clear();
-    }
+    state.plugin_runtime.stop_all(app).await;
     let profile = state.data_directory.clone();
     let cache = state.cache_directory.clone();
     let directory = cache.join(format!("update-transaction-{}", model::now_millis()));
@@ -134,6 +129,7 @@ pub async fn prepare_update(app: &tauri::AppHandle) -> Result<UpdateBackup, Stri
 
 pub fn resume_after_update(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
+    state.plugin_runtime.resume_after_update_failure();
     if let Ok(mut lease) = state.install_lease.lock() {
         if lease.is_none() {
             if let Ok(value) = update::acquire_install_lease(&state.install_root) {
@@ -141,6 +137,7 @@ pub fn resume_after_update(app: &tauri::AppHandle) {
             }
         }
     };
+    plugin_runtime::restore_persistent(app);
 }
 
 const APP_SEARCH_RESULT_LIMIT: usize = 7;
@@ -1190,6 +1187,7 @@ fn bootstrap(state: State<AppState>) -> Result<Bootstrap, String> {
         preferences: state.preferences.read().map_err(error)?.clone(),
         status: state.status.lock().map_err(error)?.clone(),
         version: env!("CARGO_PKG_VERSION").into(),
+        native_window_shadow: ShadowMode::current().native(),
         main_window_size_saved,
     })
 }
@@ -2231,7 +2229,14 @@ async fn open_plugin_window(
         .get(&session_id).ok_or("插件启动上下文已结束。")?
         .runtime.manifest.window.clone().unwrap_or_default();
     options.validate()?;
+    let shadow_mode = ShadowMode::current();
+    let explicit_transparency = options.transparent;
     let options = options.resolve();
+    let transparent = shadow_mode.plugin_transparency(
+        explicit_transparency,
+        options.transparent,
+        options.shadow,
+    );
     let (requested, saved_position) = {
         let database = state.database.lock().map_err(error)?;
         (database.plugin_window_size(&plugin_id), database.plugin_window_position(&plugin_id))
@@ -2283,9 +2288,9 @@ async fn open_plugin_window(
         .maximizable(options.maximizable)
         .decorations(false)
         // Native shadows stay outside the client area; custom frames opt in.
-        .transparent(options.transparent)
-        .background_color(tauri::webview::Color(0, 0, 0, if options.transparent { 0 } else { 255 }))
-        .shadow(options.shadow)
+        .transparent(transparent)
+        .background_color(tauri::webview::Color(0, 0, 0, if transparent { 0 } else { 255 }))
+        .shadow(options.shadow && shadow_mode.tauri_shadow())
         .visible(false)
         .center()
         .build()
@@ -2297,7 +2302,7 @@ async fn open_plugin_window(
         }
     };
     if options.shadow {
-        window_frame::configure_shadow_border(&plugin_window);
+        shadow_mode.apply(&plugin_window);
     }
     if options.position == plugin_window::PositionPolicy::Remember {
         if let Some((x, y)) = saved_position {
@@ -2832,18 +2837,21 @@ async fn open_settings(app: tauri::AppHandle, window: WebviewWindow) -> Result<(
             std::fs::create_dir_all(&directory).map_err(error)?;
             settings_builder = settings_builder.data_directory(directory);
         }
+        let shadow_mode = ShadowMode::current();
         let settings = settings_builder
             .title("Qtools 设置")
             .inner_size(width, height)
             .min_inner_size(680.0, 500.0)
             .decorations(false)
             // The shared frontend frame fills the client area inside the native shadow.
-            .transparent(true)
-            .shadow(true)
+            .transparent(shadow_mode.transparent_host())
+            .shadow(shadow_mode.tauri_shadow())
+            .visible(false)
             .center()
             .build()
             .map_err(error)?;
-        window_frame::configure_shadow_border(&settings);
+        shadow_mode.apply(&settings);
+        settings.show().map_err(error)?;
     }
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.emit("launcher-hidden", ());
@@ -2995,14 +3003,17 @@ pub fn run() {
         }))
     };
     let mut context = tauri::generate_context!();
-    if let Some(directory) = webview_directory.as_ref() {
-        if let Some(main) = context
-            .config_mut()
-            .app
-            .windows
-            .iter_mut()
-            .find(|window| window.label == "main")
-        {
+    let shadow_mode = ShadowMode::current();
+    if let Some(main) = context
+        .config_mut()
+        .app
+        .windows
+        .iter_mut()
+        .find(|window| window.label == "main")
+    {
+        main.shadow = shadow_mode.tauri_shadow();
+        main.transparent = shadow_mode.transparent_host();
+        if let Some(directory) = webview_directory.as_ref() {
             main.data_directory = Some(directory.clone());
         }
     }
@@ -3020,7 +3031,7 @@ pub fn run() {
         )
         .setup(move |app| {
             if let Some(main) = app.get_webview_window("main") {
-                window_frame::configure_shadow_border(&main);
+                shadow_mode.apply(&main);
             }
             let directory = data_directory
                 .clone()

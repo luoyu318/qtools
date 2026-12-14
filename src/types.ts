@@ -48,6 +48,7 @@ export interface Bootstrap {
   preferences: Preferences;
   status: IndexStatus;
   version: string;
+  nativeWindowShadow?: boolean;
   mainWindowSizeSaved?: boolean;
 }
 export interface UpdateStatus {

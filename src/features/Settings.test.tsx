@@ -59,6 +59,7 @@ describe('Settings shortcut drag integration', () => {
   let inspected: ShortcutDropItem[];
   let saved: ShortcutDropResult[];
   let stylesheet: HTMLStyleElement | undefined;
+  const updateStatusHandlers: ((payload: unknown) => void)[] = [];
   const notify = vi.fn();
   const onBack = vi.fn();
   const button = (text: string, scope: ParentNode = container) =>
@@ -109,6 +110,52 @@ describe('Settings shortcut drag integration', () => {
     expect(container.querySelector('.about-repository-link svg')).not.toBeNull();
     await click(button('在 Gitee 查看'));
     expect(api.request).toHaveBeenCalledWith('open_project_repository');
+  });
+
+  it('shows restart progress and keeps update state when install_update resolves without a status', async () => {
+    let resolveInstall!: () => void;
+    const install = new Promise<void>(resolve => { resolveInstall = resolve; });
+    api.request.mockImplementation(async (command: string) => {
+      if (command === 'list_entries') return [];
+      if (command === 'get_update_status') return { state: 'ready', currentVersion: '0.7.1', availableVersion: '0.7.2', checkedAt: null, error: null };
+      if (command === 'install_update') return install;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await render();
+    await click(button('数据与关于'));
+    await click(button('重启并更新'));
+    expect(api.request).toHaveBeenCalledWith('install_update', {});
+    expect(button('正在启动…')).not.toBeNull();
+
+    const preparing = { state: 'preparing', currentVersion: '0.7.1', availableVersion: '0.7.2', checkedAt: null, error: null };
+    const applying = { ...preparing, state: 'applying' };
+    await act(async () => { updateStatusHandlers.forEach(handler => handler(preparing)); });
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('正在准备更新');
+    await act(async () => { updateStatusHandlers.forEach(handler => handler(applying)); });
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('正在应用更新');
+
+    await act(async () => { resolveInstall(); await install; });
+    expect(container.querySelector('.update-panel-status')?.textContent).toContain('applying');
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('更新已启动');
+    expect(container.querySelector('.notice.error')).toBeNull();
+  });
+
+  it('shows install errors in the update panel and allows checking again', async () => {
+    api.request.mockImplementation(async (command: string) => {
+      if (command === 'list_entries') return [];
+      if (command === 'get_update_status') return { state: 'ready', currentVersion: '0.7.1', availableVersion: '0.7.2', checkedAt: null, error: null };
+      if (command === 'install_update') throw new Error('更新程序启动失败');
+      if (command === 'check_for_updates') return { state: 'available', currentVersion: '0.7.1', availableVersion: '0.7.2', checkedAt: null, error: null };
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await render();
+    await click(button('数据与关于'));
+    await click(button('重启并更新'));
+
+    expect(container.querySelector('.notice.error')?.textContent).toContain('更新程序启动失败');
+    expect(container.querySelector('.update-panel-status')?.textContent).toContain('failed');
+    await click(button('检查更新'));
+    expect(api.request).toHaveBeenCalledWith('check_for_updates', {});
   });
 
   it('keeps file name search off by default and saves the setting when enabled', async () => {
@@ -257,6 +304,11 @@ describe('Settings shortcut drag integration', () => {
     api.toggleMaximize.mockReset().mockResolvedValue(undefined);
     api.onResized.mockReset().mockResolvedValue(vi.fn());
     api.subscribe.mockResolvedValue(vi.fn());
+    updateStatusHandlers.length = 0;
+    api.subscribe.mockImplementation(async (event: string, callback: (payload: unknown) => void) => {
+      if (event === 'update-status') updateStatusHandlers.push(callback);
+      return vi.fn();
+    });
     api.handlers.length = 0; api.stops.length = 0;
     api.listen.mockImplementation(async (handler: (event: { payload: unknown }) => void) => {
       const stop = vi.fn(); api.handlers.push(handler); api.stops.push(stop); return stop;
