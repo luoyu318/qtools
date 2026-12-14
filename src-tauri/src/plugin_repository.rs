@@ -23,7 +23,7 @@ const PACKAGE_LIMIT: usize = 32;
 // Repository discovery must be able to inspect the same package budget that
 // the installer accepts. This is a scan/download budget, not a per-plugin
 // permission or execution limit.
-const SCAN_BYTES: usize = 256 * 1024 * 1024;
+const SCAN_BYTES: usize = plugin::MAX_PACKAGE_BYTES;
 const CACHE_BYTES: u64 = 200 * 1024 * 1024;
 const CANCELLED: &str = "仓库操作已取消。";
 
@@ -88,13 +88,13 @@ impl Repository {
     }
 
     fn api_url(&self) -> String {
-        let root = if self.platform == "gitee" {
-            "https://gitee.com/api/v5/repos"
+        let (root, order) = if self.platform == "gitee" {
+            ("https://gitee.com/api/v5/repos", "&direction=desc")
         } else {
-            "https://api.github.com/repos"
+            ("https://api.github.com/repos", "")
         };
         format!(
-            "{root}/{}/{}/releases?per_page={RELEASE_LIMIT}&page=1",
+            "{root}/{}/{}/releases?per_page={RELEASE_LIMIT}&page=1{order}",
             self.owner, self.name
         )
     }
@@ -266,6 +266,11 @@ impl Job {
         self.cancellation.load(Ordering::SeqCst)
     }
 
+    fn can_download(&self, size: Option<u64>) -> bool {
+        let remaining = SCAN_BYTES.saturating_sub(self.transferred.load(Ordering::Relaxed));
+        remaining > 0 && size.is_none_or(|length| length <= remaining as u64)
+    }
+
     fn progress(&self, message: &str, received: u64, total: Option<u64>) {
         (self.report)(Progress {
             job_id: self.job_id.clone(),
@@ -339,6 +344,13 @@ fn client() -> Result<Client, String> {
         .map_err(|_| "无法初始化仓库下载连接。".into())
 }
 
+fn download_limit_error() -> String {
+    format!(
+        "本次仓库检查的剩余下载额度不足（累计上限 {} MiB）。",
+        SCAN_BYTES / (1024 * 1024)
+    )
+}
+
 async fn fetch(
     client: &Client,
     address: &str,
@@ -346,8 +358,8 @@ async fn fetch(
     job: &Job,
     label: &str,
 ) -> Result<Vec<u8>, String> {
-    if job.transferred.load(Ordering::Relaxed) >= SCAN_BYTES {
-        return Err("本次仓库检查已达到 100 MB 下载限制。".into());
+    if !job.can_download(None) {
+        return Err(download_limit_error());
     }
     let url = Url::parse(address).map_err(|_| "仓库返回了无效下载地址。")?;
     if !allowed_redirect(&url) {
@@ -375,13 +387,16 @@ async fn fetch(
     if total.is_some_and(|length| length > maximum as u64) {
         return Err("仓库响应超过大小限制。".into());
     }
+    if !job.can_download(total) {
+        return Err(download_limit_error());
+    }
     let mut stream = response.bytes_stream();
     let mut output = Vec::with_capacity(total.unwrap_or(0).min(maximum as u64) as usize);
     while let Some(chunk) = job.wait(stream.next()).await? {
         let chunk = chunk.map_err(|_| "下载中断，请重试。")?;
         let transferred = job.transferred.fetch_add(chunk.len(), Ordering::Relaxed);
         if chunk.len() > SCAN_BYTES.saturating_sub(transferred) {
-            return Err("本次仓库检查已达到 100 MB 下载限制。".into());
+            return Err(download_limit_error());
         }
         if chunk.len() > maximum.saturating_sub(output.len()) {
             return Err("仓库响应超过大小限制。".into());
@@ -399,6 +414,13 @@ struct Asset {
     size: Option<u64>,
     stamp: Option<String>,
 }
+
+impl Asset {
+    fn matches_size(&self, bytes: usize) -> bool {
+        self.size.is_none_or(|size| size == bytes as u64)
+    }
+}
+
 #[derive(Debug)]
 struct Release {
     tag: String,
@@ -680,10 +702,20 @@ pub async fn scan(
     host_version: &str,
     job: &Job,
 ) -> Result<RepositorySnapshot, String> {
+    let client = &client()?;
     // One operation cannot monopolize a host task indefinitely across many assets.
     match tokio::time::timeout(
         Duration::from_secs(180),
-        scan_inner(repository, previous, cache, host_version, job),
+        scan_inner(
+            repository,
+            previous,
+            cache,
+            host_version,
+            job,
+            |address, maximum, label| async move {
+                fetch(client, &address, maximum, job, &label).await
+            },
+        ),
     )
     .await
     {
@@ -692,29 +724,28 @@ pub async fn scan(
     }
 }
 
-async fn scan_inner(
+async fn scan_inner<Response: Future<Output = Result<Vec<u8>, String>>>(
     repository: &Repository,
     previous: Option<&RepositorySnapshot>,
     cache: &Path,
     host_version: &str,
     job: &Job,
+    mut download: impl FnMut(String, usize, String) -> Response,
 ) -> Result<RepositorySnapshot, String> {
-    let client = client()?;
-    let bytes = fetch(
-        &client,
-        &repository.api_url(),
+    let bytes = download(
+        repository.api_url(),
         2 * 1024 * 1024,
-        job,
-        "正在读取仓库发行版…",
+        "正在读取仓库发行版…".into(),
     )
     .await?;
     let releases = parse_releases(&bytes, repository)?;
+    let previous = previous.filter(|old| old.repository.url == repository.url);
     let mut warnings = Vec::new();
-    let mut candidates = Vec::new();
+    let mut candidates: Vec<RepositoryCandidate> = Vec::new();
     let mut processed = 0;
-    let mut downloaded = 0_usize;
-    let mut reached_limit = false;
-    'releases: for release in releases {
+    let mut skipped_packages = 0;
+    let mut skipped_downloads = 0;
+    for release in releases {
         job.check()?;
         if !release
             .assets
@@ -733,12 +764,14 @@ async fn scan_inner(
             continue;
         }
         let checksums = if let Some(asset) = checksum_assets.first() {
-            match fetch(
-                &client,
-                &asset.url,
+            if !job.can_download(asset.size) {
+                skipped_downloads += 1;
+                continue;
+            }
+            match download(
+                asset.url.clone(),
                 256 * 1024,
-                job,
-                "正在读取安装包校验清单…",
+                "正在读取安装包校验清单…".into(),
             )
             .await
             .and_then(|bytes| checksum_map(&bytes))
@@ -758,11 +791,6 @@ async fn scan_inner(
                 continue;
             }
             job.check()?;
-            if processed >= PACKAGE_LIMIT || downloaded >= SCAN_BYTES {
-                reached_limit = true;
-                break 'releases;
-            }
-            processed += 1;
             if asset
                 .size
                 .is_some_and(|size| size > plugin::MAX_PACKAGE_BYTES as u64)
@@ -777,6 +805,13 @@ async fn scan_inner(
                 warnings.push(format!("{} 未包含在发行版校验清单中，已跳过。", asset.name));
                 continue;
             }
+            let matches_checksum = |candidate: &RepositoryCandidate| {
+                expected_hash == Some(&candidate.package_hash)
+                    && asset.matches_size(candidate.compressed_bytes)
+            };
+            if expected_hash.is_some() && candidates.iter().any(matches_checksum) {
+                continue;
+            }
             let fingerprint = digest(
                 format!(
                     "{}\n{:?}\n{:?}\n{:?}",
@@ -784,36 +819,56 @@ async fn scan_inner(
                 )
                 .as_bytes(),
             );
-            let cached = previous
-                .filter(|old| old.repository.url == repository.url)
-                .and_then(|old| {
-                    old.plugins.iter().find(|candidate| {
-                        candidate.download_url == asset.url
+            let cached = previous.and_then(|old| {
+                old.plugins.iter().find(|candidate| match expected_hash {
+                    Some(_) => matches_checksum(candidate),
+                    None => {
+                        asset.stamp.is_some()
+                            && asset.size.is_some()
+                            && candidate.download_url == asset.url
                             && candidate.fingerprint == fingerprint
-                            && (expected_hash.is_some_and(|hash| hash == &candidate.package_hash)
-                                || asset.stamp.is_some() && asset.size.is_some())
-                    })
-                });
+                    }
+                })
+            });
             if let Some(cached) = cached {
                 let mut cached = cached.clone();
                 cached.compatible = compatible(&cached.manifest, host_version);
+                cached.download_url = asset.url.clone();
+                cached.release_url = repository.release_url(&release.tag);
+                cached.release_tag = release.tag.clone();
                 cached.release_notes = release.notes.clone();
+                cached.fingerprint = fingerprint;
+                cached.checksum_verified = expected_hash.is_some();
                 candidates.push(cached);
                 continue;
             }
-            let maximum = plugin::MAX_PACKAGE_BYTES.min(SCAN_BYTES.saturating_sub(downloaded));
-            let label = format!("正在检查 {}…", asset.name);
-            let bytes = match fetch(&client, &asset.url, maximum, job, &label).await {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    job.check()?;
-                    warnings.push(format!("{}：{error}", asset.name));
-                    continue;
+            if processed >= PACKAGE_LIMIT {
+                skipped_packages += 1;
+                continue;
+            }
+            let cached_bytes = expected_hash
+                .and_then(|hash| read_cached(cache, hash).ok())
+                .filter(|bytes| asset.matches_size(bytes.len()));
+            let from_cache = cached_bytes.is_some();
+            if !from_cache && !job.can_download(asset.size) {
+                skipped_downloads += 1;
+                continue;
+            }
+            processed += 1;
+            let bytes = if let Some(bytes) = cached_bytes {
+                bytes
+            } else {
+                let label = format!("正在检查 {}…", asset.name);
+                match download(asset.url.clone(), plugin::MAX_PACKAGE_BYTES, label).await {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        job.check()?;
+                        warnings.push(format!("{}：{error}", asset.name));
+                        continue;
+                    }
                 }
             };
-            downloaded += bytes.len();
-            let hash = digest(&bytes);
-            if expected_hash.is_some_and(|expected| expected != &hash) {
+            if !from_cache && expected_hash.is_some_and(|expected| expected != &digest(&bytes)) {
                 warnings.push(format!(
                     "{} 的 SHA-256 与发行版声明不一致，已拒绝。",
                     asset.name
@@ -833,11 +888,13 @@ async fn scan_inner(
                 warnings.push(format!("{} 是预发布版本，首版仅显示正式版本。", asset.name));
                 continue;
             }
-            write_cached(cache, &bytes, &hash)?;
+            if !from_cache {
+                write_cached(cache, &bytes, &package.package_hash)?;
+            }
             candidates.push(RepositoryCandidate {
                 compatible: compatible(&package.manifest, host_version),
                 manifest: package.manifest,
-                package_hash: hash,
+                package_hash: package.package_hash,
                 compressed_bytes: bytes.len(),
                 download_url: asset.url.clone(),
                 release_url: repository.release_url(&release.tag),
@@ -848,8 +905,16 @@ async fn scan_inner(
             });
         }
     }
-    if reached_limit {
-        warnings.push("已达到单次检查的 32 个安装包或 100 MB 限制，其余附件未检查。".into());
+    if skipped_packages > 0 {
+        warnings.push(format!(
+            "单次最多检查 {PACKAGE_LIMIT} 个需要解析的安装包，另有 {skipped_packages} 个附件未检查。"
+        ));
+    }
+    if skipped_downloads > 0 {
+        warnings.push(format!(
+            "{} 已跳过 {skipped_downloads} 次下载。",
+            download_limit_error()
+        ));
     }
     let plugins = select_latest(candidates, &mut warnings);
     if plugins.is_empty() && !warnings.is_empty() {
@@ -912,9 +977,52 @@ pub async fn prepare(
 mod tests {
     use super::*;
 
+    const BASE64: &[u8] = include_bytes!("../../plugins/base64/base64.qplugin");
+    const NETWORK: &[u8] = include_bytes!("../../plugins/network/network.qplugin");
+
     fn repository() -> Repository {
         Repository::parse("https://gitee.com/author/tools").unwrap()
     }
+
+    fn test_job() -> Job {
+        Jobs::default()
+            .start("repository-test".into(), Arc::new(|_| {}))
+            .unwrap()
+    }
+
+    fn release(tag: &str, names: &[impl AsRef<str>]) -> serde_json::Value {
+        let assets: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let name = name.as_ref();
+                serde_json::json!({
+                    "name": name,
+                    "browser_download_url": format!("https://gitee.com/author/tools/releases/download/{tag}/{name}")
+                })
+            })
+            .collect();
+        serde_json::json!({"tag_name": tag, "body": format!("notes {tag}"), "assets": assets})
+    }
+
+    async fn scan_fixture(
+        releases: &[serde_json::Value],
+        previous: Option<&RepositorySnapshot>,
+        cache: &Path,
+        job: &Job,
+        mut asset: impl FnMut(&str) -> Vec<u8>,
+    ) -> RepositorySnapshot {
+        let repo = repository();
+        scan_inner(&repo, previous, cache, "0.7.0", job, |url, _, _| {
+            std::future::ready(Ok(if url == repo.api_url() {
+                serde_json::to_vec(releases).unwrap()
+            } else {
+                asset(&url)
+            }))
+        })
+        .await
+        .unwrap()
+    }
+
     fn manifest(id: &str, version: &str) -> plugin::ManifestV1 {
         serde_json::from_value(serde_json::json!({"manifestVersion":2,"id":id,"version":version,"name":id,"engines":{"qtools":">=0.2.0, <1.0.0"},"entry":"index.html","contributes":{"commands":[]}})).unwrap()
     }
@@ -963,6 +1071,170 @@ mod tests {
         ] {
             assert!(Repository::parse(address).is_err(), "{address}");
         }
+    }
+
+    #[test]
+    fn requests_recent_releases_on_each_platform() {
+        assert_eq!(
+            repository().api_url(),
+            "https://gitee.com/api/v5/repos/author/tools/releases?per_page=20&page=1&direction=desc"
+        );
+        assert_eq!(
+            Repository::parse("github.com/author/tools")
+                .unwrap()
+                .api_url(),
+            "https://api.github.com/repos/author/tools/releases?per_page=20&page=1"
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_checksums_leave_room_for_a_new_plugin_and_keep_the_newest_release() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut copies: Vec<_> = (0..35)
+            .map(|index| format!("copy-{index}.qplugin"))
+            .collect();
+        let hash = digest(BASE64);
+        let mut sums = String::new();
+        for name in &copies {
+            sums.push_str(&format!("{hash}  {name}\n"));
+        }
+        sums.push_str(&format!("{}  new.qplugin\n", digest(NETWORK)));
+        copies.extend(["new.qplugin".into(), "SHA256SUMS.txt".into()]);
+        let mut downloads = Vec::new();
+        let snapshot = scan_fixture(
+            &[release("v1", &copies)],
+            None,
+            cache.path(),
+            &test_job(),
+            |url| {
+                let name = url.rsplit('/').next().unwrap();
+                if name == "SHA256SUMS.txt" {
+                    return sums.as_bytes().to_vec();
+                }
+                downloads.push(name.to_owned());
+                match name {
+                    "new.qplugin" => NETWORK.to_vec(),
+                    _ => BASE64.to_vec(),
+                }
+            },
+        )
+        .await;
+        assert_eq!(downloads, ["copy-0.qplugin", "new.qplugin"]);
+        assert_eq!(snapshot.plugins.len(), 2);
+        assert!(snapshot.warnings.is_empty());
+
+        let files = ["renamed.qplugin", "SHA256SUMS.txt"];
+        let refreshed = scan_fixture(
+            &[release("v3", &files), release("v2", &files)],
+            Some(&snapshot),
+            tempfile::tempdir().unwrap().path(),
+            &test_job(),
+            |url| {
+                assert!(url.ends_with("/SHA256SUMS.txt"));
+                format!("{hash}  renamed.qplugin").into_bytes()
+            },
+        )
+        .await;
+        let tool = refreshed.candidate("dev.qtools.base64", &hash).unwrap();
+        assert_eq!(tool.release_tag, "v3");
+        assert_eq!(tool.release_url, repository().release_url("v3"));
+        assert_eq!(tool.release_notes, "notes v3");
+        assert!(tool.download_url.ends_with("/v3/renamed.qplugin"));
+        assert!(tool.checksum_verified);
+    }
+
+    #[tokio::test]
+    async fn same_filename_with_changed_hash_or_size_requires_verification() {
+        let cache = tempfile::tempdir().unwrap();
+        let names = ["tool.qplugin", "SHA256SUMS.txt"];
+        let mut changed = release("v2", &names);
+        changed["assets"][0]["size"] = NETWORK.len().into();
+        let mut downloads = 0;
+        let snapshot = scan_fixture(
+            &[release("v3", &names), changed, release("v1", &names)],
+            None,
+            cache.path(),
+            &test_job(),
+            |url| {
+                if url.ends_with("/SHA256SUMS.txt") {
+                    let expected = if url.contains("/v1/") {
+                        NETWORK
+                    } else {
+                        BASE64
+                    };
+                    return format!("{}  tool.qplugin", digest(expected)).into_bytes();
+                }
+                downloads += 1;
+                if url.contains("/v3/") {
+                    BASE64.to_vec()
+                } else {
+                    NETWORK.to_vec()
+                }
+            },
+        )
+        .await;
+        assert_eq!(downloads, 3);
+        assert_eq!(snapshot.plugins.len(), 2);
+        assert_eq!(snapshot.warnings.len(), 1);
+        assert!(snapshot.warnings[0].contains("SHA-256"));
+        assert!(snapshot.plugins.iter().all(|tool| tool.release_tag != "v2"));
+    }
+
+    #[tokio::test]
+    async fn package_limit_still_allows_reusing_previous_candidates() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut previous = RepositorySnapshot::empty(repository());
+        previous
+            .plugins
+            .push(candidate("dev.test.cached", "1.0.0", &digest(NETWORK)));
+        let files: Vec<_> = (0..=PACKAGE_LIMIT)
+            .map(|index| format!("{index}.qplugin"))
+            .collect();
+        let cached = release("v1", &["cached.qplugin", "SHA256SUMS.txt"]);
+        let mut downloads = 0;
+        let snapshot = scan_fixture(
+            &[release("v2", &files), cached],
+            Some(&previous),
+            cache.path(),
+            &test_job(),
+            |url| {
+                if url.ends_with("/SHA256SUMS.txt") {
+                    return format!("{}  cached.qplugin", digest(NETWORK)).into_bytes();
+                }
+                downloads += 1;
+                BASE64.to_vec()
+            },
+        )
+        .await;
+        assert_eq!(downloads, PACKAGE_LIMIT);
+        assert_eq!(snapshot.plugins.len(), 2);
+        assert_eq!(snapshot.warnings.len(), 1);
+        assert!(snapshot.warnings[0].contains("32 个"));
+        assert!(snapshot.warnings[0].contains("1 个附件未检查"));
+    }
+
+    #[tokio::test]
+    async fn exhausted_download_budget_still_allows_verified_disk_cache() {
+        let cache = tempfile::tempdir().unwrap();
+        let job = test_job();
+        let hash = digest(NETWORK);
+        write_cached(cache.path(), NETWORK, &hash).unwrap();
+        let files = ["missing.qplugin", "cached.qplugin", "SHA256SUMS.txt"];
+        let snapshot = scan_fixture(&[release("v1", &files)], None, cache.path(), &job, |url| {
+            assert!(url.ends_with("/SHA256SUMS.txt"));
+            job.transferred.store(SCAN_BYTES, Ordering::Relaxed);
+            format!(
+                "{}  missing.qplugin\n{hash}  cached.qplugin",
+                digest(BASE64)
+            )
+            .into_bytes()
+        })
+        .await;
+        assert_eq!(snapshot.plugins.len(), 1);
+        assert_eq!(snapshot.plugins[0].package_hash, hash);
+        assert_eq!(snapshot.warnings.len(), 1);
+        assert!(snapshot.warnings[0].contains("256 MiB"));
+        assert!(snapshot.warnings[0].contains("跳过 1 次下载"));
     }
 
     #[test]
@@ -1121,16 +1393,23 @@ mod tests {
     #[ignore = "requires public Gitee network access"]
     async fn live_public_gitee_release_is_discovered_and_prepared() {
         let repo = Repository::parse("https://gitee.com/luoyu318/qtools-plugins").unwrap();
-        let directory = std::env::temp_dir().join(format!(
-            "qtools-repository-live-{}",
-            plugin::make_session_id(crate::model::now_millis())
-        ));
-        let jobs = Jobs::default();
-        let job = jobs
-            .start("live-gitee".into(), Arc::new(|_: Progress| {}))
+        let cache = tempfile::tempdir().unwrap();
+        let host_version = env!("CARGO_PKG_VERSION");
+        let snapshot = scan(&repo, None, cache.path(), host_version, &test_job())
+            .await
             .unwrap();
-        let snapshot = scan(&repo, None, &directory, "0.2.0", &job).await.unwrap();
-        assert!(snapshot.plugins.len() >= 4);
+        for tool in &snapshot.plugins {
+            println!(
+                "{} {} ({})",
+                tool.manifest.id, tool.manifest.version, tool.release_tag
+            );
+        }
+        assert!(snapshot.warnings.is_empty(), "{:?}", snapshot.warnings);
+        assert!(snapshot.plugins.len() >= 8);
+        assert!(snapshot
+            .plugins
+            .iter()
+            .any(|tool| tool.manifest.id == "com.qtools.lan-transfer"));
         assert!(snapshot
             .plugins
             .iter()
@@ -1140,20 +1419,30 @@ mod tests {
             .iter()
             .find(|candidate| candidate.manifest.id == "dev.qtools.json-tool")
             .unwrap();
-        let bytes = prepare(candidate, &repo, &directory, &job).await.unwrap();
+        let bytes = prepare(candidate, &repo, cache.path(), &test_job())
+            .await
+            .unwrap();
         assert_eq!(
-            plugin::validate_package(&bytes, "0.2.0")
+            plugin::validate_package(&bytes, host_version)
                 .unwrap()
                 .package_hash,
             candidate.package_hash
         );
-        let refreshed = scan(&repo, Some(&snapshot), &directory, "0.2.0", &job)
-            .await
-            .unwrap();
+        let refreshed = scan(
+            &repo,
+            Some(&snapshot),
+            cache.path(),
+            host_version,
+            &test_job(),
+        )
+        .await
+        .unwrap();
+        assert!(refreshed.warnings.is_empty(), "{:?}", refreshed.warnings);
         assert_eq!(refreshed.plugins.len(), snapshot.plugins.len());
-        for entry in fs::read_dir(&directory).unwrap().flatten() {
-            fs::remove_file(entry.path()).unwrap();
+        for tool in &snapshot.plugins {
+            refreshed
+                .candidate(&tool.manifest.id, &tool.package_hash)
+                .unwrap();
         }
-        fs::remove_dir(directory).unwrap();
     }
 }

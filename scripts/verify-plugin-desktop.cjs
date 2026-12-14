@@ -557,8 +557,109 @@ async function openBase64(page) {
   assert.equal(await page.evaluate('document.querySelectorAll(".plugin-view.is-embedded .window-controls").length'), 0, 'Embedded plugin must not show independent-window controls');
   assert.deepEqual(await page.evaluate(`(() => { const button=document.querySelector('.plugin-header .detach-button'); return {
     text:button.textContent.trim(), label:button.getAttribute('aria-label'), title:button.title, icons:button.querySelectorAll('svg').length,
-  }; })()`), { text: '', label: '独立窗口', title: '独立窗口', icons: 1 }, 'Embedded detach action must remain an accessible icon-only button');
+  }; })()`), { text: '', label: '独立窗口', title: '独立窗口（Ctrl+D）', icons: 1 }, 'Embedded detach action must remain an accessible icon-only button');
   return frame;
+}
+
+async function pressDetachShortcut(page, nativePid) {
+  if (nativePid !== undefined) {
+    assert.ok(Number.isSafeInteger(nativePid) && nativePid > 0);
+    assert.equal(await page.evaluate('document.hasFocus()'), true, 'The test WebView must have focus for native input');
+    const source = `Add-Type -AssemblyName System.Windows.Forms
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public class QtoolsKeyTarget {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+}
+'@
+[uint32]$owner = 0
+[void][QtoolsKeyTarget]::GetWindowThreadProcessId([QtoolsKeyTarget]::GetForegroundWindow(), [ref]$owner)
+if ($owner -ne ${nativePid}) { throw 'The foreground window does not belong to the test process' }
+[System.Windows.Forms.SendKeys]::SendWait('^d')`;
+    execFileSync('powershell.exe', ['-NoProfile', '-EncodedCommand', Buffer.from(source, 'utf16le').toString('base64')], { windowsHide: true, stdio: 'pipe' });
+    return;
+  }
+  for (const type of ['keyDown', 'keyUp']) {
+    await page.call('Input.dispatchKeyEvent', { type, key: 'd', code: 'KeyD', windowsVirtualKeyCode: 68, nativeVirtualKeyCode: 68, modifiers: 2 });
+  }
+}
+
+async function verifyDetachShortcut(mainPage, connections, pid) {
+  const nativeKeys = process.env.QTOOLS_TEST_NATIVE_KEYS === '1';
+  const fields = '[document.querySelector("#input").value,document.querySelector("#output").value]';
+  const sessions = {};
+  for (const focus of ['input', 'header']) {
+    await mainPage.invoke('show_main');
+    const frame = await openBase64(mainPage);
+    const draft = `Ctrl+D 迁移草稿 ${focus} 🙂`;
+    const expected = [draft, Buffer.from(draft).toString('base64')];
+    await type(mainPage, '#input', draft, frame);
+    await click(mainPage, '#encode', frame);
+    assert.deepEqual(await frame.evaluate(fields), expected);
+    if (focus === 'input') {
+      await click(mainPage, '#input', frame);
+      assert.equal(await frame.evaluate('document.activeElement?.id'), 'input');
+      assert.equal(await mainPage.evaluate('document.activeElement === document.querySelector(".plugin-view iframe")'), true);
+    } else {
+      await mainPage.evaluate('document.querySelector(".plugin-header .detach-button").focus()');
+      assert.equal(await mainPage.evaluate('document.activeElement.matches(".detach-button")'), true);
+    }
+    const isDetached = target => target.type === 'page' && target.url.includes('pluginSession=' + frame.sessionId);
+    await pressDetachShortcut(mainPage, nativeKeys ? pid : undefined);
+    const target = await waitFor(async () => (await targets()).find(isDetached), `Ctrl+D failed to detach with focus on ${focus}`, 8000);
+    const detached = await connect(target);
+    connections.push(detached);
+    const moved = await readyPlugin(detached);
+    assert.equal(moved.sessionId, frame.sessionId);
+    await waitFor(() => mainPage.evaluate('!!document.querySelector(".search-input") && !document.querySelector(".plugin-view")'), 'Launcher did not return to search');
+    assert.deepEqual(await moved.evaluate(fields), expected);
+    await click(detached, '#input', moved);
+    await pressDetachShortcut(detached);
+    await delay(250);
+    assert.deepEqual((await targets()).filter(isDetached).map(item => item.id), [target.id]);
+    assert.deepEqual(await moved.evaluate(fields), expected);
+    await detached.screenshot('ctrl-d-' + focus);
+    await click(detached, '[aria-label="关闭"] svg');
+    await waitFor(async () => !(await targets()).some(isDetached), 'Independent plugin did not close');
+    sessions[focus] = frame.sessionId;
+    console.log(`PASS: Ctrl+D from ${focus} preserves the session, text and result in one independent window.`);
+  }
+  return { nativeKeys, sessions };
+}
+
+async function verifyLiveRepository(mainPage, connections) {
+  const repositoryUrl = 'https://gitee.com/luoyu318/qtools-plugins';
+  await mainPage.invoke('open_settings');
+  const settings = await pageMatching(target => target.url.includes('?settings'));
+  connections.push(settings);
+  const pluginsTab = await waitFor(() => settings.evaluate(`[...document.querySelectorAll('.settings-sidebar nav button')].findIndex(button => button.textContent.trim() === '插件管理') + 1`), 'Plugin settings missing');
+  await click(settings, `.settings-sidebar nav button:nth-child(${pluginsTab})`);
+  await waitFor(() => settings.evaluate('!!document.querySelector(".plugin-library-tabs")'), 'Plugin manager missing');
+  await click(settings, '.plugin-library-tabs button:nth-child(2)');
+  await type(settings, '#plugin-repository-address', repositoryUrl);
+  const scans = [];
+  for (const selector of ['.plugin-repository-address button', '.plugin-repository-actions button:first-child']) {
+    await settings.evaluate(`document.querySelector(${quote(selector)}).scrollIntoView({block:'center'})`);
+    await click(settings, selector);
+    await waitFor(() => settings.evaluate(`!!document.querySelector('.plugin-repository-error, .plugin-repository-status.is-checking, .plugin-repository-form [role="status"]')`), 'Repository check did not start');
+    await waitFor(() => settings.evaluate(`!document.querySelector('.plugin-repository-status.is-checking, .plugin-repository-form [role="status"]')`), 'Repository check did not finish', 190000);
+    assert.equal(await settings.evaluate(`document.querySelector('.plugin-repository-error, .plugin-repository-warnings')?.textContent || ''`), '');
+    const [snapshot] = await settings.invoke('list_plugin_repositories');
+    assert.equal(snapshot.repository.url, repositoryUrl);
+    assert.ok(snapshot.checkedAt > (scans.at(-1)?.checkedAt ?? 0));
+    assert.deepEqual(snapshot.warnings, []);
+    assert.ok(snapshot.plugins.length >= 8 && snapshot.plugins.every(plugin => plugin.checksumVerified));
+    const versions = Object.fromEntries(snapshot.plugins.map(({ manifest }) => [manifest.id, manifest.version]));
+    assert.ok(versions['com.qtools.lan-transfer']);
+    assert.equal(await settings.evaluate('document.querySelectorAll(".plugin-repository-candidate").length'), snapshot.plugins.length);
+    await settings.screenshot('repository-' + (scans.length + 1));
+    scans.push({ checkedAt: snapshot.checkedAt, versions });
+    console.log(`PASS: repository check ${scans.length} returned ${snapshot.plugins.length} verified plugins including LAN transfer ${versions['com.qtools.lan-transfer']}.`);
+  }
+  assert.deepEqual(await mainPage.invoke('list_plugins'), []);
+  return scans;
 }
 
 function restoreTestWindow(pid, title) {
@@ -961,10 +1062,23 @@ async function main() {
       settingsChecks = await verifySettingsUi(mainPage, connections);
     }
     assert.equal((await mainPage.invoke('list_plugins')).length, 0, 'Test database must start without plugins');
+    if (process.env.QTOOLS_TEST_LIVE_REPOSITORY_ONLY === '1') {
+      const scans = await verifyLiveRepository(mainPage, connections);
+      saveResult(processHandle.pid, { scans });
+      console.log('Live repository verification passed. Artifacts: ' + artifacts);
+      return;
+    }
     const packageBase64 = fs.readFileSync(path.join(workspace, 'plugins/base64/base64.qplugin')).toString('base64');
     const inspected = await mainPage.invoke('inspect_plugin', { packageBase64 });
     await mainPage.invoke('install_plugin', { packageBase64, expectedHash: inspected.packageHash, grantedPermissions: ['context.text'] });
     assert.equal((await mainPage.invoke('list_plugins')).length, 1);
+
+    if (process.env.QTOOLS_TEST_DETACH_SHORTCUT_ONLY === '1') {
+      const detachShortcut = await verifyDetachShortcut(mainPage, connections, processHandle.pid);
+      saveResult(processHandle.pid, { detachShortcut });
+      console.log('Native detach shortcut verification passed. Artifacts: ' + artifacts);
+      return;
+    }
 
     if (process.env.QTOOLS_TEST_EMBEDDED_VISIBILITY_ONLY === '1') {
       const embeddedVisibility = await verifyEmbeddedVisibility(mainPage, connections, processHandle.pid, bootstrap.preferences);

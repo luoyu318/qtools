@@ -1,6 +1,6 @@
 # Qtools 插件开发指南
 
-适用：当前 Qtools 开发版本 / Windows；插件 CLI 0.7.1，SDK 0.7.1，宿主内置 Node 24.13.0。新插件使用 manifest v3，支持浏览器 UI、独立 Node 后台和无界面后台。v1/v2 插件继续加载；在 0.4.x 宿主中它们的 `permissions` 仅保留为能力说明，不再触发授权或限制调用。维护仍兼容 0.2.x 的插件时保留旧宿主的真实兼容路径。开发者中心的新建、源码直载和框架热更新属于当前开发版本，已发布的 0.4.1 不包含这些入口。
+适用：当前 Qtools 开发版本 / Windows；插件 CLI 0.7.2，SDK 0.7.2，宿主内置 Node 24.13.0。新插件使用 manifest v3，支持浏览器 UI、独立 Node 后台和无界面后台。v1/v2 插件继续加载；在 0.4.x 宿主中它们的 `permissions` 仅保留为能力说明，不再触发授权或限制调用。维护仍兼容 0.2.x 的插件时保留旧宿主的真实兼容路径。开发者中心的新建、源码直载和框架热更新属于当前开发版本，已发布的 0.4.1 不包含这些入口。
 
 Agent 开发使用仓库内的 [qtools-plugin-dev 技能](../../skills/qtools-plugin-dev/SKILL.md)。完整目录包含可独立使用的 SDK/CLI tarball、类型、Schema、工作区约定与验证说明，随 Git 和源码归档分发，不需要单独发行附件。主仓库维护者通过 [技能同步与检查](../../skills/qtools-plugin-dev/references/maintaining.md) 刷新资源；仓库同步命令不会自动覆盖已安装的技能副本，用户明确要求更新时应先备份完整目录并保留自定义内容。
 
@@ -10,11 +10,11 @@ Agent 开发使用仓库内的 [qtools-plugin-dev 技能](../../skills/qtools-pl
 
 ```powershell
 npm run plugin -- init ../my-plugin --id dev.example.my-plugin --template hybrid
-$sdkPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-sdk-0.7.1.tgz).Path
-$cliPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-0.7.1.tgz).Path
+$sdkPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-sdk-0.7.2.tgz).Path
+$cliPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-0.7.2.tgz).Path
 New-Item -ItemType Directory -Force ..\my-plugin\tooling | Out-Null
 Copy-Item -LiteralPath $sdkPackage, $cliPackage -Destination ..\my-plugin\tooling
-npm --prefix ..\my-plugin pkg set "dependencies.@qtools/plugin-sdk=file:tooling/qtools-plugin-sdk-0.7.1.tgz" "devDependencies.qtools-plugin=file:tooling/qtools-plugin-0.7.1.tgz"
+npm --prefix ..\my-plugin pkg set "dependencies.@qtools/plugin-sdk=file:tooling/qtools-plugin-sdk-0.7.2.tgz" "devDependencies.qtools-plugin=file:tooling/qtools-plugin-0.7.2.tgz"
 npm --prefix ..\my-plugin pkg set "scripts.build=qtools-plugin build ." "scripts.validate=qtools-plugin validate . --host-version 0.4.2" "scripts.dev=qtools-plugin dev ." "scripts.pack=qtools-plugin pack . --host-version 0.4.2"
 npm install --prefix ..\my-plugin --ignore-scripts --no-audit --no-fund
 npm run plugin -- build ../my-plugin
@@ -22,7 +22,7 @@ npm run plugin -- validate ../my-plugin --host-version 0.4.2
 npm run plugin -- pack ../my-plugin --out ../my-plugin.qplugin --host-version 0.4.2
 ```
 
-`--template ui` 创建静态 UI，`react` / `vue` 创建 Vite 框架项目，`hybrid` 创建 UI + Node，`node` 创建持久后台。init 只接受空目录；旧插件不重新 init。可用 `--manifest-version 2` 创建旧版静态 UI；框架和 Node 模板需要 v3。CLI 0.7.1 和 SDK 0.7.1 可通过本地 npm pack 生成的压缩包安装；同时指定两个本地依赖后再安装，避免 npm 提前从公共 registry 查找尚未发布的包。
+`--template ui` 创建静态 UI，`react` / `vue` 创建 Vite 框架项目，`hybrid` 创建 UI + Node，`node` 创建持久后台。init 只接受空目录；旧插件不重新 init。可用 `--manifest-version 2` 创建旧版静态 UI；框架和 Node 模板需要 v3。CLI 0.7.2 和 SDK 0.7.2 可通过本地 npm pack 生成的压缩包安装；同时指定两个本地依赖后再安装，避免 npm 提前从公共 registry 查找尚未发布的包。
 
 若希望在插件目录运行模板生成的 npm scripts，可切换到项目目录再执行：
 
@@ -58,7 +58,7 @@ React/Vue 项目先在项目目录执行 `npm install`、`npm run dev`，保持�
 
 框架项目将 `development.entry` 设为本机开发服务地址，例如 `http://127.0.0.1:5173/`。此字段也可在项目详情编辑。入口必须是项目内安全的 HTML 相对路径，或无凭据、无片段的回环 HTTP 地址；不需要先生成 `dist/` 才能运行开发项目。`development` 仅属于源码扩展，CLI 打包时校验并移除它，正式包继续使用严格清单合同，项目源文件保持原样。
 
-开发项目与数据按项目隔离，不作为正式插件安装。移除登记会保留源码和开发数据。需要独立窗口时，点击运行界面右上角的「独立窗口」，由同一个宿主迁移当前插件；使用 `qtools.state.register` 保存和恢复有限 JSON 编辑状态。脚本在窗口迁移后应重新查询当前视图，再执行 UI 操作或截图。桌面包自带 Node 和 CLI，插件自己的框架构建依赖、生产 npm 依赖仍需在开发机安装。
+开发项目与数据按项目隔离，不作为正式插件安装。移除登记会保留源码和开发数据。需要独立窗口时，点击运行界面右上角的「独立窗口」或按 `Ctrl+D`（macOS 为 `⌘D`），由同一个宿主迁移当前插件。脚本在窗口迁移后应重新查询当前视图，再执行 UI 操作或截图。桌面包自带 Node 和 CLI，插件自己的框架构建依赖、生产 npm 依赖仍需在开发机安装。
 
 ### 正式版与开发版共存
 
@@ -126,6 +126,8 @@ resources 指定随包资源目录/文件，例如外部程序、模型或 nativ
 
 ## 独立窗口与自绘标题栏
 
+内嵌插件就绪后，`Ctrl+D`（macOS 为 `⌘D`）在插件输入框和宿主标题栏都可用。输入法正在组字或宿主对话框打开时不会切换窗口。插件已在独立窗口中运行时，该组合键由插件自行处理。自定义编辑器可通过 `qtools.state.register` 保存和恢复有限的 JSON 编辑状态。
+
 Qtools 0.4.2 起，具有 UI 入口的 v2/v3 插件可以选择宿主标题栏或自绘标题栏。省略 `window` 或使用 `"frame": "host"` 时，独立窗口继续使用宿主外框与窗口按钮；`"frame": "custom"` 让插件铺满独立窗口客户区，自行绘制标题栏、边框和按钮。此配置只影响独立窗口，插件在主窗口内运行时仍保留宿主返回、调试和独立窗口入口。纯后台插件与 v1 不支持该配置。
 
 ```json
@@ -147,7 +149,7 @@ Qtools 0.4.2 起，具有 UI 入口的 v2/v3 插件可以选择宿主标题栏�
 
 阴影由操作系统绘制，宿主外框保持铺满客户区，不为阴影恢复页面外边距。自绘插件可按需要显式配置 `shadow:true` 或 `shadow:false`，原生阴影的实际外观由操作系统决定。
 
-SDK 0.7.1 提供 `qtools.window`。先判断宿主方法支持，再按当前窗口状态启用控件：
+SDK 0.7.2 提供 `qtools.window`。先判断宿主方法支持，再按当前窗口状态启用控件：
 
 ```js
 const capabilities = await qtools.capabilities();

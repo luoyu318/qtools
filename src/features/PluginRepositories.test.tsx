@@ -500,6 +500,17 @@ it('filters updates to plugins tracking that repository and handles prerelease S
   expect(pluginVersionOrder('1.0.0', '1.0.0-beta.10')).toBeGreaterThan(0);
 });
 
+it('limits the empty update message to the scanned list after a partial check', async () => {
+  const warning = '部分附件未检查。';
+  saved = [{ ...snapshot, checkedAt: Date.now(), warnings: [warning] }];
+  const current = { ...installed, version: candidate.manifest.version, packageHash: candidate.packageHash };
+  await renderRepositories(true, [current], { [current.id]: snapshot.repository.url });
+  expect(container.querySelector('.plugin-repository-status')?.textContent).toContain('仅检查最近 20 条发行记录中的正式版');
+  await click(button('只看更新0'));
+  expect(container.querySelector('.plugin-repository-warnings')?.textContent).toContain(warning);
+  expect(container.querySelector('.plugin-repository-no-results')?.textContent).toBe('当前列表中没有可更新的已关联插件。');
+});
+
 it('does not offer silent downgrades or same-version replacement and requires association for local installs', () => {
   expect(repositoryCandidateState({ ...candidate, compatible: false }, undefined, undefined, snapshot.repository.url).disabled).toBe(true);
   expect(repositoryCandidateState(candidate, { ...installed, version: '2.0.0' }, snapshot.repository.url, snapshot.repository.url).label).toBe('已安装较新版本');

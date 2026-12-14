@@ -134,8 +134,10 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
   const title = detached
     ? launch.runtime.manifest.contributes.commands.find(command => command.id === launch.activation.commandId)?.title || name
     : name;
+  const detachShortcut = /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? '⌘D' : 'Ctrl+D';
   const protocol = `qtools.plugin/${launch.runtime.manifest.manifestVersion}`;
   const headless = !launch.runtime.manifest.entry;
+  const canDetach = !detached && !headless;
   const customFrame = detached && (windowFrame ?? localFrame) === 'custom';
 
   const emit = useCallback((event: string, payload: unknown) => {
@@ -363,6 +365,33 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
     }
   }, [close, emit, launch, protocol, refreshWindowState, respondError, stateRequest]);
 
+  const detach = useCallback(async () => {
+    if (!canDetach || !ready.current || closed.current || moving.current || hostDialogOpen.current) return;
+    dropController.current?.reset('moving');
+    moving.current = true; setBusy(true);
+    try {
+      const viewState = await stateRequest('snapshot');
+      if (closed.current) return;
+      await request('open_plugin_window', { sessionId: launch.activation.sessionId, viewState });
+    } catch (error) {
+      moving.current = false; setBusy(false);
+      callbacks.current.onError(errorText(error));
+    }
+  }, [canDetach, launch.activation.sessionId, stateRequest]);
+
+  useEffect(() => {
+    if (!canDetach) return;
+    const keydown = (event: KeyboardEvent) => {
+      if (event.ctrlKey === event.metaKey || event.altKey || event.shiftKey || event.isComposing || event.keyCode === 229
+        || (event.code !== 'KeyD' && event.key.toLowerCase() !== 'd') || hostDialogOpen.current || !ready.current || closed.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) void detach();
+    };
+    window.addEventListener('keydown', keydown, true);
+    return () => window.removeEventListener('keydown', keydown, true);
+  }, [canDetach, detach]);
+
   const onFrameLoad = useCallback(() => {
     if (!closed.current && port.current && developmentReload) { void developmentReload(); return; }
     if (closed.current || port.current) return;
@@ -376,6 +405,10 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
     channel.port1.start();
     stateChannel.port1.onmessage = event => {
       const message = event.data;
+      if (message?.event === 'runtime.detach') {
+        void detach();
+        return;
+      }
       if (message?.event === 'runtime.escape') {
         if (!detached && !moving.current && !hostDialogOpen.current) close();
         return;
@@ -398,28 +431,12 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
       else pending.reject(new Error(typeof message.error === 'string' ? message.error : '插件界面迁移失败。'));
     };
     stateChannel.port1.start();
-    frame.current?.contentWindow?.postMessage({ type: 'qtools:state-init', escapeToHost: !detached, restoreWindowFrame: detached, developmentConsole: Boolean(launch.development) }, '*', [stateChannel.port2]);
+    frame.current?.contentWindow?.postMessage({ type: 'qtools:state-init', escapeToHost: !detached, detachToHost: canDetach, restoreWindowFrame: detached, developmentConsole: Boolean(launch.development) }, '*', [stateChannel.port2]);
     frame.current?.contentWindow?.postMessage({ type: 'qtools:init', protocol }, '*', [channel.port2]);
     startupTimer.current = setTimeout(() => {
       if (!ready.current && !closed.current) close('插件启动超时，入口脚本没有完成与 Qtools 的连接。');
     }, 10_000);
-  }, [close, detached, developmentReload, developmentDebug, handleRequest, launch.activation.sessionId, launch.development, protocol, restoreWindowFrame]);
-
-  const detach = async () => {
-    if (!ready.current || closed.current || moving.current) return;
-    dropController.current?.reset('moving');
-    moving.current = true; setBusy(true);
-    try {
-      const viewState = await stateRequest('snapshot');
-      if (closed.current) return;
-      await request('open_plugin_window', { sessionId: launch.activation.sessionId, viewState });
-      // The backend commits only after the target has restored its view and
-      // reported ready. Cancellation leaves this iframe and its inputs intact.
-    } catch (error) {
-      moving.current = false; setBusy(false);
-      callbacks.current.onError(errorText(error));
-    }
-  };
+  }, [canDetach, close, detach, detached, developmentReload, developmentDebug, handleRequest, launch.activation.sessionId, launch.development, protocol, restoreWindowFrame]);
 
   useEvent<Preferences>('preferences-changed', next => {
     preferences.current = { theme: next.theme, accentColor: next.accentColor };
@@ -548,7 +565,7 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
       <div className="plugin-header-actions">
         {detached && !failed && launch.runtime.manifest.window?.frame === 'custom' && <button className="icon-button" aria-label="使用自绘标题栏" title="使用自绘标题栏" onClick={() => void changeWindowFrame('custom')}><PanelTop size={15} /></button>}
         {launch.development && <><button className="icon-button" aria-label="重载开发插件" title="重载开发插件（Ctrl+R）" disabled={developmentRefreshing} onClick={() => void developmentReload?.()}><RefreshCw size={15} className={developmentRefreshing ? 'spin' : ''} /></button><button className="icon-button" aria-label="调试开发插件" title="调试开发插件（Ctrl+Shift+I）" onClick={developmentDebug}><Bug size={15} /></button></>}
-        {!detached && !headless && <button type="button" className="icon-button detach-button" aria-label="独立窗口" title={busy ? '正在迁移到独立窗口…' : '独立窗口'} aria-busy={busy}
+        {canDetach && <button type="button" className="icon-button detach-button" aria-label="独立窗口" title={busy ? '正在迁移到独立窗口…' : `独立窗口（${detachShortcut}）`} aria-busy={busy}
           onClick={() => void detach()} disabled={connecting || busy || Boolean(failed)}>
           <ArrowUpRight size={15} />
         </button>}

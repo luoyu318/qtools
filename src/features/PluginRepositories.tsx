@@ -228,7 +228,7 @@ export function PluginRepositories({ active, plugins, sources, disabled, autoChe
     <div className="plugin-repository-summary"><strong>已订阅仓库 · {repositories.length}</strong><button type="button" className={updatesOnly ? 'active' : ''} aria-pressed={updatesOnly} onClick={() => setUpdatesOnly(current => !current)}>只看更新<span>{updateCount}</span></button></div>
     {repositories.map(snapshot => {
       const checking = progress?.kind === 'check' && progress.repositoryUrl === snapshot.repository.url;
-      const status = checking ? `${progressMessage}${progressDetails}` : `${snapshot.checkedAt ? `上次检查：${new Date(snapshot.checkedAt).toLocaleString()}` : '尚未成功检查'} · 仅检查最近 20 个正式发行版`;
+      const status = checking ? `${progressMessage}${progressDetails}` : `${snapshot.checkedAt ? `上次检查：${new Date(snapshot.checkedAt).toLocaleString()}` : '尚未成功检查'} · 仅检查最近 20 条发行记录中的正式版`;
       const candidates = snapshot.plugins.filter(candidate => !updatesOnly || sources[candidate.manifest.id] === snapshot.repository.url
         && repositoryCandidateState(candidate, plugins.find(plugin => plugin.id === candidate.manifest.id), sources[candidate.manifest.id], snapshot.repository.url).update);
       return <article className="plugin-repository" key={snapshot.repository.url} aria-label={`${snapshot.repository.owner}/${snapshot.repository.name}`}>
@@ -245,7 +245,7 @@ export function PluginRepositories({ active, plugins, sources, disabled, autoChe
             <button type="button" className={`button small${state.update ? ' primary' : ''}`} disabled={blocked || !desktop || state.disabled} onClick={event => void inspect(snapshot, candidate, event.currentTarget)}><Download size={13} />{state.label}</button>
           </div>;
         })}</div>
-        {candidates.length === 0 && <p className="plugin-repository-no-results">{updatesOnly ? '此仓库没有需要更新的已关联插件。' : '没有找到可识别的正式版 .qplugin。请确认作者已在 Release 上传安装包，源码 ZIP 不能直接安装。'}</p>}
+        {candidates.length === 0 && <p className="plugin-repository-no-results">{updatesOnly ? '当前列表中没有可更新的已关联插件。' : '没有找到可识别的正式版 .qplugin。请确认作者已在 Release 上传安装包，源码 ZIP 不能直接安装。'}</p>}
       </article>;
     })}
     {loaded && repositories.length === 0 && <div className="empty-state plugin-repository-empty"><PackageOpen size={29} /><strong>添加第一个插件仓库</strong><span>每位作者可以独立发布插件。添加仓库后，在这里选择需要的工具并查看能力说明。</span><code>https://gitee.com/luoyu318/qtools-plugins</code></div>}
