@@ -1,6 +1,6 @@
 # @qtools/plugin-sdk
 
-Qtools 插件 SDK 0.7.3。窗口与原生文件拖放能力需要 Qtools 0.4.2；原有方法保持兼容。浏览器普通脚本使用 `runtime.js` 与 `QtoolsPlugin.createQtools()`；打包器使用 `import { createQtools } from '@qtools/plugin-sdk/browser'`。Node 后台使用 `import { qtools } from '@qtools/plugin-sdk/node'` 或 CommonJS 的 `require('@qtools/plugin-sdk/node')`。
+Qtools 插件 SDK 0.7.4。窗口与原生文件拖放能力需要 Qtools 0.4.2；原有方法保持兼容。浏览器普通脚本使用 `runtime.js` 与 `QtoolsPlugin.createQtools()`；打包器使用 `import { createQtools } from '@qtools/plugin-sdk/browser'`。Node 后台使用 `import { qtools } from '@qtools/plugin-sdk/node'` 或 CommonJS 的 `require('@qtools/plugin-sdk/node')`。
 
 普通 `<script>` 中使用异步函数等待激活：
 

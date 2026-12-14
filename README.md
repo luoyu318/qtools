@@ -4,7 +4,7 @@
 
 一个以搜索框为入口的 Windows 桌面效率工具，让应用、文件和小工具随叫随到。
 
-Windows x64 · v0.4.1 · 本地优先 · UI / Node 插件
+Windows x64 · v0.7.4 · 本地优先 · UI / Node 插件
 
 **[下载 Windows 版](#下载) · [下载插件](https://gitee.com/luoyu318/qtools-plugins/releases) · [快速开始](#快速开始) · [功能一览](#功能一览) · [插件扩展](#插件扩展) · [开发与文档](#开发与文档)**
 
@@ -12,14 +12,14 @@ Windows x64 · v0.4.1 · 本地优先 · UI / Node 插件
 
 ## 下载
 
-当前版本：[v0.4.1](https://gitee.com/luoyu318/qtools/releases/tag/v0.4.1)，适用于 Windows x64。查看[本次更新](docs/releases/v0.4.1.md)。
+当前版本 [v0.7.4](https://gitee.com/luoyu318/qtools/releases/tag/v0.7.4) 适用于 Windows x64。查看[本次更新](docs/releases/v0.7.4.md)。
 
 | 下载 | 适合谁 |
 | --- | --- |
-| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.4.1/Qtools_0.4.1_x64-setup.exe) | 希望通过安装程序完成安装。 |
-| [便携版 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.4.1/Qtools-0.4.1-portable-win-x64.zip) | 希望解压运行，并将数据保存在解压目录。 |
+| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.7.4/Qtools_0.7.4_x64-setup.exe) | 希望通过安装程序完成安装。 |
+| [便携版 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.7.4/Qtools-0.7.4-portable-win-x64.zip) | 希望解压运行，并将数据保存在解压目录。 |
 
-[发行说明、文件大小与 SHA256](https://gitee.com/luoyu318/qtools/releases/tag/v0.4.1)
+[发行说明、文件大小与 SHA256](https://gitee.com/luoyu318/qtools/releases/tag/v0.7.4)
 
 本版随应用交付 Node.js 24.13.0，插件后台不依赖用户另装 Node。发行附件只包含安装版与便携版；插件请从[插件仓库](https://gitee.com/luoyu318/qtools-plugins/releases)获取。
 
@@ -66,7 +66,7 @@ SDK、CLI、开发 skill 和插件示例保留在源码仓库，开发方式见[
 
 运行需要 WebView2。免安装版请保留 EXE 旁的完整 `node/` 目录、`Everything64.dll` 和许可证文件，分别供插件后台与文件搜索使用；不要只复制 EXE。
 
-便携版同时保留 `.qtools-portable` 标记，数据和缓存保存在解压目录的 `data/` 中。请解压到可写目录；升级时继续保留自己的 `data/`。当前源码已加入一次性迁移：启动便携版时会把旧版默认用户目录中的历史记录、快捷入口、插件和缓存合并到便携目录，已有便携数据优先保留，旧目录保留。该修复尚未包含在已发布的 v0.4.1 安装包中，详见[待发布更新](docs/releases/unreleased.md)。
+便携版同时保留 `.qtools-portable` 标记，数据和缓存保存在解压目录的 `data/` 中。请解压到可写目录，升级时继续保留自己的 `data/`。首次启动便携版时，应用会把旧版默认用户目录中的历史记录、快捷入口、插件和缓存合并到便携目录，优先保留已有便携数据，并保留旧目录。详见[迁移说明](docs/releases/v0.7.0.md)。
 
 ### 2. 呼出、搜索、打开
 
@@ -137,6 +137,6 @@ npm run desktop:build
 | [0.2.0 验收报告](docs/plugins/acceptance-2026-12-04.md) | 任务与验证结果的对应关系。 |
 | [插件隔离实验页](docs/plugin-lab/index.html) · [交互原型](docs/prototype/index.html) | 下载到本地后用浏览器打开。 |
 
-开发插件：`npm run plugin -- init ../my-plugin --id dev.example.my-plugin --template ui`；另有 React、Vue、混合与无界面 Node 模板。当前开发源码提供「设置 → 开发者」的新建与导入，点击「运行插件」可在主搜索窗口查看 UI。项目设置位于各自卡片下方，可点击展开或收起；运行界面右上角可重载、调试或切换「独立窗口」。静态源码保存后刷新，React/Vue 使用本地开发服务热更新，CLI/AI agent 可连接同一个活动宿主会话。已发布的 v0.4.1 不包含这些新入口，详见[待发布更新](docs/releases/unreleased.md)。
+使用 `npm run plugin -- init ../my-plugin --id dev.example.my-plugin --template ui` 创建插件，另有 React、Vue、混合与无界面 Node 模板。也可以在「设置 → 开发者」中新建或导入项目，点击「运行插件」在主搜索窗口查看 UI。项目设置位于各自卡片下方，可点击展开或收起。运行界面右上角可重载、调试或切换「独立窗口」。静态源码保存后刷新，React/Vue 使用本地开发服务热更新，CLI/AI agent 可连接同一个活动宿主会话。详见[插件开发指南](docs/plugins/developer-guide.md)。
 
 运行 `npm run plugin:test` 验证 SDK/CLI，`npm run plugin:examples` 打包五个 v3 UI 示例。Node 示例的打包与测试见 [node-workbench](plugins/node-workbench/README.md)。

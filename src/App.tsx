@@ -79,11 +79,6 @@ export function App() {
       .then(launch => { if (!detachedLaunchReceived.current) { pluginLaunchRef.current = launch; setPluginLaunch(launch); } })
       .catch(error => { if (!detachedLaunchReceived.current) setFatal(errorText(error)); });
   }, []);
-  useEffect(() => {
-    if (!bootstrap || !desktop || params.has('settings') || detachedPluginSessionId) return;
-    void request('frontend_ready').catch(error => notify(errorText(error)));
-  }, [Boolean(bootstrap), notify]);
-
   const isSettings = params.has('settings') || previewPage === 'settings';
   if (fatal) return <main className="fatal-error"><AlertCircle /><h1>Qtools 未能加载</h1><p>{fatal}</p><button className="button primary" onClick={() => location.reload()}>重新加载</button></main>;
   if (!bootstrap) return <div className="startup-state">正在准备 Qtools…</div>;

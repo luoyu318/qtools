@@ -53,6 +53,7 @@ struct AppState {
     status: Mutex<IndexStatus>,
     executing: AtomicBool,
     frontend_ready: AtomicBool,
+    main_window_size_saved: AtomicBool,
     exit_pending: Mutex<Option<(u64, HashSet<String>)>>,
     icon_directory: PathBuf,
     plugin_directory: PathBuf,
@@ -1043,6 +1044,95 @@ fn repair_custom_icons(
     Ok(())
 }
 
+const LAUNCHER_MIN_HEIGHT: f64 = 200.0;
+
+fn remember_host_window_size(window: &tauri::Window, physical: tauri::PhysicalSize<u32>) {
+    let Some(state) = window.app_handle().try_state::<AppState>() else {
+        return;
+    };
+    let minimum = match window.label() {
+        "settings" => (680.0, 500.0),
+        "main" => {
+            if !state
+                .plugin_sessions
+                .try_lock()
+                .is_ok_and(|sessions| launcher_is_always_on_top(&sessions))
+            {
+                return;
+            }
+            (360.0, LAUNCHER_MIN_HEIGHT)
+        }
+        _ => return,
+    };
+    let Ok(scale) = window.scale_factor() else {
+        return;
+    };
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    let size = WindowSize {
+        width: physical.width as f64 / scale,
+        height: physical.height as f64 / scale,
+    };
+    if size.width < minimum.0 || size.height < minimum.1 {
+        return;
+    }
+    if window.label() == "main" {
+        state.main_window_size_saved.store(true, Ordering::Relaxed);
+        let _ = window.emit("launcher-manually-resized", ());
+    }
+    if let Ok(database) = state.database.lock() {
+        let _ = database.save_window_size(window.label(), size);
+    };
+}
+
+fn launcher_startup_size(
+    manual: Option<WindowSize>,
+    legacy: Option<WindowSize>,
+    work_height: f64,
+) -> Option<(WindowSize, bool)> {
+    if let Some(size) = manual {
+        return Some((size, true));
+    }
+    let mut size = legacy?;
+    let capped_height = 620.0_f64.min(work_height * 0.7);
+    let automatic = [240.0, 281.0, 312.0, 620.0, capped_height]
+        .iter()
+        .any(|height| (size.height - height).abs() < 1.0);
+    if automatic {
+        size.height = LAUNCHER_MIN_HEIGHT;
+    }
+    Some((size, !automatic))
+}
+
+fn restore_launcher_size(
+    window: &WebviewWindow,
+    database: &storage::Database,
+) -> tauri::Result<bool> {
+    let Some(monitor) = window.current_monitor()?.or(window.primary_monitor()?) else {
+        return Ok(false);
+    };
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let work_height = area.size.height as f64 / scale;
+    let Some((size, manual)) = launcher_startup_size(
+        database.window_size("main"),
+        database.legacy_launcher_size(),
+        work_height,
+    ) else {
+        return Ok(false);
+    };
+    let (width, height) = clamp_window_size(
+        size,
+        area.size.width as f64 / scale - 24.0,
+        work_height - 24.0,
+        360.0,
+        LAUNCHER_MIN_HEIGHT,
+    );
+    window.set_size(tauri::LogicalSize::new(width, height))?;
+    Ok(manual)
+}
+
 fn show_launcher(app: &tauri::AppHandle) -> Result<(), String> {
     let window = app.get_webview_window("main").ok_or("主窗口不可用")?;
     let prefs = app
@@ -1064,22 +1154,16 @@ fn show_launcher(app: &tauri::AppHandle) -> Result<(), String> {
         let scale = monitor.scale_factor();
         let current = window.inner_size().map_err(error)?;
         let current_scale = window.scale_factor().map_err(error)?;
-        let requested = app
-            .state::<AppState>()
-            .database
-            .lock()
-            .map_err(error)?
-            .window_size("main")
-            .unwrap_or(WindowSize {
-                width: 800.0,
-                height: current.height as f64 / current_scale,
-            });
+        let requested = WindowSize {
+            width: current.width as f64 / current_scale,
+            height: current.height as f64 / current_scale,
+        };
         let (width, height) = clamp_window_size(
             requested,
             area.size.width as f64 / scale - 24.0,
             area.size.height as f64 / scale - 24.0,
             360.0,
-            240.0,
+            LAUNCHER_MIN_HEIGHT,
         );
         window
             .set_size(tauri::LogicalSize::new(width, height))
@@ -1177,18 +1261,12 @@ fn sync_launcher_window_level(app: &tauri::AppHandle) {
 
 #[tauri::command]
 fn bootstrap(state: State<AppState>) -> Result<Bootstrap, String> {
-    let main_window_size_saved = state
-        .database
-        .lock()
-        .map_err(error)?
-        .window_size("main")
-        .is_some();
     Ok(Bootstrap {
         preferences: state.preferences.read().map_err(error)?.clone(),
         status: state.status.lock().map_err(error)?.clone(),
         version: env!("CARGO_PKG_VERSION").into(),
         native_window_shadow: ShadowMode::current().native(),
-        main_window_size_saved,
+        main_window_size_saved: state.main_window_size_saved.load(Ordering::Relaxed),
     })
 }
 #[tauri::command]
@@ -2756,13 +2834,20 @@ fn frontend_ready(
     app: tauri::AppHandle,
     window: WebviewWindow,
     state: State<AppState>,
+    height: Option<f64>,
 ) -> Result<(), String> {
     if window.label() != "main" {
         return Err("窗口身份不匹配".into());
     }
-    if !state.frontend_ready.swap(true, Ordering::SeqCst)
-        && !std::env::args().any(|arg| arg == "--background")
-    {
+    if state.frontend_ready.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    if let Some(height) = height {
+        if let Err(message) = resize_main(app.clone(), window, height) {
+            eprintln!("Qtools 主窗口初始测高失败：{message}");
+        }
+    }
+    if !std::env::args().any(|arg| arg == "--background") {
         show_launcher(&app)?;
     }
     Ok(())
@@ -2771,6 +2856,10 @@ fn frontend_ready(
 fn resize_main(app: tauri::AppHandle, window: WebviewWindow, height: f64) -> Result<(), String> {
     if window.label() != "main" || !height.is_finite() {
         return Err("窗口参数无效".into());
+    }
+    #[cfg(windows)]
+    if window_frame::launcher_is_resizing() {
+        return Ok(());
     }
     if window.is_maximized().map_err(error)? {
         return Ok(());
@@ -2785,7 +2874,7 @@ fn resize_main(app: tauri::AppHandle, window: WebviewWindow, height: f64) -> Res
         .unwrap_or(700.0);
     let size = window.inner_size().map_err(error)?;
     let scale = window.scale_factor().map_err(error)?;
-    let requested_height = height.clamp(200.0, max.max(200.0));
+    let requested_height = height.clamp(LAUNCHER_MIN_HEIGHT, max.max(LAUNCHER_MIN_HEIGHT));
     if ((size.height as f64 / scale) - requested_height).abs() < 1.5 {
         return Ok(());
     }
@@ -3032,6 +3121,8 @@ pub fn run() {
         .setup(move |app| {
             if let Some(main) = app.get_webview_window("main") {
                 shadow_mode.apply(&main);
+                #[cfg(windows)]
+                window_frame::watch_launcher_resize(&main);
             }
             let directory = data_directory
                 .clone()
@@ -3079,6 +3170,11 @@ pub fn run() {
                 }
             }
             plugin_install::recover(&plugin_directory, &database)?;
+            let main_window_size_saved = if let Some(main) = app.get_webview_window("main") {
+                restore_launcher_size(&main, &database)?
+            } else {
+                false
+            };
             let mut reserved_roots = vec![directory.clone(), cache_directory.clone()];
             if let Some(parent) = std::env::current_exe()?.parent() {
                 reserved_roots.push(parent.to_owned());
@@ -3112,6 +3208,7 @@ pub fn run() {
                 }),
                 executing: AtomicBool::new(false),
                 frontend_ready: AtomicBool::new(false),
+                main_window_size_saved: AtomicBool::new(main_window_size_saved),
                 exit_pending: Mutex::new(None),
                 icon_directory,
                 plugin_directory: plugin_directory.clone(),
@@ -3240,27 +3337,9 @@ pub fn run() {
                     if let Ok(mut frames) = state.plugin_window_frames.lock() { frames.remove(window.label()); }
                 }
             }
-            if matches!(window.label(), "main" | "settings") {
+            if window.label() == "settings" {
                 if let tauri::WindowEvent::Resized(size) = event {
-                    let scale = window.scale_factor().unwrap_or(1.0);
-                    if scale.is_finite() && scale > 0.0 {
-                        let size = WindowSize {
-                            width: size.width as f64 / scale,
-                            height: size.height as f64 / scale,
-                        };
-                        let minimum = if window.label() == "settings" {
-                            (680.0, 500.0)
-                        } else {
-                            (360.0, 240.0)
-                        };
-                        if size.width >= minimum.0 && size.height >= minimum.1 {
-                            if let Some(state) = window.app_handle().try_state::<AppState>() {
-                                if let Ok(database) = state.database.lock() {
-                                    let _ = database.save_window_size(window.label(), size);
-                                }
-                            }
-                        }
-                    }
+                    remember_host_window_size(window, *size);
                 }
             }
             if window.label().starts_with("plugin-") {
@@ -4473,7 +4552,10 @@ mod visible_file_entries_tests {
 
 #[cfg(test)]
 mod window_size_tests {
-    use super::{clamp_window_size, plugin_command_title, plugin_window_icon, BASE64};
+    use super::{
+        clamp_window_size, launcher_startup_size, plugin_command_title, plugin_window_icon, BASE64,
+        LAUNCHER_MIN_HEIGHT,
+    };
     use crate::model::WindowSize;
     use crate::plugin::{Activation, PluginLaunch, RuntimeBundle};
     use base64::Engine as _;
@@ -4530,6 +4612,44 @@ mod window_size_tests {
         assert!(plugin_window_icon(&data_url).is_some());
         assert!(plugin_window_icon("data:image/svg+xml;base64,PHN2Zy8+").is_none());
         assert!(plugin_window_icon("data:image/png;base64,not-base64!").is_none());
+    }
+
+    #[test]
+    fn automatic_launcher_heights_do_not_override_the_initial_content_measurement() {
+        assert_eq!(launcher_startup_size(None, None, 1080.0), None);
+        let compact = WindowSize {
+            width: 932.0,
+            height: LAUNCHER_MIN_HEIGHT,
+        };
+        for height in [240.0, 281.0, 312.0, 620.0, 509.6, 510.0] {
+            let legacy = WindowSize { height, ..compact };
+            assert_eq!(
+                launcher_startup_size(None, Some(legacy), 728.0),
+                Some((compact, false))
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_launcher_resize_takes_precedence_even_at_old_automatic_heights() {
+        let legacy = WindowSize {
+            width: 932.0,
+            height: 500.0,
+        };
+        assert_eq!(
+            launcher_startup_size(None, Some(legacy), 1080.0),
+            Some((legacy, true))
+        );
+        for height in [200.0, 240.0, 281.0, 312.0, 620.0] {
+            let manual = WindowSize {
+                width: 880.0,
+                height,
+            };
+            assert_eq!(
+                launcher_startup_size(Some(manual), Some(legacy), 1080.0),
+                Some((manual, true))
+            );
+        }
     }
 
     #[test]

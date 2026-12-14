@@ -2,14 +2,78 @@ use tauri::WebviewWindow;
 
 #[cfg(windows)]
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     Graphics::Dwm::{
         DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMNCRP_ENABLED, DWMWA_BORDER_COLOR,
         DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
         DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWINDOWATTRIBUTE,
     },
-    UI::Controls::MARGINS,
+    UI::{
+        Controls::MARGINS,
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        WindowsAndMessaging::{WM_EXITSIZEMOVE, WM_NCDESTROY, WM_SIZING},
+    },
 };
+
+#[cfg(windows)]
+thread_local! {
+    static LAUNCHER: std::cell::RefCell<Option<tauri::Window>> = const { std::cell::RefCell::new(None) };
+    static RESIZE_START: std::cell::Cell<Option<tauri::PhysicalSize<u32>>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(windows)]
+pub fn watch_launcher_resize(window: &WebviewWindow) {
+    let Ok(handle) = window.hwnd() else { return };
+    if unsafe { SetWindowSubclass(HWND(handle.0), Some(launcher_proc), 1, 0) }.as_bool() {
+        LAUNCHER.replace(Some(window.as_ref().window()));
+    } else {
+        eprintln!("Qtools 主窗口无法监听手动调整大小");
+    }
+}
+
+#[cfg(windows)]
+pub fn launcher_is_resizing() -> bool {
+    RESIZE_START.get().is_some()
+}
+
+#[cfg(windows)]
+fn finish_launcher_resize() {
+    let Some(initial) = RESIZE_START.take() else {
+        return;
+    };
+    let Some(main) = LAUNCHER.with_borrow(Clone::clone) else {
+        return;
+    };
+    let Ok(size) = main.inner_size() else { return };
+    if size != initial {
+        crate::remember_host_window_size(&main, size);
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn launcher_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    subclass: usize,
+    _data: usize,
+) -> LRESULT {
+    match message {
+        WM_SIZING if !launcher_is_resizing() => {
+            let main = LAUNCHER.with_borrow(Clone::clone);
+            RESIZE_START.set(main.and_then(|window| window.inner_size().ok()));
+        }
+        WM_EXITSIZEMOVE => finish_launcher_resize(),
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(hwnd, Some(launcher_proc), subclass);
+            RESIZE_START.take();
+            LAUNCHER.take();
+        }
+        _ => {}
+    }
+    DefSubclassProc(hwnd, message, wparam, lparam)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShadowMode {

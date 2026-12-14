@@ -147,6 +147,10 @@ mod tests {
             width: 720.0,
             height: 480.0,
         };
+        let legacy = WindowSize {
+            width: 800.0,
+            height: 312.0,
+        };
         let settings = WindowSize {
             width: 1120.0,
             height: 760.0,
@@ -157,6 +161,8 @@ mod tests {
         };
         {
             let db = Database::open(&path).unwrap();
+            db.save_window_size_key("window-size:main", legacy).unwrap();
+            assert_eq!(db.window_size("main"), None);
             db.save_window_size("main", main).unwrap();
             db.save_window_size("settings", settings).unwrap();
             db.save_plugin_window_size("dev.qtools.example", plugin)
@@ -178,6 +184,7 @@ mod tests {
         {
             let db = Database::open(&path).unwrap();
             assert_eq!(db.window_size("main"), Some(main));
+            assert_eq!(db.legacy_launcher_size(), Some(legacy));
             assert_eq!(db.window_size("settings"), Some(settings));
             assert_eq!(db.plugin_window_size("dev.qtools.example"), Some(plugin));
             assert_eq!(db.plugin_window_size("dev.qtools.other"), None);
@@ -1612,10 +1619,15 @@ impl Database {
     }
 
     pub fn window_size(&self, label: &str) -> Option<WindowSize> {
-        if !matches!(label, "main" | "settings") {
-            return None;
+        match label {
+            "main" => self.read_window_size("window-size:main:manual"),
+            "settings" => self.read_window_size("window-size:settings"),
+            _ => None,
         }
-        self.read_window_size(&format!("window-size:{label}"))
+    }
+
+    pub fn legacy_launcher_size(&self) -> Option<WindowSize> {
+        self.read_window_size("window-size:main")
     }
 
     pub fn plugin_window_size(&self, plugin_id: &str) -> Option<WindowSize> {
@@ -1679,10 +1691,11 @@ impl Database {
     }
 
     pub fn save_window_size(&self, label: &str, size: WindowSize) -> Result<(), String> {
-        if !matches!(label, "main" | "settings") {
-            return Err("窗口类型无效".into());
+        match label {
+            "main" => self.save_window_size_key("window-size:main:manual", size),
+            "settings" => self.save_window_size_key("window-size:settings", size),
+            _ => Err("窗口类型无效".into()),
         }
-        self.save_window_size_key(&format!("window-size:{label}"), size)
     }
 
     pub fn save_plugin_window_size(&self, plugin_id: &str, size: WindowSize) -> Result<(), String> {

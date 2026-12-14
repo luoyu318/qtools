@@ -20,6 +20,14 @@ function availableScreenHeight() {
   return Number.isFinite(height) && height > 0 ? height : 1000;
 }
 
+function launcherHeight(surface: HTMLElement, content: HTMLElement, embedded: boolean) {
+  const height = embedded ? 620 : content.scrollHeight;
+  if (!height) return null;
+  const style = getComputedStyle(surface);
+  const borderHeight = (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
+  return height + borderHeight + (surface.classList.contains('is-custom-shadow-frame') ? 32 : 0);
+}
+
 type ContextMatch =
   | { kind: 'text'; value: string; items: Entry[]; source: PluginTextContext['source']; mimeType: string }
   | { kind: 'image'; value: string; name: string; size: number };
@@ -269,25 +277,27 @@ export function Launcher({ bootstrap, notify, onPreviewSettings, nativeShadow = 
   }, [fileSearchEnabled, fileSearchStatus.state, query]);
   useEffect(() => { focus(); }, [focus]);
   useEffect(() => {
+    if (!desktop) return;
+    const height = autoResizeEnabled.current && panel.current && panelContent.current
+      ? launcherHeight(panel.current, panelContent.current, false) : null;
+    void request('frontend_ready', { height }).catch(error => notify(errorText(error)));
+  }, [notify]);
+  const scheduleResize = useCallback(() => {
+    if (!desktop || !autoResizeEnabled.current || resizeFrame.current !== null) return;
+    resizeFrame.current = window.requestAnimationFrame(() => {
+      resizeFrame.current = null;
+      if (!autoResizeEnabled.current || !panel.current || !panelContent.current) return;
+      const height = launcherHeight(panel.current, panelContent.current, Boolean(pluginLaunchRef.current));
+      if (!height || (lastResizeHeight.current !== null && Math.abs(lastResizeHeight.current - height) < 2)) return;
+      lastResizeHeight.current = height;
+      void request('resize_main', { height }).catch(console.error);
+    });
+  }, []);
+  useEffect(() => {
     const surface = panel.current;
     const content = panelContent.current;
     if (!desktop || !surface || !content) return;
-    const observer = new ResizeObserver(() => {
-      if (!autoResizeEnabled.current) return;
-      if (resizeFrame.current !== null) window.cancelAnimationFrame(resizeFrame.current);
-      resizeFrame.current = window.requestAnimationFrame(() => {
-        resizeFrame.current = null;
-        const height = pluginLaunch ? 620 : content.scrollHeight;
-        if (!height) return;
-        const style = getComputedStyle(surface);
-        const borderHeight = (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
-        const shadowGutter = surface.classList.contains('is-custom-shadow-frame') ? 32 : 0;
-        const requestedHeight = height + borderHeight + shadowGutter;
-        if (lastResizeHeight.current !== null && Math.abs(lastResizeHeight.current - requestedHeight) < 2) return;
-        lastResizeHeight.current = requestedHeight;
-        void request('resize_main', { height: requestedHeight }).catch(console.error);
-      });
-    });
+    const observer = new ResizeObserver(scheduleResize);
     observer.observe(content);
     observer.observe(surface);
     return () => {
@@ -295,7 +305,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings, nativeShadow = 
       if (resizeFrame.current !== null) window.cancelAnimationFrame(resizeFrame.current);
       resizeFrame.current = null;
     };
-  }, [Boolean(pluginLaunch)]);
+  }, [Boolean(pluginLaunch), scheduleResize]);
   const open = useCallback(async (entry: Entry) => {
     if (executeLock.current || searchPending) return;
     if (entry.source === 'everything' && (!fileResultsCurrent || !visibleFiles.some(file => file.id === entry.id))) return;
@@ -333,7 +343,6 @@ export function Launcher({ bootstrap, notify, onPreviewSettings, nativeShadow = 
   }, [matchedContext, notify, query, searchPending, fileResultsCurrent, visibleFiles, fileResultToken, showPlugin]);
   const matchPastedText = useCallback(async (text: string, preventDefault: () => void, isCurrent: () => boolean = () => true, source: PluginTextContext['source'] = 'paste', mimeType = 'text/plain') => {
     if (!text.trim()) return false;
-    autoResizeEnabled.current = true;
     preventDefault();
     try {
       let candidates: Entry[] = [];
@@ -343,6 +352,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings, nativeShadow = 
         if (!isCurrent()) return true;
       }
       if (candidates.length) {
+        autoResizeEnabled.current = true;
         setMatchedContext({ kind: 'text', value: text, items: candidates, source, mimeType });
         setQuery('');
         setSelected(0);
@@ -353,6 +363,7 @@ export function Launcher({ bootstrap, notify, onPreviewSettings, nativeShadow = 
       notify(errorText(error));
     }
     if (source !== 'clipboard') {
+      autoResizeEnabled.current = true;
       setQuery(text.slice(0, 240));
       setMatchedContext(null);
     }
@@ -379,7 +390,13 @@ export function Launcher({ bootstrap, notify, onPreviewSettings, nativeShadow = 
     fileCheckStarted.current = false;
   });
   useEvent('entries-changed', () => setRevision(value => value + 1));
+  useEvent('launcher-manually-resized', () => {
+    autoResizeEnabled.current = false;
+    lastResizeHeight.current = null;
+  });
   useEvent('launcher-shown', () => {
+    lastResizeHeight.current = null;
+    scheduleResize();
     setRevision(value => value + 1);
     focus(); applyClipboard(); setScreenHeight(availableScreenHeight());
   });

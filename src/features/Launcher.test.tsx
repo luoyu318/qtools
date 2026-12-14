@@ -66,7 +66,6 @@ function deferred<T>() {
 describe('Launcher context', () => {
   let container: HTMLDivElement;
   let root: Root;
-  let resizeCallback: ResizeObserverCallback | undefined;
   let resizeObservers: Map<Element, ResizeObserverCallback>;
   let stylesheet: HTMLStyleElement | undefined;
   let pluginResult: Entry[] | Promise<Entry[]>;
@@ -87,11 +86,10 @@ describe('Launcher context', () => {
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    resizeCallback = undefined;
     resizeObservers = new Map();
     stylesheet = undefined;
     vi.stubGlobal('ResizeObserver', class {
-      constructor(private callback: ResizeObserverCallback) { resizeCallback = callback; }
+      constructor(private callback: ResizeObserverCallback) {}
       observe(target: Element) { resizeObservers.set(target, this.callback); }
       disconnect() {}
     });
@@ -153,6 +151,24 @@ describe('Launcher context', () => {
   const showLauncher = async () => {
     await act(async () => { api.listeners.get('launcher-shown')?.(undefined); });
     await settle();
+  };
+  const preparePanelHeight = (height: number) => {
+    stylesheet = document.createElement('style');
+    stylesheet.textContent = launcherStyles;
+    document.head.append(stylesheet);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('launcher-content') ? height : 800;
+    });
+  };
+  const reportResize = (selector: string) => {
+    resizeObservers.get(container.querySelector(selector)!)!([], {} as ResizeObserver);
+  };
+  const observePanel = async () => {
+    await act(async () => {
+      reportResize('.launcher-content');
+      reportResize('.launcher');
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+    });
   };
   const changeSearch = async (value: string) => {
     await act(async () => {
@@ -981,33 +997,61 @@ describe('Launcher context', () => {
     } });
   });
 
-  it('keeps a restored panel size until the user changes its contents', async () => {
-    stylesheet = document.createElement('style');
-    stylesheet.textContent = launcherStyles;
-    document.head.append(stylesheet);
-    const restoredBootstrap = { ...bootstrap, mainWindowSizeSaved: true };
-    await act(async () => { root.render(<Launcher bootstrap={restoredBootstrap} notify={notify} onPreviewSettings={() => {}} />); });
-    await settle();
-    await act(async () => { resizeCallback?.([], {} as ResizeObserver); });
+  it.each([
+    { nativeShadow: true, customShadow: false, height: 77 },
+    { nativeShadow: false, customShadow: true, height: 111 },
+  ])('sends the measured content height before showing the launcher with nativeShadow=$nativeShadow', async ({ nativeShadow, customShadow, height }) => {
+    preparePanelHeight(77);
+    await act(async () => {
+      root.render(<Launcher bootstrap={bootstrap} notify={notify} onPreviewSettings={() => {}} nativeShadow={nativeShadow} customShadow={customShadow} />);
+    });
+    expect(api.request).toHaveBeenCalledWith('frontend_ready', { height });
+    expect(api.request.mock.calls.some(([command]) => command === 'resize_main')).toBe(false);
+  });
+
+  it('remeasures unchanged content on each show while deduplicating observer events', async () => {
+    preparePanelHeight(185);
+    await mount();
+    await showLauncher();
+    await observePanel();
+    expect(api.request.mock.calls.filter(([command]) => command === 'resize_main')).toEqual([['resize_main', { height: 187 }]]);
+    await showLauncher();
+    expect(api.request.mock.calls.filter(([command]) => command === 'resize_main')).toHaveLength(2);
+  });
+
+  it('keeps a manual resize through a pending measurement and a new show until input changes', async () => {
+    preparePanelHeight(185);
+    await mount();
+    await act(async () => {
+      reportResize('.launcher-content');
+      api.listeners.get('launcher-manually-resized')?.(undefined);
+    });
+    await showLauncher();
+    await observePanel();
+    expect(api.request.mock.calls.some(([command]) => command === 'resize_main')).toBe(false);
+    await changeSearch('json');
+    await observePanel();
+    expect(api.request).toHaveBeenCalledWith('resize_main', { height: 187 });
+  });
+
+  it('keeps a restored panel size through unmatched clipboard text until the user changes its contents', async () => {
+    preparePanelHeight(185);
+    api.clipboardText = 'ordinary clipboard text';
+    await mount({ ...bootstrap, mainWindowSizeSaved: true });
+    expect(api.request).toHaveBeenCalledWith('frontend_ready', { height: null });
+    expect(api.request).toHaveBeenCalledWith('match_plugin_context', expect.anything());
+    await observePanel();
     expect(api.request.mock.calls.some(([command]) => command === 'resize_main')).toBe(false);
 
     await changeSearch('json');
-    Object.defineProperty(container.querySelector('.launcher'), 'scrollHeight', { configurable: true, value: 800 });
     const content = container.querySelector('.launcher-content')!;
     Object.defineProperty(content, 'scrollHeight', { configurable: true, value: 200 });
-    await act(async () => {
-      resizeCallback?.([], {} as ResizeObserver);
-      resizeCallback?.([], {} as ResizeObserver);
-      await new Promise<void>(resolve => setTimeout(resolve, 5));
-    });
+    await observePanel();
     expect(api.request).toHaveBeenCalledWith('resize_main', { height: 202 });
     expect(api.request.mock.calls.filter(([command]) => command === 'resize_main')).toHaveLength(1);
 
     Object.defineProperty(content, 'scrollHeight', { configurable: true, value: 140 });
-    await act(async () => {
-      resizeCallback?.([], {} as ResizeObserver);
-      await new Promise<void>(resolve => setTimeout(resolve, 5));
-    });
+    await observePanel();
     expect(api.request).toHaveBeenLastCalledWith('resize_main', { height: 142 });
   });
 
