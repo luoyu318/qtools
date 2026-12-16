@@ -2,7 +2,7 @@
  * can load scripts without requiring module CORS or allowing same-origin access. */
 (function installQtoolsSdk(root) {
   'use strict';
-  const SDK_VERSION = '0.8.1';
+  const SDK_VERSION = '0.8.2';
   const LIMIT = 256 * 1024;
   const CHUNK = 64 * 1024;
   const MAX_TRANSFER = 256 * 1024 * 1024;

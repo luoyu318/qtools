@@ -757,6 +757,14 @@ pub fn updater<R: tauri::Runtime>(
     app: &AppHandle<R>,
     distribution: DistributionKind,
 ) -> Result<tauri_plugin_updater::Updater, UpdateError> {
+    build_updater(app, distribution, false)
+}
+
+fn build_updater<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    distribution: DistributionKind,
+    verify_current: bool,
+) -> Result<tauri_plugin_updater::Updater, UpdateError> {
     let key = PUBLIC_KEY.trim();
     if key.is_empty() {
         return Err(UpdateError::MissingPublicKey);
@@ -775,6 +783,13 @@ pub fn updater<R: tauri::Runtime>(
         .target(target)
         .endpoints(vec![endpoint])
         .map_err(|error| UpdateError::Updater(error.to_string()))?;
+    // Equality is enabled only for verifying the legacy installed package.
+    // Discovery, download and installation retain the default newer-only rule.
+    let builder = if verify_current {
+        builder.version_comparator(|current, release| release.version == current)
+    } else {
+        builder
+    };
     builder
         .build()
         .map_err(|error| UpdateError::Updater(error.to_string()))
@@ -799,6 +814,60 @@ pub async fn check<R: tauri::Runtime>(
         .map_err(|error| UpdateError::InvalidManifest(error.to_string()))?;
     let version = semver::Version::parse(&manifest.version)
         .map_err(|error| UpdateError::InvalidManifest(error.to_string()))?;
+    if manifest.qtools.sequence == last_sequence {
+        let service = app.state::<UpdateService>();
+        let fingerprint = repeated_manifest_fingerprint(
+            &raw_json,
+            target,
+            last_sequence,
+            &current.to_string(),
+            &service.config.profile_directory,
+        )?;
+        if let Some(fingerprint) = fingerprint {
+            let platform = &manifest.platforms[target];
+            let path = service.config.cache_directory.join(format!(
+                "qtools-update-{}.pkg",
+                safe_version(&manifest.version)
+            ));
+            let bytes = match fs::metadata(&path) {
+                Ok(metadata) if metadata.len() == platform.bytes => fs::read(&path)?,
+                Ok(_) => return Err(UpdateError::HashMismatch),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    download_package(
+                        &platform.url,
+                        Some(platform.bytes),
+                        &AtomicBool::new(false),
+                        |_| {},
+                    )
+                    .await?
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let update = build_updater(app, distribution, true)?
+                .restore_update(raw_json.clone())
+                .map_err(|error| UpdateError::Updater(error.to_string()))?
+                .ok_or_else(|| UpdateError::InvalidManifest("旧更新记录与当前版本不一致".into()))?;
+            accept_legacy_manifest(
+                &service.config.profile_directory,
+                last_sequence,
+                &fingerprint,
+                || {
+                    if bytes.len() as u64 != platform.bytes || sha256_hex(&bytes) != platform.sha256
+                    {
+                        return Err(UpdateError::HashMismatch);
+                    }
+                    update
+                        .verify(&bytes)
+                        .map_err(|error| UpdateError::Updater(error.to_string()))?;
+                    if distribution == DistributionKind::Portable {
+                        verify_installed_portable(&bytes, &service.config.executable)?;
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+        return Ok(None);
+    }
     if version.pre.is_empty() && version.build.is_empty() && version > current {
         let platform = manifest
             .platforms
@@ -872,6 +941,14 @@ pub async fn download<R: tauri::Runtime>(
     update
         .verify(&bytes)
         .map_err(|error| UpdateError::Updater(error.to_string()))?;
+    // Evidence of a verified download, not acceptance: only the existing
+    // successful-install flow advances update-sequence. Keep evidence per
+    // sequence so downloading another candidate cannot erase installed proof.
+    save_manifest_fingerprint(
+        &app.state::<UpdateService>().config.profile_directory,
+        info.sequence,
+        &manifest_fingerprint(&info.raw_json)?,
+    )?;
     fs::create_dir_all(cache_directory)?;
     let name = format!("qtools-update-{}.pkg", safe_version(&update.version));
     let partial = cache_directory.join(format!("{name}.part"));
@@ -1182,9 +1259,9 @@ fn validate_manifest(
             "只接受 schema v1 的 stable 通道清单".into(),
         ));
     }
-    if manifest.qtools.sequence <= last_sequence {
+    if manifest.qtools.sequence == 0 || manifest.qtools.sequence < last_sequence {
         return Err(UpdateError::InvalidManifest(
-            "更新清单序号没有高于已接受序号".into(),
+            "更新清单序号低于已接受序号或无效".into(),
         ));
     }
     let version = semver::Version::parse(&manifest.version)
@@ -1220,6 +1297,108 @@ fn validate_manifest(
         &manifest.version,
         target_distribution(target)?,
     )?;
+    Ok(())
+}
+
+fn manifest_fingerprint(raw_json: &Value) -> Result<String, UpdateError> {
+    let mut canonical = raw_json.clone();
+    canonical.sort_all_objects();
+    Ok(sha256_hex(&serde_json::to_vec(&canonical)?))
+}
+
+fn manifest_fingerprint_path(profile: &Path, sequence: u64) -> PathBuf {
+    profile
+        .join("update-manifests")
+        .join(format!("{sequence}.sha256"))
+}
+
+fn save_manifest_fingerprint(
+    profile: &Path,
+    sequence: u64,
+    fingerprint: &str,
+) -> Result<(), UpdateError> {
+    let path = manifest_fingerprint_path(profile, sequence);
+    match fs::read_to_string(&path) {
+        Ok(saved) if saved == fingerprint => return Ok(()),
+        Ok(_) => {
+            return Err(UpdateError::InvalidManifest(
+                "同序号更新清单内容冲突".into(),
+            ))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    write_atomic(&path.with_extension("tmp"), &path, fingerprint.as_bytes())
+}
+
+/// A matching receipt is usable only after that sequence was committed by
+/// installation AND the manifest version equals the running version. Legacy
+/// integer-only state needs independently verified package evidence first.
+fn repeated_manifest_fingerprint(
+    raw_json: &Value,
+    target: &str,
+    last_sequence: u64,
+    current_version: &str,
+    profile: &Path,
+) -> Result<Option<String>, UpdateError> {
+    let manifest: StableManifest = serde_json::from_value(raw_json.clone())?;
+    validate_manifest(&manifest, target, last_sequence)?;
+    if manifest.qtools.sequence != last_sequence || manifest.version != current_version {
+        return Err(UpdateError::InvalidManifest(
+            "同序号清单与已安装版本不一致".into(),
+        ));
+    }
+    let fingerprint = manifest_fingerprint(raw_json)?;
+    match fs::read_to_string(manifest_fingerprint_path(profile, last_sequence)) {
+        Ok(saved) if saved == fingerprint => Ok(None),
+        Ok(_) => Err(UpdateError::InvalidManifest(
+            "同序号更新清单内容冲突".into(),
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(fingerprint)),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn accept_legacy_manifest(
+    profile: &Path,
+    sequence: u64,
+    fingerprint: &str,
+    verify_package: impl FnOnce() -> Result<(), UpdateError>,
+) -> Result<(), UpdateError> {
+    verify_package()?;
+    save_manifest_fingerprint(profile, sequence, fingerprint)
+}
+
+fn verify_installed_portable(package: &[u8], executable: &Path) -> Result<(), UpdateError> {
+    let mut archive = ZipArchive::new(io::Cursor::new(package))?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(UpdateError::PackageTooLarge);
+    }
+    let mut found = false;
+    for index in 0..archive.len() {
+        let mut item = archive.by_index(index)?;
+        let name = item.name().replace('\\', "/");
+        let path = Path::new(&name);
+        validate_relative(path)?;
+        if path.file_name() != Some(std::ffi::OsStr::new("qtools.exe")) {
+            continue;
+        }
+        if found || item.is_dir() || item.size() > MAX_PACKAGE_BYTES {
+            return Err(UpdateError::InvalidManifest("便携包程序条目无效".into()));
+        }
+        found = true;
+        let installed = fs::read(executable)?;
+        let mut candidate = Vec::new();
+        (&mut item)
+            .take(MAX_PACKAGE_BYTES + 1)
+            .read_to_end(&mut candidate)?;
+        if candidate.len() as u64 > MAX_PACKAGE_BYTES || candidate != installed {
+            return Err(UpdateError::HashMismatch);
+        }
+    }
+    if !found {
+        return Err(UpdateError::InvalidManifest("便携包缺少 qtools.exe".into()));
+    }
     Ok(())
 }
 
@@ -2280,6 +2459,280 @@ mod tests {
         // A check does not persist its sequence: until install commit, the
         // next check sees the same previously accepted local sequence.
         validate_manifest(&manifest, "windows-x86_64-nsis", 0).unwrap();
+    }
+
+    fn installed_manifest(target: &str) -> Value {
+        let distribution = target_distribution(target).unwrap();
+        let file = match distribution {
+            DistributionKind::Portable => "Qtools-0.8.1-portable-win-x64.zip",
+            _ => "Qtools_0.8.1_x64-setup.exe",
+        };
+        serde_json::json!({
+            "version": "0.8.1", "notes": "release notes",
+            "qtools": {"schemaVersion": 1, "channel": "stable", "sequence": 7},
+            "platforms": {target: {
+                "url": format!("https://gitee.com/luoyu318/qtools/releases/download/v0.8.1/{file}"),
+                "signature": "package signature", "bytes": 1024,
+                "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            }}
+        })
+    }
+
+    #[test]
+    fn installed_manifest_is_repeatable_after_restart_without_consuming_sequence() {
+        for target in ["windows-x86_64-portable", "windows-x86_64-nsis"] {
+            let profile = tempfile::tempdir().unwrap();
+            let raw = installed_manifest(target);
+            // Verified download alone must not advance the acceptance floor.
+            save_manifest_fingerprint(profile.path(), 7, &manifest_fingerprint(&raw).unwrap())
+                .unwrap();
+            assert_eq!(read_sequence(profile.path()).unwrap(), 0);
+            write_sequence(profile.path(), 7).unwrap();
+            for _ in 0..3 {
+                assert_eq!(
+                    repeated_manifest_fingerprint(&raw, target, 7, "0.8.1", profile.path())
+                        .unwrap(),
+                    None
+                );
+                assert_eq!(
+                    fs::read_to_string(profile.path().join("update-sequence")).unwrap(),
+                    "7\n"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn integer_only_081_state_requires_verified_legacy_evidence() {
+        let profile = tempfile::tempdir().unwrap();
+        let target = "windows-x86_64-portable";
+        let raw = installed_manifest(target);
+        fs::write(profile.path().join("update-sequence"), b"7\r\n").unwrap();
+        let fingerprint = repeated_manifest_fingerprint(
+            &raw,
+            target,
+            read_sequence(profile.path()).unwrap(),
+            "0.8.1",
+            profile.path(),
+        )
+        .unwrap()
+        .unwrap();
+        // Signature/verification failure must never bootstrap a trusted receipt.
+        let result = accept_legacy_manifest(profile.path(), 7, &fingerprint, || {
+            Err(UpdateError::Updater("invalid signature".into()))
+        });
+        assert!(matches!(result, Err(UpdateError::Updater(_))));
+        assert!(!manifest_fingerprint_path(profile.path(), 7).exists());
+        accept_legacy_manifest(profile.path(), 7, &fingerprint, || Ok(())).unwrap();
+        assert_eq!(
+            repeated_manifest_fingerprint(&raw, target, 7, "0.8.1", profile.path()).unwrap(),
+            None
+        );
+        assert_eq!(
+            fs::read(profile.path().join("update-sequence")).unwrap(),
+            b"7\r\n"
+        );
+    }
+
+    #[test]
+    fn legacy_bootstrap_checks_real_signature_payload_and_signed_version() {
+        // An independent disposable test key signed the four bytes `test`
+        // with --app-version 0.8.1. Its private key was discarded.
+        let fixture: Value =
+            serde_json::from_str(include_str!("../test-fixtures/update-signature.json")).unwrap();
+        for case in [
+            "valid",
+            "bad signature",
+            "bad payload",
+            "wrong signed version",
+        ] {
+            let profile = tempfile::tempdir().unwrap();
+            let target = "windows-x86_64-nsis";
+            let mut raw = installed_manifest(target);
+            raw["platforms"][target]["signature"] = fixture["signature"].clone();
+            let version = if case == "wrong signed version" {
+                "0.8.2"
+            } else {
+                "0.8.1"
+            };
+            raw["version"] = serde_json::json!(version);
+            raw["platforms"][target]["url"] = serde_json::json!(format!(
+                "https://gitee.com/luoyu318/qtools/releases/download/v{version}/Qtools_{version}_x64-setup.exe"
+            ));
+            if case == "bad signature" {
+                raw["platforms"][target]["signature"] = serde_json::json!("invalid signature");
+            }
+            let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+            context.package_info_mut().version = version.parse().unwrap();
+            context.config_mut().plugins.0.insert(
+                "updater".into(),
+                serde_json::json!({"endpoints": [STABLE_ENDPOINT], "pubkey": fixture["publicKey"]}),
+            );
+            let app = tauri::test::mock_builder()
+                .plugin(
+                    tauri_plugin_updater::Builder::new()
+                        .pubkey(fixture["publicKey"].as_str().unwrap())
+                        .build(),
+                )
+                .build(context)
+                .unwrap();
+            let updater = app
+                .updater_builder()
+                .pubkey(fixture["publicKey"].as_str().unwrap())
+                .target(target)
+                .version_comparator(|current, release| current == release.version)
+                .build()
+                .unwrap();
+            let fingerprint =
+                repeated_manifest_fingerprint(&raw, target, 7, version, profile.path())
+                    .unwrap()
+                    .unwrap();
+            let result = accept_legacy_manifest(profile.path(), 7, &fingerprint, || {
+                let update = updater
+                    .restore_update(raw.clone())
+                    .map_err(|error| UpdateError::Updater(error.to_string()))?
+                    .unwrap();
+                let payload: &[u8] = if case == "bad payload" {
+                    b"tampered"
+                } else {
+                    b"test"
+                };
+                update
+                    .verify(payload)
+                    .map_err(|error| UpdateError::Updater(error.to_string()))
+            });
+            assert_eq!(result.is_ok(), case == "valid", "{case}: {result:?}");
+            assert_eq!(
+                manifest_fingerprint_path(profile.path(), 7).exists(),
+                case == "valid"
+            );
+            assert_eq!(read_sequence(profile.path()).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn same_sequence_rejects_changed_content_and_wrong_installed_version() {
+        let profile = tempfile::tempdir().unwrap();
+        let target = "windows-x86_64-portable";
+        let raw = installed_manifest(target);
+        save_manifest_fingerprint(profile.path(), 7, &manifest_fingerprint(&raw).unwrap()).unwrap();
+        for field in ["url", "signature", "sha256", "bytes"] {
+            let mut changed = raw.clone();
+            changed["platforms"][target][field] = match field {
+                "bytes" => serde_json::json!(2048),
+                "sha256" => serde_json::json!("f".repeat(64)),
+                "url" => serde_json::json!(format!(
+                    "{}?changed=1",
+                    raw["platforms"][target][field].as_str().unwrap()
+                )),
+                _ => serde_json::json!("different signature"),
+            };
+            assert!(
+                repeated_manifest_fingerprint(&changed, target, 7, "0.8.1", profile.path())
+                    .is_err(),
+                "{field}"
+            );
+        }
+        let mut changed = raw.clone();
+        changed["notes"] = serde_json::json!("changed notes");
+        assert!(
+            repeated_manifest_fingerprint(&changed, target, 7, "0.8.1", profile.path()).is_err()
+        );
+        assert!(save_manifest_fingerprint(
+            profile.path(),
+            7,
+            &manifest_fingerprint(&changed).unwrap()
+        )
+        .is_err());
+        for current in ["0.8.0", "0.8.2"] {
+            assert!(
+                repeated_manifest_fingerprint(&raw, target, 7, current, profile.path()).is_err()
+            );
+        }
+        let legacy = tempfile::tempdir().unwrap();
+        assert!(repeated_manifest_fingerprint(&raw, target, 7, "0.8.0", legacy.path()).is_err());
+    }
+
+    #[test]
+    fn manifest_validation_keeps_rollback_zero_and_signature_guards() {
+        let target = "windows-x86_64-portable";
+        let mut raw = installed_manifest(target);
+        for sequence in [0, 6, 8] {
+            raw["qtools"]["sequence"] = serde_json::json!(sequence);
+            let manifest = serde_json::from_value(raw.clone()).unwrap();
+            assert_eq!(
+                validate_manifest(&manifest, target, 7).is_ok(),
+                sequence == 8
+            );
+        }
+        raw["platforms"][target]["signature"] = serde_json::json!("");
+        assert!(validate_manifest(&serde_json::from_value(raw).unwrap(), target, 7).is_err());
+    }
+
+    #[test]
+    fn fingerprints_ignore_json_key_order_but_include_other_platforms() {
+        let raw = installed_manifest("windows-x86_64-portable");
+        let reordered: Value =
+            serde_json::from_str(&serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+        assert_eq!(
+            manifest_fingerprint(&raw).unwrap(),
+            manifest_fingerprint(&reordered).unwrap()
+        );
+        let mut changed = raw.clone();
+        changed["platforms"]["windows-x86_64-nsis"] = serde_json::json!({"signature": "changed"});
+        assert_ne!(
+            manifest_fingerprint(&raw).unwrap(),
+            manifest_fingerprint(&changed).unwrap()
+        );
+    }
+
+    #[test]
+    fn corrupt_receipt_fails_closed_and_other_download_preserves_installed_receipt() {
+        let profile = tempfile::tempdir().unwrap();
+        let target = "windows-x86_64-portable";
+        let raw = installed_manifest(target);
+        let fingerprint = manifest_fingerprint(&raw).unwrap();
+        save_manifest_fingerprint(profile.path(), 7, &fingerprint).unwrap();
+        save_manifest_fingerprint(profile.path(), 8, "another candidate").unwrap();
+        assert_eq!(
+            repeated_manifest_fingerprint(&raw, target, 7, "0.8.1", profile.path()).unwrap(),
+            None
+        );
+        fs::write(manifest_fingerprint_path(profile.path(), 7), b"corrupt").unwrap();
+        assert!(repeated_manifest_fingerprint(&raw, target, 7, "0.8.1", profile.path()).is_err());
+    }
+
+    #[test]
+    fn legacy_portable_evidence_must_match_installed_executable() {
+        fn package(files: &[(&str, &[u8])]) -> Vec<u8> {
+            let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+            for (name, bytes) in files {
+                writer
+                    .start_file(*name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(bytes).unwrap();
+            }
+            writer.finish().unwrap().into_inner()
+        }
+        let profile = tempfile::tempdir().unwrap();
+        let executable = profile.path().join("qtools.exe");
+        fs::write(&executable, b"installed program").unwrap();
+        let valid = package(&[("Qtools/qtools.exe", b"installed program")]);
+        verify_installed_portable(&valid, &executable).unwrap();
+        let different = package(&[("qtools.exe", b"different program")]);
+        assert!(matches!(
+            verify_installed_portable(&different, &executable),
+            Err(UpdateError::HashMismatch)
+        ));
+        let duplicate = package(&[
+            ("one/qtools.exe", b"installed program"),
+            ("two/qtools.exe", b"installed program"),
+        ]);
+        assert!(verify_installed_portable(&duplicate, &executable).is_err());
+        assert!(
+            verify_installed_portable(&package(&[("other.exe", b"program")]), &executable).is_err()
+        );
+        assert!(verify_installed_portable(b"not a zip", &executable).is_err());
     }
 
     #[test]
