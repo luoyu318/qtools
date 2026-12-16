@@ -9,8 +9,11 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
@@ -140,7 +143,7 @@ pub struct UpdateService {
     snapshot: Mutex<UpdateSnapshot>,
     available: Mutex<Option<UpdateInfo>>,
     downloaded: Mutex<Option<DownloadedUpdate>>,
-    cancel: Arc<std::sync::atomic::AtomicBool>,
+    cancel: Mutex<Arc<AtomicBool>>,
 }
 
 impl UpdateService {
@@ -163,7 +166,7 @@ impl UpdateService {
             }),
             available: Mutex::new(None),
             downloaded: Mutex::new(None),
-            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            cancel: Mutex::default(),
         }
     }
 
@@ -176,6 +179,47 @@ impl UpdateService {
         snapshot.state = state;
         snapshot.error = error;
         snapshot.clone()
+    }
+
+    fn begin_download(&self) -> Result<Arc<AtomicBool>, String> {
+        let mut snapshot = self.snapshot.lock().expect("update state poisoned");
+        if matches!(
+            snapshot.state,
+            UpdateStatus::Downloading | UpdateStatus::Verifying
+        ) {
+            return Err("更新包正在下载或校验中".into());
+        }
+        // A cancelled read can still be awaiting its next chunk when a retry starts.
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.cancel.lock().expect("update state poisoned") = cancel.clone();
+        snapshot.state = UpdateStatus::Downloading;
+        snapshot.downloaded_bytes = Some(0);
+        snapshot.error = None;
+        Ok(cancel)
+    }
+
+    fn cancel_download(&self) -> UpdateSnapshot {
+        let mut snapshot = self.snapshot.lock().expect("update state poisoned");
+        if matches!(snapshot.state, UpdateStatus::Downloading) {
+            self.cancel
+                .lock()
+                .expect("update state poisoned")
+                .store(true, Ordering::SeqCst);
+            snapshot.state = UpdateStatus::Cancelled;
+        }
+        snapshot.clone()
+    }
+
+    fn record_download(&self, cancel: &AtomicBool, received: u64, complete: bool) -> bool {
+        let mut snapshot = self.snapshot.lock().expect("update state poisoned");
+        if cancel.load(Ordering::SeqCst) || !matches!(snapshot.state, UpdateStatus::Downloading) {
+            return false;
+        }
+        snapshot.downloaded_bytes = Some(received);
+        if complete {
+            snapshot.state = UpdateStatus::Verifying;
+        }
+        true
     }
 
     fn emit<R: tauri::Runtime>(&self, app: &AppHandle<R>) {
@@ -421,20 +465,17 @@ pub async fn download_update<R: tauri::Runtime>(
         .map_err(|_| "更新状态已损坏".to_string())?
         .clone()
         .ok_or_else(|| "当前没有可下载的更新".to_string())?;
-    service
-        .cancel
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    service.set_snapshot(UpdateStatus::Downloading, None);
+    let cancel = service.begin_download()?;
     service.emit(&app);
-    match download(
+    let result = download(
         &app,
         service.config.distribution,
         &info,
         &service.config.cache_directory,
-        &service.cancel,
+        &cancel,
     )
-    .await
-    {
+    .await;
+    match result {
         Ok(downloaded) => {
             let mut snapshot = service
                 .snapshot
@@ -452,15 +493,16 @@ pub async fn download_update<R: tauri::Runtime>(
             service.emit(&app);
             Ok(output)
         }
-        Err(UpdateError::Cancelled) => {
-            let snapshot = service.set_snapshot(UpdateStatus::Cancelled, None);
-            service.emit(&app);
-            Ok(snapshot)
-        }
         Err(error) => {
-            let snapshot = service.set_snapshot(UpdateStatus::Failed, Some(error.to_string()));
+            let mut snapshot = service.snapshot.lock().expect("update state poisoned");
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(snapshot.clone());
+            }
+            snapshot.state = UpdateStatus::Failed;
+            snapshot.error = Some(error.to_string());
+            drop(snapshot);
             service.emit(&app);
-            Ok(snapshot)
+            Ok(service.snapshot())
         }
     }
 }
@@ -468,10 +510,7 @@ pub async fn download_update<R: tauri::Runtime>(
 #[tauri::command]
 pub fn cancel_update<R: tauri::Runtime>(app: AppHandle<R>) -> Result<UpdateSnapshot, String> {
     let service = app.state::<UpdateService>();
-    service
-        .cancel
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let snapshot = service.set_snapshot(UpdateStatus::Cancelled, None);
+    let snapshot = service.cancel_download();
     service.emit(&app);
     Ok(snapshot)
 }
@@ -794,7 +833,7 @@ pub async fn download<R: tauri::Runtime>(
     distribution: DistributionKind,
     info: &UpdateInfo,
     cache_directory: &Path,
-    cancelled: &std::sync::atomic::AtomicBool,
+    cancelled: &AtomicBool,
 ) -> Result<DownloadedUpdate, UpdateError> {
     if distribution.target() != Some(info.target.as_str()) {
         return Err(UpdateError::UnsupportedDistribution);
@@ -805,7 +844,27 @@ pub async fn download<R: tauri::Runtime>(
         .map_err(|error| UpdateError::Updater(error.to_string()))?
         .ok_or_else(|| UpdateError::InvalidManifest("更新版本不高于当前版本".into()))?;
     validate_release_url(&update.download_url, &info.version, distribution)?;
-    let bytes = download_package(&update.download_url, info.bytes, cancelled).await?;
+    let service = app.try_state::<UpdateService>();
+    let mut last_report: Option<Instant> = None;
+    let bytes = download_package(&update.download_url, info.bytes, cancelled, |received| {
+        let Some(service) = &service else { return };
+        if last_report.is_some_and(|time| time.elapsed() < Duration::from_millis(200))
+            && Some(received) != info.bytes
+        {
+            return;
+        }
+        if service.record_download(cancelled, received, false) {
+            last_report = Some(Instant::now());
+            service.emit(app);
+        }
+    })
+    .await?;
+    if let Some(service) = service {
+        if !service.record_download(cancelled, bytes.len() as u64, true) {
+            return Err(UpdateError::Cancelled);
+        }
+        service.emit(app);
+    }
     let hash = sha256_hex(&bytes);
     if hash != info.sha256 {
         return Err(UpdateError::HashMismatch);
@@ -1059,7 +1118,7 @@ async fn fetch_stable_manifest() -> Result<Value, UpdateError> {
             "更新源未返回 JSON，可能是错误页面或登录页".into(),
         ));
     }
-    let bytes = read_response_limited(response, MAX_MANIFEST_BYTES as u64, None).await?;
+    let bytes = read_response_limited(response, MAX_MANIFEST_BYTES as u64, None, |_| {}).await?;
     serde_json::from_slice(&bytes).map_err(UpdateError::Json)
 }
 
@@ -1204,7 +1263,8 @@ fn validate_release_url(
 async fn read_response_limited(
     mut response: reqwest::Response,
     limit: u64,
-    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    cancelled: Option<&AtomicBool>,
+    mut on_progress: impl FnMut(u64),
 ) -> Result<Vec<u8>, UpdateError> {
     if response
         .content_length()
@@ -1219,7 +1279,7 @@ async fn read_response_limited(
         .min(usize::MAX as u64) as usize;
     let mut output = Vec::with_capacity(capacity);
     loop {
-        if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
+        if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
             return Err(UpdateError::Cancelled);
         }
         let Some(chunk) = response
@@ -1233,6 +1293,7 @@ async fn read_response_limited(
             return Err(UpdateError::PackageTooLarge);
         }
         output.extend_from_slice(&chunk);
+        on_progress(output.len() as u64);
     }
     Ok(output)
 }
@@ -1240,7 +1301,8 @@ async fn read_response_limited(
 async fn download_package(
     url: &url::Url,
     expected_bytes: Option<u64>,
-    cancelled: &std::sync::atomic::AtomicBool,
+    cancelled: &AtomicBool,
+    on_progress: impl FnMut(u64),
 ) -> Result<Vec<u8>, UpdateError> {
     if !allowed_https_url(url) {
         return Err(UpdateError::InsecureEndpoint);
@@ -1267,7 +1329,8 @@ async fn download_package(
     {
         return Err(UpdateError::PackageTooLarge);
     }
-    let bytes = read_response_limited(response, MAX_PACKAGE_BYTES, Some(cancelled)).await?;
+    let bytes =
+        read_response_limited(response, MAX_PACKAGE_BYTES, Some(cancelled), on_progress).await?;
     if expected_bytes.is_some_and(|expected| expected != bytes.len() as u64) {
         return Err(UpdateError::InvalidManifest(
             "更新附件大小与清单不一致".into(),
@@ -2099,6 +2162,55 @@ fn wait_for_process(pid: u32, timeout: std::time::Duration) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_discards_stale_progress_and_verification_ends_cancellation() {
+        let service = UpdateService::new(UpdateConfig {
+            current_version: "0.7.4".into(),
+            distribution: DistributionKind::Portable,
+            profile_directory: PathBuf::new(),
+            cache_directory: PathBuf::new(),
+            executable: PathBuf::new(),
+            development: false,
+        });
+        service.set_snapshot(UpdateStatus::Available, None);
+        let first = service.begin_download().unwrap();
+        assert!(service.record_download(&first, 10, false));
+        assert!(matches!(
+            service.cancel_download().state,
+            UpdateStatus::Cancelled
+        ));
+        let retry = service.begin_download().unwrap();
+        assert!(!service.record_download(&first, 20, false));
+        assert!(!service.record_download(&first, 30, true));
+        assert_eq!(service.snapshot().downloaded_bytes, Some(0));
+        assert!(service.record_download(&retry, 30, true));
+        assert_eq!(service.snapshot().downloaded_bytes, Some(30));
+        assert!(matches!(
+            service.cancel_download().state,
+            UpdateStatus::Verifying
+        ));
+        assert!(!retry.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn reports_only_accepted_update_bytes() {
+        let response = || reqwest::Response::from(tauri::http::Response::new(vec![1_u8, 2, 3]));
+        let mut progress = Vec::new();
+        tauri::async_runtime::block_on(async {
+            let result = read_response_limited(response(), 3, None, |n| progress.push(n)).await;
+            assert_eq!(result.unwrap(), vec![1, 2, 3]);
+            assert_eq!(progress.last(), Some(&3));
+            progress.clear();
+            let result = read_response_limited(response(), 2, None, |n| progress.push(n)).await;
+            assert!(matches!(result, Err(UpdateError::PackageTooLarge)));
+            let cancelled = AtomicBool::new(true);
+            let result =
+                read_response_limited(response(), 3, Some(&cancelled), |n| progress.push(n)).await;
+            assert!(matches!(result, Err(UpdateError::Cancelled)));
+            assert!(progress.is_empty());
+        });
+    }
 
     #[test]
     fn accepts_gitee_raw_plain_text_manifest_content_type() {

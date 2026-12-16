@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ArrowLeft, Check, ChevronRight, Code2, Command, Database, Folder, Keyboard, LoaderCircle, Palette, Plus, Puzzle, RefreshCw, Search, Settings2, Trash2, X } from 'lucide-react';
 import { AppIcon } from '../components/AppIcon';
@@ -10,6 +10,7 @@ import { useEvent } from '../hooks';
 import { PluginManager } from './PluginManager';
 import { ShortcutDropPanel } from './ShortcutDropPanel';
 import { accentColors, themeSkins, type Bootstrap, type Entry, type FileSearchStatus, type Preferences, type ShortcutInput, type UpdateStatus } from '../types';
+import { UpdatePanel } from './UpdatePanel';
 import { DeveloperWorkspace } from './DeveloperWorkspace';
 
 type Page = 'general' | 'appearance' | 'search' | 'shortcuts' | 'plugins' | 'developer' | 'about';
@@ -53,6 +54,7 @@ export function SettingsView({ bootstrap, notify, onBack }: {
   const [dropModalOpen, setDropModalOpen] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ state: 'idle', currentVersion: bootstrap.version, checkedAt: null, error: null });
   const [updateBusy, setUpdateBusy] = useState(false);
+  const updateRequest = useRef(0);
   const [installRequested, setInstallRequested] = useState(false);
   const loadEntries = () => request<Entry[]>('list_entries').then(setEntries).catch(error => notify(errorText(error)));
   useEffect(() => { void loadEntries(); }, []);
@@ -69,7 +71,12 @@ export function SettingsView({ bootstrap, notify, onBack }: {
   });
   useEffect(() => {
     if (!desktop || page !== 'about') return;
-    void request<UpdateStatus>('get_update_status').then(setUpdateStatus).catch(error => notify(errorText(error)));
+    let active = true;
+    const current = updateRequest.current;
+    void request<UpdateStatus>('get_update_status').then(next => {
+      if (active && current === updateRequest.current) setUpdateStatus(next);
+    }).catch(error => notify(errorText(error)));
+    return () => { active = false; };
   }, [page]);
   useEffect(() => {
     if (!desktop || page !== 'search' || !preferences.fileSearchEnabled) return;
@@ -115,6 +122,8 @@ export function SettingsView({ bootstrap, notify, onBack }: {
     finally { setBusy(false); }
   };
   const update = async (command: string, args: Record<string, unknown> = {}) => {
+    // A download command can resolve after cancellation and a subsequent retry.
+    const currentRequest = ++updateRequest.current;
     const installing = command === 'install_update';
     setInstallRequested(false);
     setUpdateBusy(true);
@@ -125,9 +134,11 @@ export function SettingsView({ bootstrap, notify, onBack }: {
         return;
       }
       const next = await request<UpdateStatus>(command, args);
+      if (currentRequest !== updateRequest.current) return;
       setUpdateStatus(next);
       if (command === 'check_for_updates' && next.state === 'available') notify(`发现 Qtools ${next.availableVersion || ''} 更新`);
     } catch (error) {
+      if (currentRequest !== updateRequest.current) return;
       const message = errorText(error);
       if (installing) {
         setInstallRequested(false);
@@ -135,7 +146,7 @@ export function SettingsView({ bootstrap, notify, onBack }: {
       }
       notify(message);
     }
-    finally { setUpdateBusy(false); }
+    finally { if (currentRequest === updateRequest.current) setUpdateBusy(false); }
   };
   const current = pages.find(item => item.id === page)!;
   const filtered = entries.filter(entry => [entry.title, ...entry.aliases].some(text => text.toLowerCase().includes(filter.toLowerCase())));
@@ -255,16 +266,7 @@ export function SettingsView({ bootstrap, notify, onBack }: {
         <Row title="Gitee 开源仓库" description="查看源代码、提交问题或了解项目更新。"><button className="button small about-repository-link" type="button" onClick={() => void request('open_project_repository').catch(error => notify(errorText(error)))}><GiteeIcon />在 Gitee 查看<ChevronRight size={13} /></button></Row>
         <Row title="历史记录" description="只保存已执行入口的使用次数与时间，不保存原始搜索词。"><button className="button small" onClick={() => setConfirmClear(true)}><Trash2 size={14} />清空记录</button></Row>
         <Row title="本地数据" description="设置、快捷入口、使用记录和插件数据保存在本机 SQLite 数据库。"><span className="badge"><Check size={12} />本地优先</span></Row>
-        <section className="update-panel" aria-labelledby="update-heading">
-          <div className="update-panel-heading"><div><h2 id="update-heading">版本与更新</h2><p>从公开 Gitee 更新源检查稳定版。默认只检查，不会自动安装。</p></div><button className="button small" disabled={!desktop || updateBusy || ['checking', 'downloading', 'preparing', 'applying'].includes(updateStatus.state)} onClick={() => void update('check_for_updates')}><RefreshCw size={13} className={updateStatus.state === 'checking' ? 'spin' : ''} />检查更新</button></div>
-          <div className="update-panel-status"><span>当前版本 <b>{updateStatus.currentVersion || bootstrap.version}</b></span><span>发行类型 <b>{updateStatus.distribution || 'unknown'}</b></span><span>状态 <b>{updateStatus.state}</b></span></div>
-          {updateStatus.error && <div className="notice error">{updateStatus.error}</div>}
-          {updateStatus.state === 'available' && <div className="update-available"><div><strong>Qtools {updateStatus.availableVersion}</strong><span>{updateStatus.bytes ? `${Math.round(updateStatus.bytes / 1024 / 1024)} MB` : '可用更新'}{updateStatus.notes ? ` · ${updateStatus.notes}` : ''}</span></div><div className="update-panel-actions"><button className="button primary small" disabled={updateBusy} onClick={() => void update('download_update')}><LoaderCircle size={13} className={updateBusy ? 'spin' : ''} />下载更新</button><button className="button small" onClick={() => void update('ignore_update', { version: updateStatus.availableVersion })}>忽略</button></div></div>}
-          {updateStatus.state === 'downloading' && <div className="notice">正在下载更新… {updateStatus.downloadedBytes && updateStatus.bytes ? `${Math.round(updateStatus.downloadedBytes / updateStatus.bytes * 100)}%` : ''}<button className="button small" onClick={() => void update('cancel_update')}>取消</button></div>}
-          {updateStatus.state === 'ready' && <div className="update-available"><div><strong>更新包已验证</strong><span>退出并重启后完成更新。</span></div><button className="button primary small" disabled={updateBusy || installRequested} onClick={() => void update('install_update')}>{updateBusy ? '正在启动…' : installRequested ? '更新已启动' : '重启并更新'}</button></div>}
-          {(updateStatus.state === 'preparing' || updateStatus.state === 'applying' || installRequested) && <div className="notice" role="status">{updateStatus.state === 'preparing' ? '正在准备更新并安全关闭插件…' : installRequested ? '更新已启动，Qtools 将退出并完成更新。' : '正在应用更新并重启 Qtools…'}</div>}
-          {!desktop && <div className="helper">浏览器预览不会连接远程更新源，请使用桌面版测试。</div>}
-        </section>
+        <UpdatePanel status={updateStatus} busy={updateBusy} installRequested={installRequested} onUpdate={update} />
         <Row title="退出 Qtools" description="退出后全局快捷键和托盘入口将停止工作。"><button className="button small" onClick={() => void request('quit').catch(error => notify(errorText(error)))}>退出<ChevronRight size={14} /></button></Row>
       </>}
     </main>

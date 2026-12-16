@@ -1,6 +1,6 @@
 # 工具链与清单
 
-本快照核对 Qtools、SDK 与 CLI 当前统一为 0.8.0；宿主提供 Node 24.13.0，开发 CLI 需要 Node >=20。技能附带 `assets/tooling/qtools-plugin-sdk-0.8.0.tgz` 和 `assets/tooling/qtools-plugin-0.8.0.tgz`，版本与 SHA-256 见 [分发清单](../assets/tooling/bundle.json)。平台组件按统一版本同步；插件清单中的最低宿主兼容版本按实际 API 单独填写。不要假定这些包已在公共 registry 发布。
+本快照核对 Qtools、SDK 与 CLI 当前统一为 0.8.1；宿主提供 Node 24.13.0，开发 CLI 需要 Node >=20。技能附带 `assets/tooling/qtools-plugin-sdk-0.8.1.tgz` 和 `assets/tooling/qtools-plugin-0.8.1.tgz`，版本与 SHA-256 见 [分发清单](../assets/tooling/bundle.json)。平台组件按统一版本同步；插件清单中的最低宿主兼容版本按实际 API 单独填写。不要假定这些包已在公共 registry 发布。
 
 当前开发工作区的工具包还校验 v2/v3 上下文规则 `directory/multiple/maxItems/patterns`、v3 命令 `mode` 与 `contributes.searchProviders`。无界面 action/background 需 backend；动态搜索还需 `lifecycle:'persistent'`，提供者不能超过 8 项。CLI 静态校验通过不表示旧同版本安装包已包含宿主实现；新增功能的最低发行版本尚待发布验收，不能提高既有插件历史兼容下限冒充支持。接口边界见 [当前源码新增能力](host-apis.md#当前源码新增能力)。
 
@@ -24,8 +24,8 @@ npm run plugin -- init ..\my-plugin --template hybrid --id dev.example.my-plugin
 $skillRoot = (Resolve-Path './qtools-plugin-dev').Path
 $toolRoot = Join-Path (Get-Location) 'qtools-dev-tools'
 $projectRoot = Join-Path (Get-Location) 'my-plugin'
-$sdkPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-sdk-0.8.0.tgz').Replace('\', '/')
-$cliPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-0.8.0.tgz').Replace('\', '/')
+$sdkPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-sdk-0.8.1.tgz').Replace('\', '/')
+$cliPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-0.8.1.tgz').Replace('\', '/')
 npm install --prefix "$toolRoot" --ignore-scripts --no-audit --no-fund "$sdkPackage" "$cliPackage"
 $pluginCli = Join-Path $toolRoot 'node_modules/qtools-plugin/bin/qtools-plugin.mjs'
 node "$pluginCli" init "$projectRoot" --template hybrid --id dev.example.my-plugin
@@ -33,7 +33,7 @@ node "$pluginCli" init "$projectRoot" --template hybrid --id dev.example.my-plug
 # 源码包自带工具包，以相对 file: 依赖移交。
 New-Item -ItemType Directory -Force (Join-Path $projectRoot 'tooling') | Out-Null
 Copy-Item -LiteralPath $sdkPackage, $cliPackage -Destination (Join-Path $projectRoot 'tooling')
-npm --prefix "$projectRoot" pkg set "dependencies.@qtools/plugin-sdk=file:tooling/qtools-plugin-sdk-0.8.0.tgz" "devDependencies.qtools-plugin=file:tooling/qtools-plugin-0.8.0.tgz"
+npm --prefix "$projectRoot" pkg set "dependencies.@qtools/plugin-sdk=file:tooling/qtools-plugin-sdk-0.8.1.tgz" "devDependencies.qtools-plugin=file:tooling/qtools-plugin-0.8.1.tgz"
 npm --prefix "$projectRoot" pkg set "scripts.build=qtools-plugin build ." "scripts.validate=qtools-plugin validate . --host-version 0.4.2" "scripts.dev=qtools-plugin dev ." "scripts.pack=qtools-plugin pack . --host-version 0.4.2"
 npm install --prefix "$projectRoot" --ignore-scripts --no-audit --no-fund
 npm run --prefix "$projectRoot" build

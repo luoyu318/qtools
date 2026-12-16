@@ -4,7 +4,7 @@
 
 一个以搜索框为入口的 Windows 桌面效率工具，让应用、文件和小工具随叫随到。
 
-Windows x64 · v0.8.0 · 本地优先 · UI / Node 插件
+Windows x64 · v0.8.1 · 本地优先 · UI / Node 插件
 
 **[下载 Windows 版](#下载) · [下载插件](https://gitee.com/luoyu318/qtools-plugins/releases) · [快速开始](#快速开始) · [功能一览](#功能一览) · [插件扩展](#插件扩展) · [开发与文档](#开发与文档)**
 
@@ -12,14 +12,14 @@ Windows x64 · v0.8.0 · 本地优先 · UI / Node 插件
 
 ## 下载
 
-当前版本 [v0.8.0](https://gitee.com/luoyu318/qtools/releases/tag/v0.8.0) 适用于 Windows x64。查看[本次更新](docs/releases/v0.8.0.md)。
+当前版本 [v0.8.1](https://gitee.com/luoyu318/qtools/releases/tag/v0.8.1) 适用于 Windows x64。查看[本次更新](docs/releases/v0.8.1.md)。
 
 | 下载 | 适合谁 |
 | --- | --- |
-| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.8.0/Qtools_0.8.0_x64-setup.exe) | 希望通过安装程序完成安装。 |
-| [便携版 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.8.0/Qtools-0.8.0-portable-win-x64.zip) | 希望解压运行，并将数据保存在解压目录。 |
+| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.8.1/Qtools_0.8.1_x64-setup.exe) | 希望通过安装程序完成安装。 |
+| [便携版 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.8.1/Qtools-0.8.1-portable-win-x64.zip) | 希望解压运行，并将数据保存在解压目录。 |
 
-[发行说明、文件大小与 SHA256](https://gitee.com/luoyu318/qtools/releases/tag/v0.8.0)
+[发行说明、文件大小与 SHA256](https://gitee.com/luoyu318/qtools/releases/tag/v0.8.1)
 
 本版随应用交付 Node.js 24.13.0，插件后台不依赖用户另装 Node。发行附件只包含安装版与便携版；插件请从[插件仓库](https://gitee.com/luoyu318/qtools-plugins/releases)获取。
 

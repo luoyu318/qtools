@@ -112,6 +112,60 @@ describe('Settings shortcut drag integration', () => {
     expect(api.request).toHaveBeenCalledWith('open_project_repository');
   });
 
+  it('shows real download progress and lets the user cancel while download_update is pending', async () => {
+    const available = { state: 'available', currentVersion: '0.7.4', distribution: 'portable', availableVersion: '0.8.0', bytes: 40 * 1024 ** 2 };
+    const cancelled = { ...available, state: 'cancelled' };
+    let finish!: (status: typeof cancelled) => void;
+    const download = new Promise<typeof cancelled>(resolve => { finish = resolve; });
+    api.request.mockImplementation(async (command: string) => {
+      if (command === 'list_entries') return [];
+      if (command === 'get_update_status' || command === 'check_for_updates') return available;
+      if (command === 'download_update') return download;
+      if (command === 'cancel_update') return cancelled;
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    await render();
+    await click(button('数据与关于'));
+    const panel = container.querySelector('.update-panel')!;
+    expect(panel.textContent).toContain('0.7.4 · 便携版');
+    await click(button('下载更新'));
+    const progress = async (downloadedBytes: number) => {
+      await act(async () => { updateStatusHandlers.forEach(handler => handler({ ...available, state: 'downloading', downloadedBytes })); });
+    };
+    await progress(0);
+    expect(panel.querySelector('progress')?.getAttribute('value')).toBe('0');
+    expect(panel.textContent).toContain('0%');
+    await progress(10 * 1024 ** 2);
+    expect(panel.textContent).toContain('10.0 MB / 40.0 MB');
+    expect(panel.textContent).toContain('25%');
+    expect(panel.textContent).not.toContain('downloading');
+    expect(button('取消下载').disabled).toBe(false);
+    await click(button('取消下载'));
+    expect(api.request).toHaveBeenCalledWith('cancel_update', {});
+    expect(panel.querySelector('progress')).toBeNull();
+    expect(panel.textContent).toContain('已取消更新');
+    expect(button('检查更新').disabled).toBe(false);
+    await click(button('检查更新'));
+    await act(async () => { finish(cancelled); await download; });
+    expect(panel.textContent).toContain('发现新版本 Qtools 0.8.0');
+    expect(button('下载更新').disabled).toBe(false);
+  });
+
+  it('uses indeterminate progress without a total and shows verification without offering cancellation', async () => {
+    const status = { state: 'downloading', distribution: 'nsis', currentVersion: '0.8.0', downloadedBytes: 2048 };
+    api.request.mockImplementation(async (command: string) => command === 'get_update_status' ? status : []);
+    await render();
+    await click(button('数据与关于'));
+    const panel = container.querySelector('.update-panel')!;
+    expect(panel.textContent).toContain('安装版');
+    expect(panel.textContent).toContain('2 KB');
+    expect(panel.textContent).not.toContain('%');
+    expect(panel.querySelector('progress')?.hasAttribute('value')).toBe(false);
+    await act(async () => { updateStatusHandlers.forEach(handler => handler({ ...status, state: 'verifying' })); });
+    expect(panel.textContent).toContain('正在验证更新包');
+    expect(panel.querySelector('button')).toBeNull();
+  });
+
   it('shows restart progress and keeps update state when install_update resolves without a status', async () => {
     let resolveInstall!: () => void;
     const install = new Promise<void>(resolve => { resolveInstall = resolve; });
@@ -135,7 +189,7 @@ describe('Settings shortcut drag integration', () => {
     expect(container.querySelector('[role="status"]')?.textContent).toContain('正在应用更新');
 
     await act(async () => { resolveInstall(); await install; });
-    expect(container.querySelector('.update-panel-status')?.textContent).toContain('applying');
+    expect(container.querySelector('.update-panel')?.textContent).not.toContain('applying');
     expect(container.querySelector('[role="status"]')?.textContent).toContain('更新已启动');
     expect(container.querySelector('.notice.error')).toBeNull();
   });
@@ -152,8 +206,8 @@ describe('Settings shortcut drag integration', () => {
     await click(button('数据与关于'));
     await click(button('重启并更新'));
 
-    expect(container.querySelector('.notice.error')?.textContent).toContain('更新程序启动失败');
-    expect(container.querySelector('.update-panel-status')?.textContent).toContain('failed');
+    expect(container.querySelector('.update-panel [role="alert"]')?.textContent).toContain('更新程序启动失败');
+    expect(container.querySelector('.update-panel')?.textContent).toContain('更新失败');
     await click(button('检查更新'));
     expect(api.request).toHaveBeenCalledWith('check_for_updates', {});
   });
