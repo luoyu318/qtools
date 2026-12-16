@@ -3,6 +3,8 @@ mod everything;
 mod model;
 mod platform;
 mod plugin;
+mod plugin_commands;
+mod plugin_context;
 mod plugin_file_drop;
 mod plugin_host;
 mod plugin_icon;
@@ -10,6 +12,8 @@ mod plugin_install;
 mod plugin_platform;
 mod plugin_repository;
 mod plugin_runtime;
+mod plugin_search;
+mod plugin_shortcuts;
 mod plugin_window;
 mod repository_commands;
 mod search;
@@ -60,12 +64,15 @@ struct AppState {
     plugin_server_port: u16,
     plugin_sessions: Mutex<std::collections::HashMap<String, plugin::Session>>,
     plugin_launches: Mutex<std::collections::HashMap<String, plugin::PluginLaunch>>,
+    plugin_activation_lock: tokio::sync::Mutex<()>,
     plugin_closing_windows: Mutex<HashSet<String>>,
     plugin_window_frames: Mutex<std::collections::HashMap<String, plugin_window::FrameOverride>>,
     plugin_file_drops: Mutex<plugin_file_drop::NativeDrops>,
     plugin_session_counter: AtomicU64,
     plugin_host: plugin_host::PluginHost,
     plugin_runtime: plugin_runtime::PluginRuntimeManager,
+    plugin_search_results: plugin_search::Results,
+    plugin_shortcuts: plugin_shortcuts::Shortcuts,
     plugin_context: Mutex<std::collections::HashMap<String, plugin_platform::SelectedFile>>,
     plugin_install_lock: tokio::sync::Mutex<()>,
     plugin_repository_directory: PathBuf,
@@ -946,6 +953,7 @@ fn publish_index(app: &tauri::AppHandle) -> Result<(), String> {
     let count = entries.iter().filter(|entry| entry.kind == "app").count();
     *state.entries.write().map_err(error)? = entries.into_iter().map(IndexedEntry::new).collect();
     state.status.lock().map_err(error)?.count = count;
+    plugin_shortcuts::refresh(app)?;
     let _ = app.emit("entries-changed", ());
     Ok(())
 }
@@ -1298,6 +1306,7 @@ async fn search(
     request_id: u64,
     session_id: u64,
     on_files: Channel<FileSearchResponse>,
+    commands_only: Option<bool>,
 ) -> Result<SearchResponse, String> {
     host(&window)?;
     if query.len() > 1024 {
@@ -1325,25 +1334,51 @@ async fn search(
         if !state.search_dispatch.is_current(ticket) {
             return Err("搜索请求已过期".into());
         }
-        let items = search::search(
-            &entries,
-            &usage,
-            &query,
-            // The launcher fits recent entries into two rows at its current
-            // width; return the history so resizing can reveal more entries.
-            if query.trim().is_empty() {
-                usize::MAX
-            } else {
-                APP_SEARCH_RESULT_LIMIT
-            },
-            preferences.pinyin,
-        );
+        let commands_only = commands_only.unwrap_or(false);
+        let mut items = if commands_only {
+            search::search_commands(
+                &entries,
+                &usage,
+                &query,
+                if query.trim().is_empty() {
+                    usize::MAX
+                } else {
+                    APP_SEARCH_RESULT_LIMIT
+                },
+                preferences.pinyin,
+            )
+        } else {
+            search::search(
+                &entries,
+                &usage,
+                &query,
+                // The launcher fits recent entries into two rows at its current
+                // width; return the history so resizing can reveal more entries.
+                if query.trim().is_empty() {
+                    usize::MAX
+                } else {
+                    APP_SEARCH_RESULT_LIMIT
+                },
+                preferences.pinyin,
+            )
+        };
+        let query_target = if commands_only {
+            None
+        } else {
+            search::query_target_entry(&query)
+        };
+        if let Some(target) = query_target.as_ref() {
+            items.insert(0, target.clone());
+        }
         drop(entries);
         if !state.search_dispatch.is_current(ticket) {
             return Err("搜索请求已过期".into());
         }
         // Empty/history and application queries never wait for the SDK mutex.
-        let files_pending = preferences.file_search_enabled && !query.trim().is_empty();
+        let files_pending = !commands_only
+            && query_target.is_none()
+            && preferences.file_search_enabled
+            && !query.trim().is_empty();
         let file_search_status = FileSearchStatus::new(
             if preferences.file_search_enabled {
                 "idle"
@@ -1428,6 +1463,7 @@ fn execute_entry(
     app: tauri::AppHandle,
     window: WebviewWindow,
     id: String,
+    query: Option<String>,
     search_session_id: Option<u64>,
     search_request_id: Option<u64>,
 ) -> Result<(), String> {
@@ -1458,6 +1494,10 @@ fn execute_entry(
                 },
             )?
         })
+        .or_else(|| {
+            search::query_target_entry(query.as_deref()?)
+                .filter(|entry| entry.source == "query" && entry.id == id)
+        })
         .ok_or("入口已失效，请重新搜索")?;
     if app
         .state::<AppState>()
@@ -1466,6 +1506,7 @@ fn execute_entry(
     {
         return Err("正在打开，请稍候".into());
     }
+    let record_usage = entry.source != "query";
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.emit("launcher-hidden", ());
         let _ = main.hide();
@@ -1485,12 +1526,15 @@ fn execute_entry(
             }
         };
         let result = platform::launch(&target).and_then(|()| {
-            handle
-                .state::<AppState>()
-                .database
-                .lock()
-                .map_err(error)?
-                .record_use(&id)
+            if record_usage {
+                handle
+                    .state::<AppState>()
+                    .database
+                    .lock()
+                    .map_err(error)?
+                    .record_use(&id)?;
+            }
+            Ok(())
         });
         match result {
             Ok(()) => {
@@ -1974,37 +2018,22 @@ async fn uninstall_plugin(
     Ok(())
 }
 
-fn validate_text_context(context: &plugin::TextContext) -> Result<(), String> {
-    if context.kind != "text"
-        || !matches!(context.source.as_str(), "clipboard" | "paste" | "file")
-        || context.text.len() > plugin::MAX_MESSAGE_BYTES
-        || context.mime_type.len() > 128
-        || context.mime_type.matches('/').count() != 1
-        || !context
-            .mime_type
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-/*".contains(&byte))
-    {
-        return Err("插件文本上下文无效或超过 256 KB。".into());
-    }
-    Ok(())
-}
-
 #[tauri::command]
 fn match_plugin_context(
     window: WebviewWindow,
     state: State<AppState>,
-    context: plugin::TextContext,
+    context: plugin_context::Input,
 ) -> Result<Vec<Entry>, String> {
     host(&window)?;
-    validate_text_context(&context)?;
+    let prepared = plugin_context::prepare(&state, window.label(), &context)?;
     let database = state.database.lock().map_err(error)?;
-    let mut candidates = plugin::accepting_text(
+    let mut candidates = plugin::accepting_commands(
         &installed_plugins(&database, &state.plugin_directory)?,
-        &context.mime_type,
+        |accepts| prepared.matches(accepts),
     );
     database.apply_states(&mut candidates)?;
     candidates.retain(|entry| !entry.hidden);
+    prepared.prepend_query_target(&mut candidates);
     Ok(candidates)
 }
 
@@ -2079,21 +2108,28 @@ fn ensure_development_session_owner(
     Ok(())
 }
 
-fn prepare_plugin_session_for_window(
+pub(crate) fn prepare_plugin_session_for_window(
     app: &tauri::AppHandle,
     window: &WebviewWindow,
     input: plugin::StartSessionInput,
 ) -> Result<plugin::PluginLaunch, String> {
-    if input.query.len() > 1024 || !matches!(input.invocation.as_str(), "search" | "superPanel") {
+    if input.query.len() > 1024
+        || !matches!(
+            input.invocation.as_str(),
+            "search" | "superPanel" | "shortcut"
+        )
+    {
         return Err("插件启动参数无效。".into());
     }
-    if let Some(context) = &input.context {
-        validate_text_context(context)?;
-    }
     if input.invocation == "superPanel" && input.context.is_none() {
-        return Err("超级面板启动需要提供文本上下文。".into());
+        return Err("超级面板启动需要提供上下文。".into());
     }
     let state = app.state::<AppState>();
+    let prepared_context = input
+        .context
+        .as_ref()
+        .map(|context| plugin_context::prepare(&state, window.label(), context))
+        .transpose()?;
     let development_project = dev::projects::project_for_plugin(app, &input.plugin_id);
     if development_project.is_some() {
         let sessions = state.plugin_sessions.lock().map_err(error)?;
@@ -2115,13 +2151,10 @@ fn prepare_plugin_session_for_window(
         .iter()
         .find(|command| command.id == input.command_id)
         .ok_or("插件命令不存在。")?;
-    if let Some(context) = &input.context {
-        let accepts = command.accepts.as_ref().ok_or("此命令不接受文本上下文。")?;
-        if !accepts.text_mime_types.iter().any(|accepted| {
-            accepted == &context.mime_type
-                || accepted == "text/*" && context.mime_type.starts_with("text/")
-        }) {
-            return Err("此命令不接受当前文本类型。".into());
+    if let Some(context) = &prepared_context {
+        let accepts = command.accepts.as_ref().ok_or("此命令不接受上下文。")?;
+        if !context.matches(accepts) {
+            return Err("此命令不接受当前上下文。".into());
         }
     }
     let mut entry = plugin::command_entries(std::slice::from_ref(installed))
@@ -2136,7 +2169,6 @@ fn prepare_plugin_session_for_window(
         Some(runtime) => runtime,
         None => plugin::load_runtime(installed, &state.plugin_directory)?,
     };
-    database.record_use(&format!("plugin:{}/{}", input.plugin_id, input.command_id))?;
     drop(database);
     let permissions: HashSet<String> = installed
         .descriptor
@@ -2146,6 +2178,43 @@ fn prepare_plugin_session_for_window(
         .collect();
     let counter = state.plugin_session_counter.fetch_add(1, Ordering::Relaxed);
     let session_id = plugin::make_session_id(counter);
+    let context = if let Some(prepared) = prepared_context {
+        let paths = input
+            .context
+            .as_ref()
+            .map(|value| plugin_context::claim_paths(&state, window.label(), value))
+            .transpose()?
+            .flatten();
+        let prepared = match (prepared, paths.as_deref()) {
+            (plugin_context::Prepared::Files { .. }, Some(paths)) => input
+                .context
+                .as_ref()
+                .ok_or("拖放上下文已结束。")?
+                .prepare_files(paths, &state.plugin_host)?,
+            (prepared, _) => prepared,
+        };
+        let accepts = command.accepts.as_ref().ok_or("此命令不接受上下文。")?;
+        if !prepared.matches(accepts) {
+            return Err("此命令不接受当前上下文。".into());
+        }
+        Some(prepared.materialize(
+            &state,
+            &session_id,
+            &input.plugin_id,
+            &installed.descriptor.package_hash,
+        )?)
+    } else {
+        None
+    };
+    if let Err(message) = state
+        .database
+        .lock()
+        .map_err(error)?
+        .record_use(&format!("plugin:{}/{}", input.plugin_id, input.command_id))
+    {
+        plugin_context::discard(&state, &context);
+        return Err(message);
+    }
     let mut sessions = state.plugin_sessions.lock().map_err(error)?;
     if development_project.is_some() {
         ensure_development_session_owner(&sessions, &input.plugin_id, window.label())?;
@@ -2157,7 +2226,7 @@ fn prepare_plugin_session_for_window(
             command_id: input.command_id.clone(),
             granted_permissions: permissions,
             requests: std::collections::VecDeque::new(),
-            last_request_id: 0,
+            request_sequence: Default::default(),
             ready: false,
             owner_label: window.label().to_owned(),
             view_state: None,
@@ -2170,10 +2239,13 @@ fn prepare_plugin_session_for_window(
     let preferences = state.preferences.read().map_err(error)?.clone();
     let activation = plugin::Activation {
         session_id: session_id.clone(),
+        activation_id: Some(plugin::make_session_id(
+            state.plugin_session_counter.fetch_add(1, Ordering::Relaxed),
+        )),
         command_id: input.command_id.clone(),
         invocation: input.invocation,
         query: input.query,
-        context: input.context,
+        context,
         theme: preferences.theme,
         accent_color: preferences.accent_color,
     };
@@ -2222,59 +2294,216 @@ fn get_plugin_session_launch(
 }
 
 #[tauri::command]
-fn focus_plugin_window(
+async fn focus_plugin_window(
     app: tauri::AppHandle,
     window: WebviewWindow,
     plugin_id: String,
     command_id: String,
+    input: Option<plugin::StartSessionInput>,
+) -> Result<bool, String> {
+    focus_existing_plugin_window(app, window, plugin_id, command_id, input).await
+}
+
+pub(crate) async fn focus_existing_plugin_window(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    plugin_id: String,
+    command_id: String,
+    input: Option<plugin::StartSessionInput>,
 ) -> Result<bool, String> {
     if window.label() != "main" {
         return Err("只能从主窗口查找插件窗口。".into());
     }
-    let state = app.state::<AppState>();
-    let development_project = dev::projects::is_development_plugin(&app, &plugin_id);
-    let sessions = state.plugin_sessions.lock().map_err(error)?;
-    let mut candidates = Vec::new();
-    let mut opening = false;
-    for (session_id, session) in sessions.iter() {
-        if development_project && session.plugin_id == plugin_id {
-            candidates.push(session.owner_label.clone());
-            if let Some(transfer) = &session.pending_transfer {
-                opening = true;
-                candidates.push(transfer.target_label.clone());
-            }
-            continue;
-        }
-        if session.is_open_detached_tool(&plugin_id, &command_id) {
-            opening |= session.is_detaching_to_window(&plugin_id, &command_id);
-            candidates.push(format!("plugin-{session_id}"));
+    if let Some(input) = &input {
+        if input.plugin_id != plugin_id
+            || input.command_id != command_id
+            || input.query.len() > 1024
+            || !matches!(
+                input.invocation.as_str(),
+                "search" | "superPanel" | "shortcut"
+            )
+            || input.invocation == "superPanel" && input.context.is_none()
+        {
+            return Err("插件启动参数无效。".into());
         }
     }
-    drop(sessions);
-    let Some(label) = candidates
-        .into_iter()
-        .find(|label| app.get_webview_window(label).is_some())
-    else {
-        // A window may not yet exist between registering the transfer and
-        // building its WebviewWindow. Treat that in-flight detach as the
-        // existing tool so a second session cannot be created in the gap.
-        return Ok(opening);
+    let state = app.state::<AppState>();
+    let _activation_guard = state.plugin_activation_lock.lock().await;
+    let development_project = dev::projects::is_development_plugin(&app, &plugin_id);
+    let (candidates, opening_session) = {
+        let sessions = state.plugin_sessions.lock().map_err(error)?;
+        let mut candidates = Vec::new();
+        let mut opening_session = None;
+        for (session_id, session) in sessions.iter() {
+            if development_project && session.plugin_id == plugin_id {
+                candidates.push((session_id.clone(), session.owner_label.clone()));
+                if let Some(transfer) = &session.pending_transfer {
+                    opening_session = Some(session_id.clone());
+                    candidates.push((session_id.clone(), transfer.target_label.clone()));
+                }
+                continue;
+            }
+            if session.is_open_detached_tool(&plugin_id, &command_id) {
+                if session.pending_transfer.is_some() {
+                    opening_session = Some(session_id.clone());
+                }
+                candidates.push((session_id.clone(), format!("plugin-{session_id}")));
+            }
+        }
+        (candidates, opening_session)
     };
-    let existing = app.get_webview_window(&label).ok_or("插件窗口已关闭。")?;
-    existing.show().map_err(error)?;
-    let _ = existing.unminimize();
-    plugin_platform::set_window_activity(&state, &label, false);
-    existing.set_focus().map_err(error)?;
-    state
-        .database
-        .lock()
-        .map_err(error)?
-        .record_use(&format!("plugin:{plugin_id}/{command_id}"))?;
-    if label != "main" {
-        if let Some(main) = app.get_webview_window("main") {
-            let _ = main.emit("launcher-hidden", ());
-            plugin_platform::set_window_activity(&state, "main", true);
-            let _ = main.hide();
+    let selected = candidates
+        .into_iter()
+        .find(|(_, label)| app.get_webview_window(label).is_some());
+    let (session_id, label) = if let Some((session_id, label)) = selected {
+        (session_id, Some(label))
+    } else if let Some(session_id) = opening_session {
+        (session_id, None)
+    } else {
+        return Ok(false);
+    };
+
+    let mut activation_event = None;
+    if let Some(input) = input {
+        let mut launch = state
+            .plugin_launches
+            .lock()
+            .map_err(error)?
+            .get(&session_id)
+            .cloned()
+            .ok_or("插件启动数据已失效。")?;
+        let command = launch
+            .runtime
+            .manifest
+            .contributes
+            .commands
+            .iter()
+            .find(|command| command.id == input.command_id)
+            .ok_or("插件命令不存在。")?;
+        if command
+            .mode
+            .is_some_and(|mode| mode != plugin::CommandMode::View)
+        {
+            return Ok(false);
+        }
+        let accepts = command.accepts.clone();
+        let prepared_context = input
+            .context
+            .as_ref()
+            .map(|context| plugin_context::prepare(&state, window.label(), context))
+            .transpose()?;
+        if let Some(prepared) = &prepared_context {
+            let accepts = accepts.as_ref().ok_or("此命令不接受上下文。")?;
+            if !prepared.matches(accepts) {
+                return Err("此命令不接受当前上下文。".into());
+            }
+        }
+        let context = if let Some(prepared) = prepared_context {
+            let paths = input
+                .context
+                .as_ref()
+                .map(|value| plugin_context::claim_paths(&state, window.label(), value))
+                .transpose()?
+                .flatten();
+            let prepared = match (prepared, paths.as_deref()) {
+                (plugin_context::Prepared::Files { .. }, Some(paths)) => input
+                    .context
+                    .as_ref()
+                    .ok_or("拖放上下文已结束。")?
+                    .prepare_files(paths, &state.plugin_host)?,
+                (prepared, _) => prepared,
+            };
+            let accepts = accepts.as_ref().ok_or("此命令不接受上下文。")?;
+            if !prepared.matches(accepts) {
+                return Err("此命令不接受当前上下文。".into());
+            }
+            Some(prepared.materialize(
+                &state,
+                &session_id,
+                &plugin_id,
+                &launch.runtime.package_hash,
+            )?)
+        } else {
+            None
+        };
+        let preferences = state.preferences.read().map_err(error)?.clone();
+        let activation = plugin::Activation {
+            session_id: session_id.clone(),
+            activation_id: Some(plugin::make_session_id(
+                state.plugin_session_counter.fetch_add(1, Ordering::Relaxed),
+            )),
+            command_id: input.command_id.clone(),
+            invocation: input.invocation,
+            query: input.query,
+            context,
+            theme: preferences.theme,
+            accent_color: preferences.accent_color,
+        };
+        if let Err(message) = state
+            .database
+            .lock()
+            .map_err(error)?
+            .record_use(&format!("plugin:{plugin_id}/{command_id}"))
+        {
+            plugin_context::discard(&state, &activation.context);
+            return Err(message);
+        }
+        let previous_activation = launch.activation.clone();
+        launch.activation = activation.clone();
+        state
+            .plugin_launches
+            .lock()
+            .map_err(error)?
+            .insert(session_id.clone(), launch.clone());
+        if let Some(session) = state
+            .plugin_sessions
+            .lock()
+            .map_err(error)?
+            .get_mut(&session_id)
+        {
+            session.command_id = command_id.clone();
+        }
+        if launch.runtime.manifest.backend.is_some() {
+            if let Err(message) =
+                plugin_runtime::activate(&app, &plugin_id, Some(activation.clone())).await
+            {
+                if let Some(launch) = state
+                    .plugin_launches
+                    .lock()
+                    .map_err(error)?
+                    .get_mut(&session_id)
+                {
+                    launch.activation = previous_activation.clone();
+                }
+                plugin_context::discard(&state, &activation.context);
+                return Err(message);
+            }
+        }
+        plugin_context::discard(&state, &previous_activation.context);
+        activation_event = Some(activation);
+    } else {
+        state
+            .database
+            .lock()
+            .map_err(error)?
+            .record_use(&format!("plugin:{plugin_id}/{command_id}"))?;
+    }
+
+    if let Some(label) = label {
+        let existing = app.get_webview_window(&label).ok_or("插件窗口已关闭。")?;
+        if let Some(activation) = activation_event {
+            let _ = existing.emit("plugin-reactivated", activation);
+        }
+        existing.show().map_err(error)?;
+        let _ = existing.unminimize();
+        plugin_platform::set_window_activity(&state, &label, false);
+        existing.set_focus().map_err(error)?;
+        if label != "main" {
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.emit("launcher-hidden", ());
+                plugin_platform::set_window_activity(&state, "main", true);
+                let _ = main.hide();
+            }
         }
     }
     let _ = app.emit("entries-changed", ());
@@ -2303,21 +2532,29 @@ async fn open_plugin_window(
         .get(&session_id)
         .map(|session| session.plugin_id.clone())
         .ok_or("插件会话已结束。")?;
-    let options = state.plugin_launches.lock().map_err(error)?
-        .get(&session_id).ok_or("插件启动上下文已结束。")?
-        .runtime.manifest.window.clone().unwrap_or_default();
+    let options = state
+        .plugin_launches
+        .lock()
+        .map_err(error)?
+        .get(&session_id)
+        .ok_or("插件启动上下文已结束。")?
+        .runtime
+        .manifest
+        .window
+        .clone()
+        .unwrap_or_default();
     options.validate()?;
     let shadow_mode = ShadowMode::current();
     let explicit_transparency = options.transparent;
     let options = options.resolve();
-    let transparent = shadow_mode.plugin_transparency(
-        explicit_transparency,
-        options.transparent,
-        options.shadow,
-    );
+    let transparent =
+        shadow_mode.plugin_transparency(explicit_transparency, options.transparent, options.shadow);
     let (requested, saved_position) = {
         let database = state.database.lock().map_err(error)?;
-        (database.plugin_window_size(&plugin_id), database.plugin_window_position(&plugin_id))
+        (
+            database.plugin_window_size(&plugin_id),
+            database.plugin_window_position(&plugin_id),
+        )
     };
     let monitor = window
         .current_monitor()
@@ -2326,14 +2563,21 @@ async fn open_plugin_window(
     let available = if let Some(monitor) = monitor {
         let work_area = monitor.work_area();
         let scale = monitor.scale_factor();
-        Some((work_area.size.width as f64 / scale - 24.0, work_area.size.height as f64 / scale - 24.0))
-    } else { None };
+        Some((
+            work_area.size.width as f64 / scale - 24.0,
+            work_area.size.height as f64 / scale - 24.0,
+        ))
+    } else {
+        None
+    };
     let (width, height) = plugin_window::initial_size(options, requested, available);
     let plugin_data_directory = if let Some(directory) = state.webview_directory.as_ref() {
         let directory = directory.join("plugins");
         std::fs::create_dir_all(&directory).map_err(error)?;
         Some(directory)
-    } else { None };
+    } else {
+        None
+    };
     let (generation, launch) = begin_plugin_transfer(
         &state,
         &session_id,
@@ -2367,7 +2611,12 @@ async fn open_plugin_window(
         .decorations(false)
         // Native shadows stay outside the client area; custom frames opt in.
         .transparent(transparent)
-        .background_color(tauri::webview::Color(0, 0, 0, if transparent { 0 } else { 255 }))
+        .background_color(tauri::webview::Color(
+            0,
+            0,
+            0,
+            if transparent { 0 } else { 255 },
+        ))
         .shadow(options.shadow && shadow_mode.tauri_shadow())
         .visible(false)
         .center()
@@ -2385,14 +2634,22 @@ async fn open_plugin_window(
     if options.position == plugin_window::PositionPolicy::Remember {
         if let Some((x, y)) = saved_position {
             // A removed monitor must never strand a restored window offscreen.
-            let visible = app.available_monitors().unwrap_or_default().iter().any(|monitor| {
-                let area = monitor.work_area();
-                let right = area.position.x as i64 + area.size.width as i64;
-                let bottom = area.position.y as i64 + area.size.height as i64;
-                x as i64 + 64 > area.position.x as i64 && y as i64 + 32 > area.position.y as i64
-                    && (x as i64) < right - 32 && (y as i64) < bottom - 32
-            });
-            if visible { let _ = plugin_window.set_position(PhysicalPosition::new(x, y)); }
+            let visible = app
+                .available_monitors()
+                .unwrap_or_default()
+                .iter()
+                .any(|monitor| {
+                    let area = monitor.work_area();
+                    let right = area.position.x as i64 + area.size.width as i64;
+                    let bottom = area.position.y as i64 + area.size.height as i64;
+                    x as i64 + 64 > area.position.x as i64
+                        && y as i64 + 32 > area.position.y as i64
+                        && (x as i64) < right - 32
+                        && (y as i64) < bottom - 32
+                });
+            if visible {
+                let _ = plugin_window.set_position(PhysicalPosition::new(x, y));
+            }
         }
     }
     if let Some(icon) = icon {
@@ -2639,15 +2896,21 @@ fn save_preferences(
         return Err("设置选项无效".into());
     }
     let state = app.state::<AppState>();
+    let shortcut_change = state.plugin_shortcuts.begin_change()?;
     let mut current = state.preferences.write().map_err(error)?;
     let search_changed = current.file_search_enabled != preferences.file_search_enabled
         || current.pinyin != preferences.pinyin;
-    let changed_key = current.hotkey != preferences.hotkey;
     let shortcut: Shortcut = preferences
         .hotkey
         .parse()
         .map_err(|_| "快捷键无效，请使用如 Alt+Space 的组合")?;
+    let changed_key = current
+        .hotkey
+        .parse::<Shortcut>()
+        .map(|key| key.id() != shortcut.id())
+        .unwrap_or(true);
     if changed_key {
+        shortcut_change.check_host(&shortcut)?;
         app.global_shortcut()
             .register(shortcut)
             .map_err(|e| format!("快捷键无法注册，可能已被占用：{e}"))?;
@@ -2685,6 +2948,8 @@ fn save_preferences(
         state.search_dispatch.cancel_current();
     }
     drop(current);
+    drop(shortcut_change);
+    plugin_shortcuts::refresh(&app)?;
     let _ = app.emit("preferences-changed", &preferences);
     Ok(preferences)
 }
@@ -2842,6 +3107,8 @@ fn frontend_ready(
     if state.frontend_ready.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
+    #[cfg(debug_assertions)]
+    eprintln!("Qtools startup: frontend ready");
     if let Some(height) = height {
         if let Err(message) = resize_main(app.clone(), window, height) {
             eprintln!("Qtools 主窗口初始测高失败：{message}");
@@ -3047,9 +3314,6 @@ pub fn run() {
     let explicit_data_directory = std::env::var_os("QTOOLS_DATA_DIR")
         .filter(|directory| !directory.is_empty())
         .map(PathBuf::from);
-    let webview_directory = explicit_data_directory
-        .as_ref()
-        .map(|directory| directory.join("webview"));
     let portable_directory = explicit_data_directory
         .is_none()
         .then(|| {
@@ -3073,6 +3337,18 @@ pub fn run() {
             .filter(|directory| !directory.is_empty())
             .map(PathBuf::from)
     });
+    let webview_directory = data_directory
+        .as_ref()
+        .map(|directory| directory.join("webview"));
+    if let Some(directory) = webview_directory.as_ref() {
+        if let Err(error) = std::fs::create_dir_all(directory) {
+            eprintln!(
+                "Qtools could not create the WebView data directory {}: {error}",
+                directory.display()
+            );
+            return;
+        }
+    }
     let cache_directory = std::env::var_os("QTOOLS_CACHE_DIR")
         .filter(|directory| !directory.is_empty())
         .map(PathBuf::from)
@@ -3093,6 +3369,7 @@ pub fn run() {
     };
     let mut context = tauri::generate_context!();
     let shadow_mode = ShadowMode::current();
+    let mut isolated_main = None;
     if let Some(main) = context
         .config_mut()
         .app
@@ -3102,8 +3379,9 @@ pub fn run() {
     {
         main.shadow = shadow_mode.tauri_shadow();
         main.transparent = shadow_mode.transparent_host();
-        if let Some(directory) = webview_directory.as_ref() {
-            main.data_directory = Some(directory.clone());
+        if webview_directory.is_some() {
+            main.create = false;
+            isolated_main = Some(main.clone());
         }
     }
     let app = builder
@@ -3111,14 +3389,29 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
-                        toggle_launcher(app);
+                        if let Some(state) = app.try_state::<AppState>() {
+                            if let Some(binding) = state.plugin_shortcuts.target(shortcut) {
+                                plugin_commands::dispatch_shortcut(app.clone(), binding);
+                            } else if state.preferences.read().ok().is_some_and(|preferences| {
+                                preferences.hotkey.parse::<Shortcut>().is_ok_and(|host| host.id() == shortcut.id())
+                            }) {
+                                toggle_launcher(app);
+                            }
+                        }
                     }
                 })
                 .build(),
         )
         .setup(move |app| {
+            if let Some(main) = isolated_main.as_ref() {
+                let mut window = WebviewWindowBuilder::from_config(app, main)?;
+                if let Some(directory) = webview_directory.as_ref() {
+                    window = window.data_directory(directory.clone());
+                }
+                window.build()?;
+            }
             if let Some(main) = app.get_webview_window("main") {
                 shadow_mode.apply(&main);
                 #[cfg(windows)]
@@ -3183,6 +3476,8 @@ pub fn run() {
                 plugin_host::PluginHost::new(directory.join("plugin-host"), reserved_roots)
                     .map_err(std::io::Error::other)?;
             let preferences = database.preferences();
+            #[cfg(debug_assertions)]
+            eprintln!("Qtools startup: loading application entries");
             let mut entries = database.entries().unwrap_or_default();
             entries.extend(plugin::command_entries(&installed_plugins(
                 &database,
@@ -3195,6 +3490,8 @@ pub fn run() {
                 .map(|root| update::acquire_install_lease(root))
                 .transpose()
                 .map_err(std::io::Error::other)?;
+            #[cfg(debug_assertions)]
+            eprintln!("Qtools startup: registering application state");
             app.manage(AppState {
                 database: Mutex::new(database),
                 entries: RwLock::new(entries.into_iter().map(IndexedEntry::new).collect()),
@@ -3215,12 +3512,15 @@ pub fn run() {
                 plugin_server_port,
                 plugin_sessions: Mutex::new(std::collections::HashMap::new()),
                 plugin_launches: Mutex::new(std::collections::HashMap::new()),
+                plugin_activation_lock: tokio::sync::Mutex::new(()),
                 plugin_closing_windows: Mutex::new(HashSet::new()),
                 plugin_window_frames: Mutex::new(std::collections::HashMap::new()),
                 plugin_file_drops: Mutex::new(plugin_file_drop::NativeDrops::default()),
                 plugin_session_counter: AtomicU64::new(1),
                 plugin_host,
                 plugin_runtime: plugin_runtime::PluginRuntimeManager::new(),
+                plugin_search_results: plugin_search::Results::default(),
+                plugin_shortcuts: plugin_shortcuts::Shortcuts::default(),
                 plugin_context: Mutex::new(std::collections::HashMap::new()),
                 plugin_install_lock: tokio::sync::Mutex::new(()),
                 plugin_repository_directory,
@@ -3242,7 +3542,11 @@ pub fn run() {
                 development: false,
             });
             dev::projects::setup(app.handle()).map_err(std::io::Error::other)?;
+            #[cfg(debug_assertions)]
+            eprintln!("Qtools startup: publishing application index");
             publish_index(app.handle()).map_err(std::io::Error::other)?;
+            #[cfg(debug_assertions)]
+            eprintln!("Qtools startup: completing update startup");
             if let Some(root) = install_root.as_ref() {
                 update::complete_portable_startup(app.handle(), root, env!("CARGO_PKG_VERSION"))
                     .map_err(std::io::Error::other)?;
@@ -3258,6 +3562,8 @@ pub fn run() {
                 .parse::<Shortcut>()
                 .map_err(error)
                 .and_then(|key| app.global_shortcut().register(key).map_err(error));
+            #[cfg(debug_assertions)]
+            eprintln!("Qtools startup: creating system tray");
             if let Err(message) = shortcut {
                 app.state::<AppState>()
                     .status
@@ -3316,10 +3622,14 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            #[cfg(debug_assertions)]
+            eprintln!("Qtools startup: restoring persistent backends");
             // Restore enabled persistent backends after the application state,
             // asset server, and plugin host are fully initialized.
             plugin_runtime::restore_persistent(app.handle());
             start_index(app.handle().clone());
+            #[cfg(debug_assertions)]
+            eprintln!("Qtools startup: setup complete");
             let handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(600));
@@ -3460,6 +3770,8 @@ pub fn run() {
             start_search_session,
             cancel_search,
             search,
+            plugin_search::query_plugin_search,
+            plugin_search::execute_plugin_search_result,
             check_everything,
             open_everything_download,
             open_project_repository,
@@ -3477,6 +3789,9 @@ pub fn run() {
             set_plugin_enabled,
             set_plugin_permissions,
             uninstall_plugin,
+            plugin_shortcuts::list_plugin_shortcuts,
+            plugin_shortcuts::set_plugin_shortcut,
+            plugin_commands::execute_plugin_command,
             match_plugin_context,
             start_plugin_session,
             focus_plugin_window,
@@ -3486,6 +3801,8 @@ pub fn run() {
             plugin_window::get_plugin_window_state,
             plugin_window::set_plugin_window_frame,
             plugin_file_drop::resolve_plugin_file_drop,
+            plugin_file_drop::describe_launcher_context,
+            plugin_file_drop::read_launcher_clipboard_files,
             cancel_plugin_session,
             plugin_session_ready,
             end_plugin_session,
@@ -3630,7 +3947,7 @@ mod development_project_session_tests {
             command_id: command_id.into(),
             granted_permissions: HashSet::new(),
             requests: VecDeque::new(),
-            last_request_id: 0,
+            request_sequence: Default::default(),
             ready: true,
             owner_label: owner.into(),
             view_state: None,
@@ -3709,7 +4026,7 @@ mod launcher_visibility_tests {
             command_id: "convert".into(),
             granted_permissions: HashSet::new(),
             requests: VecDeque::new(),
-            last_request_id: 0,
+            request_sequence: Default::default(),
             ready: false,
             owner_label: "main".into(),
             view_state: None,
@@ -4574,6 +4891,7 @@ mod window_size_tests {
         .unwrap();
         PluginLaunch {
             activation: Activation {
+                activation_id: None,
                 session_id: "test-session".into(),
                 command_id: command_id.into(),
                 invocation: "search".into(),

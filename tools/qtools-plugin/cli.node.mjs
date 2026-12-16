@@ -369,6 +369,142 @@ test('versioned schemas expose the exact CLI permission sets', async () => {
   assert.equal(v2.properties.manifestVersion.const, 2);
 });
 
+test('context matching declarations validate directory batches and bounded patterns in v2 and v3', () => {
+  const base = { id: 'dev.example.context', name: 'Context', version: '1.0.0', engines: { qtools: '>=0.4.2' }, entry: 'dist/index.html', contributes: { commands: [{ id: 'main', title: 'Process', keywords: ['process'] }] } };
+  const files = new Set(['dist/index.html']);
+  const withAccepts = (manifestVersion, accepts) => ({ ...structuredClone(base), manifestVersion, contributes: { commands: [{ ...base.contributes.commands[0], accepts }] } });
+  const valid = [
+    { directory: true, multiple: true, maxItems: 64, fileExtensions: ['*'] },
+    { directory: false, multiple: false, maxItems: 1, fileExtensions: ['.jpg', '.tar.gz'], image: true },
+    { textMimeTypes: ['text/*'], patterns: ['^https?://', '^\\d{10,13}$'] },
+    { patterns: [' ', '\\Ahello\\z', '\\x{4e2d}', 'é'.repeat(128)] },
+    { patterns: ['😀', '\\u{1f600}', '\\\\cA', '\\\\uD800'] },
+  ];
+  const invalid = [
+    { textMimeTypes: null }, { fileExtensions: null }, { directory: null }, { directory: 1 }, { multiple: null }, { multiple: 'true' },
+    { maxItems: null }, { maxItems: 0 }, { maxItems: 65, multiple: true }, { maxItems: 1.5 }, { maxItems: '1' },
+    { maxItems: 2 }, { maxItems: 2, multiple: false }, { maxItems: 2, multiple: null },
+    { patterns: null }, { patterns: [] }, { patterns: [''] }, { patterns: ['['] }, { patterns: ['(?=a)'] },
+    { patterns: ['(a)\\1'] }, { patterns: ['\\0'] }, { patterns: ['\\q'] }, { patterns: ['same', 'same'] },
+    { patterns: ['\\cA'] }, { patterns: ['\\uD800'] }, { patterns: ['\\u{dfff}'] }, { patterns: ['\\x{d800}'] }, { patterns: ['\ud800'] },
+    { patterns: ['é'.repeat(129)] }, { patterns: Array.from({ length: 9 }, (_, index) => String(index)) },
+    { fileExtensions: ['*', '*'] }, { fileExtensions: ['.*'] }, { fileExtensions: ['txt'] }, { pattern: '^https://' },
+  ];
+  for (const manifestVersion of [2, 3]) {
+    for (const accepts of valid) assert.deepEqual(validateManifest(withAccepts(manifestVersion, accepts), files).contributes.commands[0].accepts, accepts);
+    for (const accepts of invalid) assert.throws(() => validateManifest(withAccepts(manifestVersion, accepts), files), undefined, `v${manifestVersion} ${JSON.stringify(accepts)}`);
+  }
+  for (const accepts of [{ directory: false }, { multiple: false }, { maxItems: 1 }, { patterns: ['text'] }, { fileExtensions: ['*'] }]) {
+    assert.throws(() => validateManifest(withAccepts(1, accepts), files));
+  }
+});
+
+test('action and background commands require v3 and a packaged Node backend', () => {
+  const base = { manifestVersion: 3, id: 'dev.example.commands', name: 'Commands', version: '1.0.0', engines: { qtools: '>=0.4.2' }, entry: 'dist/index.html', backend: 'backend/index.cjs', contributes: { commands: [{ id: 'main', title: 'Command', keywords: ['command'] }] } };
+  const files = new Set(['dist/index.html', 'backend/index.cjs']);
+  for (const mode of ['view', 'action', 'background']) {
+    const manifest = structuredClone(base);
+    manifest.contributes.commands[0].mode = mode;
+    assert.equal(validateManifest(manifest, files).contributes.commands[0].mode, mode);
+    if (mode !== 'view') assert.throws(() => validateManifest({ ...manifest, backend: undefined }, files), /require a Node backend/);
+  }
+  for (const mode of [null, false, 'task', '']) {
+    const manifest = structuredClone(base);
+    manifest.contributes.commands[0].mode = mode;
+    assert.throws(() => validateManifest(manifest, files), /mode/);
+  }
+  const legacy = structuredClone(base);
+  legacy.manifestVersion = 2;
+  delete legacy.backend;
+  legacy.contributes.commands[0].mode = 'view';
+  assert.throws(() => validateManifest(legacy, files), /unknown field mode/);
+});
+
+test('dynamic search declarations require a persistent v3 backend and validate provider boundaries', () => {
+  const base = { manifestVersion: 3, id: 'dev.example.search', name: 'Search', version: '1.0.0', engines: { qtools: '>=0.4.2' }, backend: 'backend/index.cjs', lifecycle: 'persistent', contributes: { commands: [], searchProviders: [{ id: 'calculator', title: 'Calculator', keywords: ['calc'], patterns: ['^[0-9]+[+*][0-9]+$'] }] } };
+  const files = new Set(['dist/index.html', 'backend/index.cjs']);
+  const withProviders = searchProviders => ({ ...structuredClone(base), contributes: { commands: [], searchProviders } });
+  assert.deepEqual(validateManifest(structuredClone(base), files).contributes.searchProviders, base.contributes.searchProviders);
+  for (const provider of [
+    { id: 'keyword', title: 'Keyword', keywords: ['fy'] },
+    { id: 'pattern', title: 'Pattern', patterns: ['^https?://', ' '] },
+    { id: 'maximum', title: 'a'.repeat(64), keywords: Array.from({ length: 8 }, (_, index) => `keyword${index}`), patterns: Array.from({ length: 8 }, (_, index) => `^${index}`) },
+  ]) validateManifest(withProviders([provider]), files);
+  validateManifest(withProviders(Array.from({ length: 8 }, (_, index) => ({ id: `provider-${index}`, title: 'Provider', keywords: ['calc'] }))), files);
+  for (const searchProviders of [null, {}, Array.from({ length: 9 }, (_, index) => ({ id: `provider-${index}`, title: 'Provider', keywords: ['calc'] })),
+    [base.contributes.searchProviders[0], base.contributes.searchProviders[0]],
+  ]) assert.throws(() => validateManifest(withProviders(searchProviders), files));
+  for (const provider of [
+    null, {}, { id: 'Invalid', title: 'Search', keywords: ['calc'] }, { id: 'search', title: ' ', keywords: ['calc'] },
+    { id: 'search', title: 'Search' }, { id: 'search', title: 'Search', keywords: [], patterns: [] },
+    { id: 'search', title: 'Search', keywords: null, patterns: ['^calc'] }, { id: 'search', title: 'Search', keywords: ['calc'], patterns: null },
+    { id: 'search', title: 'Search', keywords: ['has space'] }, { id: 'search', title: 'Search', keywords: ['duplicate', 'duplicate'] },
+    { id: 'search', title: 'Search', patterns: ['(?=a)'] }, { id: 'search', title: 'Search', patterns: ['(a)\\1'] },
+    { id: 'search', title: 'Search', patterns: ['\\0'] }, { id: 'search', title: 'Search', patterns: ['['] },
+    { id: 'search', title: 'Search', patterns: ['\\cA'] }, { id: 'search', title: 'Search', patterns: ['\\uD800'] },
+    { id: 'search', title: 'Search', patterns: ['é'.repeat(129)] }, { id: 'search', title: 'Search', keywords: ['calc'], method: 'shell.open' },
+  ]) assert.throws(() => validateManifest(withProviders([provider]), files), undefined, JSON.stringify(provider));
+  for (const lifecycle of [undefined, 'on-demand']) assert.throws(() => validateManifest({ ...structuredClone(base), lifecycle }, files), /persistent v3 Node backend/);
+  assert.throws(() => validateManifest({ ...structuredClone(base), backend: undefined, entry: 'dist/index.html' }, files), /persistent lifecycle requires a backend/);
+  const legacy = { ...structuredClone(base), manifestVersion: 2, entry: 'dist/index.html' };
+  delete legacy.backend;
+  delete legacy.lifecycle;
+  legacy.contributes.commands = [{ id: 'main', title: 'Main', keywords: ['main'] }];
+  assert.throws(() => validateManifest(legacy, files), /unknown field searchProviders/);
+  const snakeCase = structuredClone(base);
+  snakeCase.contributes.search_providers = snakeCase.contributes.searchProviders;
+  delete snakeCase.contributes.searchProviders;
+  assert.throws(() => validateManifest(snakeCase, files), /unknown field search_providers/);
+});
+
+test('command modes and dynamic search providers survive deterministic package roundtrips', async t => {
+  const root = await temporary(t);
+  await fs.mkdir(path.join(root, 'backend'));
+  const manifest = { manifestVersion: 3, id: 'dev.example.search-package', name: 'Search package', version: '1.0.0', engines: { qtools: '>=0.4.2' }, backend: 'backend/index.cjs', lifecycle: 'persistent', contributes: {
+    commands: [{ id: 'clean', title: 'Clean text', keywords: ['clean'], mode: 'action', accepts: { patterns: ['^.+$'], multiple: false, maxItems: 1 } }, { id: 'sync', title: 'Synchronize', keywords: ['sync'], mode: 'background' }],
+    searchProviders: [{ id: 'calculator', title: 'Calculator', patterns: ['^[0-9]+[+*][0-9]+$'] }],
+  } };
+  await fs.writeFile(path.join(root, 'manifest.json'), JSON.stringify(manifest));
+  await fs.writeFile(path.join(root, 'backend/index.cjs'), 'module.exports = {};');
+  const first = await pack(root, { output: path.join(root, 'first.qplugin') });
+  const second = await pack(root, { output: path.join(root, 'second.qplugin') });
+  assert.equal(first.packageHash, second.packageHash);
+  const archive = validateArchive(await fs.readFile(first.output));
+  assert.deepEqual(archive.manifest, manifest);
+  const checked = await execute(['validate', first.output]);
+  assert.equal(checked.code, 0, checked.stderr);
+});
+
+test('generated schemas expose expanded context, command modes and persistent search requirements', async () => {
+  const schemas = await Promise.all([1, 2, 3].map(async version => JSON.parse(await fs.readFile(new URL(`../../docs/schemas/qtools-plugin-v${version}.schema.json`, import.meta.url)))));
+  const [v1, v2, v3] = schemas;
+  for (const property of ['directory', 'multiple', 'maxItems', 'patterns']) {
+    assert.equal(Object.hasOwn(v1.$defs.acceptedContext.properties, property), false);
+    assert.ok(Object.hasOwn(v2.$defs.acceptedContext.properties, property));
+    assert.deepEqual(v2.$defs.acceptedContext.properties[property], v3.$defs.acceptedContext.properties[property]);
+  }
+  assert.equal(v2.$defs.acceptedContext.properties.maxItems.maximum, 64);
+  assert.deepEqual(v2.$defs.acceptedContext.allOf[0].then, { required: ['multiple'], properties: { multiple: { const: true } } });
+  assert.ok(new RegExp(v2.$defs.acceptedContext.properties.fileExtensions.items.pattern).test('*'));
+  assert.equal(Object.hasOwn(v2.$defs.command.properties, 'mode'), false);
+  assert.deepEqual(v3.$defs.command.properties.mode.enum, ['view', 'action', 'background']);
+  assert.equal(Object.hasOwn(v2.properties.contributes.properties, 'searchProviders'), false);
+  assert.equal(v3.properties.contributes.properties.searchProviders.maxItems, 8);
+  assert.equal(v3.$defs.searchProvider.additionalProperties, false);
+  const contextPattern = v2.$defs.acceptedContext.properties.patterns.items;
+  assert.deepEqual(v3.$defs.searchProvider.properties.patterns.items, contextPattern);
+  assert.match(contextPattern.description, /256 UTF-8 bytes/);
+  assert.match(contextPattern.description, /Rust host remains authoritative/);
+  const patternPreflight = new RegExp(contextPattern.pattern, 'u');
+  for (const pattern of [' ', '^https?://', '\\Ahello\\z', '\\x{4e2d}', '😀']) assert.ok(patternPreflight.test(pattern));
+  for (const pattern of ['', '(?=a)', '(a)\\1', '\\0', '\\k<name>']) assert.equal(patternPreflight.test(pattern), false);
+  assert.deepEqual(v3.$defs.searchProvider.required, ['id', 'title']);
+  assert.deepEqual(v3.$defs.searchProvider.anyOf.map(rule => rule.required[0]), ['keywords', 'patterns']);
+  const searchRequirement = v3.allOf.find(rule => rule.if?.properties?.contributes?.required?.includes('searchProviders'));
+  assert.deepEqual(searchRequirement.then.required, ['backend', 'lifecycle']);
+  assert.equal(searchRequirement.then.properties.lifecycle.const, 'persistent');
+});
+
 test('storage data versions are explicit v2 contracts and reject invalid compatibility lists', async t => {
   const root = await temporary(t); await initProject(root, { id: 'dev.example.data', manifestVersion: 2 });
   const { manifest, files } = await readProject(root);

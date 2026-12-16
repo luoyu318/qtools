@@ -28,6 +28,8 @@ async function backend(t, source, { extension = 'mjs', initialize = true, host, 
   const token = randomUUID();
   const address = process.platform === 'win32' ? `\\\\.\\pipe\\qtools-test-${randomUUID()}` : path.join(directory, 'host.sock');
   const frames = [], waiters = new Set();
+  const sessions = new Map();
+  let generation = 0;
   let socket, buffered = '', stdout = '', stderr = '', child;
   const server = net.createServer();
   t.after(async () => {
@@ -40,7 +42,17 @@ async function backend(t, source, { extension = 'mjs', initialize = true, host, 
     assert.ok(path.resolve(directory).startsWith(temporaryRoot) && path.basename(directory).startsWith('qtools-node-transport-'));
     await fs.rm(directory, { recursive: true, force: true });
   });
-  const send = (message, overrides = {}) => socket.write(JSON.stringify({ ...message, auth: token, ...overrides }) + '\n');
+  const send = (message, overrides = {}) => {
+    if (message.sessionId && message.sessionId !== 'node-session' && message.uiSession === undefined
+      && ['invoke', 'stream', 'next', 'cancel', 'cancelSession', 'backendEvent'].includes(message.kind)) {
+      if (!sessions.has(message.sessionId)) sessions.set(message.sessionId, { generation: String(++generation), opened: false });
+      const session = sessions.get(message.sessionId);
+      const opening = ['invoke', 'stream', 'backendEvent'].includes(message.kind) && !session.opened;
+      session.opened ||= opening;
+      message = { ...message, uiSession: true, sessionGeneration: session.generation, ...(opening ? { openSession: true } : {}) };
+    }
+    return socket.write(JSON.stringify({ ...message, auth: token, ...overrides }) + '\n');
+  };
   const connected = new Promise((resolve, reject) => {
     server.once('error', reject);
     server.once('connection', connection => {
@@ -92,6 +104,11 @@ async function backend(t, source, { extension = 'mjs', initialize = true, host, 
   if (initialize) send({ kind: 'init', activation: initial });
   return { send, next, exited, directory, frames, socket, get stdout() { return stdout; }, get stderr() { return stderr; },
     ready: () => next(frame => frame.kind === 'ready'),
+    request: async message => {
+      const id = message.id ?? randomUUID();
+      send({ ...message, id });
+      return next(frame => frame.kind === 'result' && frame.id === id);
+    },
     invoke: async (method, params = {}, id = randomUUID()) => { send({ kind: 'invoke', method, params, id }); return next(frame => frame.kind === 'result' && frame.id === id); },
   };
 }
@@ -137,6 +154,204 @@ qtools.backend.handle('identity', () => ({ runtime: qtools.runtime, frozen: Obje
   assert.equal(response.result.runtime.dataPath, f.directory);
 });
 
+test('backend streams pull one value at a time, reject other views and release failed producers', async context => {
+  const fixture = await backend(context, esmImport + `
+let produced = 0, closed = 0;
+qtools.backend.handle('stream', async function* ({ large }, { sessionId, taskId }) {
+  try {
+    yield { sessionId, taskId, count: ++produced };
+    yield large ? 'x'.repeat(256 * 1024) : ++produced;
+  } finally { closed++; }
+});
+qtools.backend.handle('status', () => ({ produced, closed }));
+`);
+  await fixture.ready();
+  const pull = (kind, sessionId = 'view', params = {}) => {
+    const id = randomUUID();
+    fixture.send({ kind, method: 'stream', id, sessionId, taskId: 'job', params });
+    return fixture.next(frame => frame.kind === 'result' && frame.id === id);
+  };
+  assert.deepEqual((await pull('stream')).result, { done: false, value: { sessionId: 'view', taskId: 'job', count: 1 } });
+  assert.deepEqual((await fixture.invoke('status')).result, { produced: 1, closed: 0 });
+  assert.equal((await pull('stream')).error.code, 'E_CONFLICT');
+  assert.equal((await pull('next', 'other')).error.code, 'E_CONTEXT_EXPIRED');
+  assert.equal((await pull('cancel', 'other')).error.code, 'E_CONTEXT_EXPIRED');
+  assert.deepEqual((await pull('next')).result, { done: false, value: 2 });
+  assert.deepEqual((await pull('next')).result, { done: true });
+  await pull('stream', 'view', { large: true });
+  assert.equal((await pull('next')).error.code, 'E_TOO_LARGE');
+  assert.equal((await pull('next')).error.code, 'E_CONTEXT_EXPIRED');
+  await pull('stream');
+  fixture.send({ kind: 'cancelSession', sessionId: 'view' });
+  assert.equal((await pull('next')).error.code, 'E_CONTEXT_EXPIRED');
+  assert.deepEqual((await fixture.invoke('status')).result, { produced: 4, closed: 3 });
+});
+
+test('backend cancellation aborts the producer before late results and supports reuse', async context => {
+  const fixture = await backend(context, esmImport + `
+let aborted = 0;
+qtools.backend.handle('wait', (_, { signal }) => new Promise(resolve => {
+  signal.addEventListener('abort', () => { aborted++; resolve('late'); });
+  void qtools.storage.set('waiting', true);
+}));
+qtools.backend.handle('status', () => aborted);
+`, { host: () => null });
+  await fixture.ready();
+  for (const kind of ['cancel', 'cancelRequest', 'cancelSession']) {
+    const id = randomUUID();
+    const target = { taskId: 'work', sessionId: 'mine' };
+    fixture.send({ kind: 'invoke', method: 'wait', params: {}, id, ...target });
+    await fixture.next(frame => frame.method === 'storage.set');
+    fixture.send({ kind, id: kind === 'cancel' ? randomUUID() : id, ...target });
+    assert.equal((await fixture.next(frame => frame.id === id)).error.code, 'E_CANCELLED');
+  }
+  assert.equal((await fixture.invoke('status')).result, 3);
+});
+
+test('backend events preserve the calling session and separate host events from broadcasts', async context => {
+  const fixture = await backend(context, esmImport + `
+const received = [];
+qtools.on('host.changed', value => received.push(value));
+const unsubscribe = qtools.backend.on('message', async (value, sender) => {
+  unsubscribe();
+  await qtools.backend.emit('answer', value, sender);
+  await qtools.backend.broadcast('refresh', { count: received.length });
+});
+qtools.backend.handle('received', () => received);
+`, { host: () => 1 });
+  await fixture.ready();
+  fixture.send({ kind: 'hostEvent', event: 'host.changed', payload: 123 });
+  fixture.send({ kind: 'backendEvent', sessionId: 'other-view', id: 'message', payload: { name: 'message', data: [1, 2] } });
+  assert.deepEqual((await fixture.next(frame => frame.method === 'backend.emit')).params, { name: 'answer', data: [1, 2], sessionId: 'other-view' });
+  assert.deepEqual((await fixture.next(frame => frame.method === 'backend.broadcast')).params, { name: 'refresh', data: { count: 1 } });
+  fixture.send({ kind: 'backendEvent', id: 'message2', payload: { name: 'message', data: 'ignored' } });
+  assert.deepEqual((await fixture.invoke('received')).result, [123]);
+  assert.equal(fixture.frames.some(frame => frame.method === 'backend.emit'), false);
+});
+
+test('closed UI sessions reject delayed calls, events, activation and replayed opens', async context => {
+  const fixture = await backend(context, esmImport + `
+const effects = [];
+qtools.backend.handle('write', () => { effects.push('invoke'); return true; });
+qtools.backend.handle('stream', function* () { effects.push('stream'); yield true; });
+qtools.backend.on('write', () => effects.push('event'));
+qtools.backend.handle('effects', () => effects);
+`);
+  await fixture.ready();
+  const identity = { uiSession: true, sessionId: 'closed', sessionGeneration: '1' };
+  assert.equal((await fixture.request({ kind: 'invoke', method: 'effects', params: {}, ...identity, openSession: true })).ok, true);
+  fixture.send({ kind: 'cancelSession', ...identity });
+  for (const message of [
+    { kind: 'invoke', method: 'write', params: {} },
+    { kind: 'stream', method: 'stream', params: {}, taskId: 'stream' },
+    { kind: 'backendEvent', payload: { name: 'write', data: null } },
+    { kind: 'invoke', method: 'write', params: {}, openSession: true },
+  ]) {
+    assert.equal((await fixture.request({ ...message, ...identity })).error.code, 'E_CONTEXT_EXPIRED');
+  }
+  fixture.send({ kind: 'activate', activation: { ...initial, sessionId: 'closed' } });
+  assert.equal((await fixture.request({ kind: 'invoke', method: 'write', params: {}, ...identity })).error.code, 'E_CONTEXT_EXPIRED');
+  assert.deepEqual((await fixture.invoke('effects')).result, []);
+});
+
+test('UI closure fences calls and events waiting for an activation handler', async context => {
+  const fixture = await backend(context, esmImport + `
+const effects = [];
+qtools.onActivate(async activation => {
+  if (activation.commandId === 'blocked') await qtools.storage.set('blocked', true);
+});
+qtools.backend.handle('write', () => { effects.push('invoke'); return true; });
+qtools.backend.handle('stream', function* () { effects.push('stream'); yield true; });
+qtools.backend.on('write', () => effects.push('event'));
+qtools.backend.handle('effects', () => effects);
+`);
+  await fixture.ready();
+  fixture.send({ kind: 'activate', activation: { ...initial, commandId: 'blocked' } });
+  const activation = await fixture.next(frame => frame.kind === 'host' && frame.method === 'storage.set');
+  const invoke = fixture.request({ kind: 'invoke', method: 'write', params: {}, sessionId: 'closing', taskId: 'invoke' });
+  const stream = fixture.request({ kind: 'stream', method: 'stream', params: {}, sessionId: 'closing', taskId: 'stream' });
+  const event = fixture.request({ kind: 'backendEvent', sessionId: 'closing', payload: { name: 'write', data: null } });
+  fixture.send({ kind: 'cancelSession', sessionId: 'closing' });
+  assert.equal((await invoke).error.code, 'E_CANCELLED');
+  assert.equal((await stream).error.code, 'E_CANCELLED');
+  fixture.send({ kind: 'result', id: activation.id, ok: true, result: null });
+  assert.equal((await event).error.code, 'E_CONTEXT_EXPIRED');
+  assert.deepEqual((await fixture.invoke('effects')).result, []);
+});
+
+test('late session and request cancellations preserve newer generations and other views', async context => {
+  const fixture = await backend(context, esmImport + `
+let aborted = 0;
+qtools.backend.handle('wait', ({ label }, { signal }) => new Promise(resolve => {
+  signal.addEventListener('abort', () => { aborted++; resolve('late'); });
+  void qtools.storage.set('waiting', label);
+}));
+qtools.backend.handle('status', () => aborted);
+`, { host: () => null });
+  await fixture.ready();
+  const oldIdentity = { uiSession: true, sessionId: 'reused', sessionGeneration: '1' };
+  const oldId = randomUUID();
+  const oldCall = fixture.request({ kind: 'invoke', id: oldId, method: 'wait', params: { label: 'old' }, taskId: 'work', ...oldIdentity, openSession: true });
+  await fixture.next(frame => frame.kind === 'host' && frame.params.value === 'old');
+  fixture.send({ kind: 'cancelSession', ...oldIdentity });
+  assert.equal((await oldCall).error.code, 'E_CANCELLED');
+  const newIdentity = { ...oldIdentity, sessionGeneration: '2' };
+  const newId = randomUUID();
+  const newCall = fixture.request({ kind: 'invoke', id: newId, method: 'wait', params: { label: 'new' }, taskId: 'work', ...newIdentity, openSession: true });
+  await fixture.next(frame => frame.kind === 'host' && frame.params.value === 'new');
+  const otherIdentity = { uiSession: true, sessionId: 'other', sessionGeneration: '3' };
+  const otherCall = fixture.request({ kind: 'invoke', method: 'wait', params: { label: 'other' }, taskId: 'work', ...otherIdentity, openSession: true });
+  await fixture.next(frame => frame.kind === 'host' && frame.params.value === 'other');
+  fixture.send({ kind: 'cancelSession', ...oldIdentity });
+  fixture.send({ kind: 'cancelRequest', id: oldId });
+  assert.equal((await fixture.invoke('status')).result, 1);
+  fixture.send({ kind: 'cancelRequest', id: newId });
+  assert.equal((await newCall).error.code, 'E_CANCELLED');
+  assert.equal((await fixture.invoke('status')).result, 2);
+  fixture.send({ kind: 'cancelSession', ...otherIdentity });
+  assert.equal((await otherCall).error.code, 'E_CANCELLED');
+  assert.equal((await fixture.invoke('status')).result, 3);
+});
+
+test('headless calls retain the runtime session across UI activation changes', async context => {
+  const fixture = await backend(context, esmImport + `
+qtools.backend.handle('identity', (_, { sessionId }) => ({ sessionId, activationSession: qtools.activation.sessionId }));
+`);
+  await fixture.ready();
+  assert.deepEqual((await fixture.invoke('identity')).result, { sessionId: 'node-session', activationSession: 'ui-first' });
+  fixture.send({ kind: 'activate', activation: { ...initial, sessionId: 'ui-second' } });
+  assert.deepEqual((await fixture.invoke('identity')).result, { sessionId: 'node-session', activationSession: 'ui-second' });
+  const explicit = await fixture.request({ kind: 'invoke', method: 'identity', params: {}, sessionId: 'node-session' });
+  assert.equal(explicit.result.sessionId, 'node-session');
+  const empty = await fixture.request({ kind: 'invoke', method: 'identity', params: {}, sessionId: '' });
+  assert.equal(empty.error.code, 'E_CONTEXT_EXPIRED');
+  const expired = await fixture.request({ kind: 'invoke', method: 'identity', params: {}, sessionId: 'ui-first', uiSession: false });
+  assert.equal(expired.error.code, 'E_CONTEXT_EXPIRED');
+});
+
+test('UI session capacity is bounded and repeated close/open cycles release capacity', async context => {
+  const fixture = await backend(context, esmImport + `qtools.backend.handle('probe', () => true);`);
+  await fixture.ready();
+  const open = (sessionId, generation) => fixture.request({
+    kind: 'invoke', method: 'probe', params: {}, sessionId,
+    uiSession: true, sessionGeneration: String(generation), openSession: true,
+  });
+  const close = (sessionId, generation) => fixture.send({ kind: 'cancelSession', sessionId, uiSession: true, sessionGeneration: String(generation) });
+  for (let index = 1; index <= 128; index++) assert.equal((await open(`view-${index}`, index)).ok, true);
+  assert.equal((await open('overflow', 129)).error.code, 'E_RATE_LIMITED');
+  close('view-1', 1);
+  assert.equal((await open('replacement', 130)).ok, true);
+  close('replacement', 130);
+  for (let index = 2; index <= 128; index++) close(`view-${index}`, index);
+  for (let generation = 131; generation <= 388; generation++) {
+    assert.equal((await open('churn', generation)).ok, true);
+    close('churn', generation);
+  }
+  assert.equal((await open('view-1', 1)).error.code, 'E_CONTEXT_EXPIRED');
+  assert.equal((await open('churn', 389)).ok, true);
+  assert.equal((await fixture.invoke('probe')).result, true);
+});
+
 test('CommonJS registers handlers and stop callbacks execute before exit', async t => {
   const f = await backend(t, `const { qtools } = require(${JSON.stringify(cjsSdk)});
 qtools.backend.handle('double', ({ value }) => value * 2);
@@ -165,6 +380,19 @@ qtools.backend.handle('seen', () => ({ seen, current: qtools.activation.commandI
   f.send({ kind: 'activate', activation: { ...initial, commandId: 'second' } });
   f.send({ kind: 'activate', activation: { ...initial, commandId: 'third' } });
   assert.deepEqual((await f.invoke('seen')).result, { seen: ['first', 'second', 'third'], current: 'third' });
+});
+
+test('background command startup skips activation handlers until a UI activation', async t => {
+  const f = await backend(t, esmImport + `
+const activations = [];
+qtools.onActivate(activation => activations.push(activation.invocation));
+qtools.backend.handle('activations', () => activations);
+`, { initialize: false });
+  f.send({ kind: 'init', activation: { ...initial, invocation: 'background', commandId: '' } });
+  await f.ready();
+  assert.deepEqual((await f.invoke('activations')).result, []);
+  f.send({ kind: 'activate', activation: initial });
+  assert.deepEqual((await f.invoke('activations')).result, ['search']);
 });
 
 test('backend load errors produce fatal diagnostics and a failing exit', async t => {

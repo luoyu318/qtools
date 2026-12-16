@@ -248,6 +248,76 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
+  it('delivers reactivation to the existing iframe without reloading it', async () => {
+    const runtime = simulateRuntime();
+    await mount(); await becomeReady();
+    const iframe = container.querySelector('iframe');
+    const activation = {
+      ...launch.activation,
+      activationId: 'activation-next',
+      invocation: 'shortcut' as const,
+      query: 'shortcut query',
+    };
+    await act(async () => { api.listeners.get('plugin-reactivated')?.(activation); });
+    expect(container.querySelector('iframe')).toBe(iframe);
+    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.activate', payload: activation }));
+  });
+
+  it('refreshes the latest activation when the plugin window regains focus', async () => {
+    const runtime = simulateRuntime();
+    await mount(); await becomeReady();
+    const activation = { ...launch.activation, activationId: 'activation-focused', query: 'latest query' };
+    api.request.mockImplementation(async (method: string) => method === 'get_plugin_session_launch'
+      ? { ...launch, activation } : undefined);
+    await act(async () => { api.listeners.get('tauri://focus')?.({}); });
+    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.activate', payload: activation }));
+  });
+
+  it('does not deliver a duplicate activation or one belonging to another session', async () => {
+    const runtime = simulateRuntime();
+    const activation = { ...launch.activation, activationId: 'activation-existing' };
+    await mount(false, false, { ...launch, activation }); await becomeReady();
+    const initialCount = runtime.hostEvents.filter(message => message.event === 'host.activate').length;
+    await act(async () => { api.listeners.get('plugin-reactivated')?.(activation); });
+    await act(async () => {
+      api.listeners.get('plugin-reactivated')?.({ ...activation, sessionId: 'other-session', activationId: 'unrelated' });
+    });
+    expect(runtime.hostEvents.filter(message => message.event === 'host.activate')).toHaveLength(initialCount);
+  });
+
+  it('ignores a stale focus refresh after receiving a newer activation event', async () => {
+    const runtime = simulateRuntime();
+    await mount(); await becomeReady();
+    let completeRefresh: (value: PluginLaunch) => void = () => {};
+    api.request.mockImplementation((method: string) => method === 'get_plugin_session_launch'
+      ? new Promise<PluginLaunch>(resolve => { completeRefresh = resolve; }) : Promise.resolve());
+    await act(async () => { api.listeners.get('tauri://focus')?.({}); });
+    const activation = { ...launch.activation, activationId: 'activation-newest', query: 'new input' };
+    await act(async () => { api.listeners.get('plugin-reactivated')?.(activation); });
+    await act(async () => {
+      completeRefresh({ ...launch, activation: { ...launch.activation, activationId: 'activation-stale' } });
+    });
+    const activations = runtime.hostEvents.filter(message => message.event === 'host.activate');
+    expect(activations.at(-1)?.payload).toEqual(activation);
+    expect(activations.some(message => (message.payload as { activationId?: string }).activationId === 'activation-stale')).toBe(false);
+  });
+
+  it('uses an activation received during startup instead of an older launch response', async () => {
+    const runtime = simulateRuntime();
+    let completeRefresh: (value: PluginLaunch) => void = () => {};
+    api.request.mockImplementation((method: string) => method === 'get_plugin_session_launch'
+      ? new Promise<PluginLaunch>(resolve => { completeRefresh = resolve; }) : Promise.resolve());
+    await mount(); await loadFrame();
+    const activation = { ...launch.activation, activationId: 'activation-during-startup', query: 'latest input' };
+    await act(async () => { api.listeners.get('plugin-reactivated')?.(activation); });
+    await act(async () => {
+      completeRefresh({ ...launch, activation: { ...launch.activation, activationId: 'activation-before-startup' } });
+    });
+    const activations = runtime.hostEvents.filter(message => message.event === 'host.activate');
+    expect(activations).toHaveLength(1);
+    expect(activations[0].payload).toEqual(activation);
+  });
+
   it('returns legacy permission compatibility status without consent or grant writes', async () => {
     const runtime = simulateRuntime();
     const result = { available: true, enforced: false, unrestricted: true, granted: true, grants: [] };

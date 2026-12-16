@@ -123,9 +123,37 @@ pub struct Engines {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Contributions {
     pub commands: Vec<PluginCommand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub search_providers: Vec<PluginSearchProvider>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginSearchProvider {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub patterns: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CommandMode {
+    #[default]
+    View,
+    Action,
+    Background,
+}
+
+fn command_mode<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<CommandMode>, D::Error> {
+    CommandMode::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -133,6 +161,12 @@ pub struct Contributions {
 pub struct PluginCommand {
     pub id: String,
     pub title: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "command_mode"
+    )]
+    pub mode: Option<CommandMode>,
     #[serde(default)]
     pub description: String,
     pub keywords: Vec<String>,
@@ -149,6 +183,36 @@ pub struct AcceptedContext {
     pub file_extensions: Vec<String>,
     #[serde(default)]
     pub image: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub directory: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub multiple: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub max_items: Option<usize>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub patterns: Option<Vec<String>>,
+}
+
+fn present<'de, Value: Deserialize<'de>, Decoder: serde::Deserializer<'de>>(
+    deserializer: Decoder,
+) -> Result<Option<Value>, Decoder::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -253,19 +317,56 @@ pub struct StartSessionInput {
     pub invocation: String,
     pub query: String,
     #[serde(default)]
-    pub context: Option<TextContext>,
+    pub context: Option<crate::plugin_context::Input>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Activation {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activation_id: Option<String>,
     pub command_id: String,
     pub invocation: String,
     pub query: String,
-    pub context: Option<TextContext>,
+    pub context: Option<crate::plugin_context::Context>,
     pub theme: String,
     pub accent_color: String,
+}
+
+// Tauri schedules async commands independently. Keep replay protection even
+// when a later request acquires the session lock before an earlier one.
+#[derive(Clone, Debug, Default)]
+pub struct RequestSequence {
+    highest: u64,
+    seen: u128,
+}
+
+impl RequestSequence {
+    pub fn accept(&mut self, id: u64) -> bool {
+        if id == 0 {
+            return false;
+        }
+        if id > self.highest {
+            let advance = id - self.highest;
+            self.seen = if advance >= u128::BITS as u64 {
+                0
+            } else {
+                self.seen << advance
+            };
+            self.highest = id;
+        }
+        let offset = self.highest - id;
+        if offset >= u128::BITS as u64 {
+            return false;
+        }
+        let bit = 1u128 << offset;
+        if self.seen & bit != 0 {
+            return false;
+        }
+        self.seen |= bit;
+        true
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -274,7 +375,7 @@ pub struct Session {
     pub command_id: String,
     pub granted_permissions: HashSet<String>,
     pub requests: VecDeque<u64>,
-    pub last_request_id: u64,
+    pub request_sequence: RequestSequence,
     pub ready: bool,
     pub owner_label: String,
     pub view_state: Option<serde_json::Value>,
@@ -360,7 +461,7 @@ impl Session {
         self.view_state = transfer.view_state;
         // A newly created iframe starts its own request sequence. Keep the session's
         // rate-limit history, but reject every request from the previous window.
-        self.last_request_id = 0;
+        self.request_sequence = RequestSequence::default();
         self.ready = true;
         Ok(Some(previous_owner))
     }
@@ -825,6 +926,14 @@ pub(crate) fn validate_manifest(
     let mut folded_ids = HashSet::new();
     for command in commands {
         let id = command.id.as_str();
+        if let Some(mode) = command.mode {
+            if manifest.manifest_version != 3 {
+                return Err("命令 mode 需要 manifestVersion 3。".into());
+            }
+            if mode != CommandMode::View && manifest.backend.is_none() {
+                return Err(format!("快捷命令 {id} 需要 Node 后台。"));
+            }
+        }
         if id.is_empty()
             || id.len() > 48
             || !id
@@ -848,6 +957,7 @@ pub(crate) fn validate_manifest(
             return Err(format!("插件命令定义无效：{}", command.id));
         }
         if let Some(accepts) = &command.accepts {
+            accepts.validate_rules(manifest.manifest_version)?;
             if accepts.text_mime_types.len() > 16
                 || accepts.file_extensions.len() > 24
                 || accepts.text_mime_types.iter().collect::<HashSet<_>>().len()
@@ -878,7 +988,14 @@ pub(crate) fn validate_manifest(
                 }
             }
             for extension in &accepts.file_extensions {
+                if extension == "*" && manifest.manifest_version >= 2 {
+                    continue;
+                }
                 if !extension.starts_with('.')
+                    || !extension
+                        .as_bytes()
+                        .get(1)
+                        .is_some_and(u8::is_ascii_alphanumeric)
                     || extension.len() > 16
                     || !extension[1..]
                         .bytes()
@@ -887,6 +1004,57 @@ pub(crate) fn validate_manifest(
                     return Err(format!("命令 {} 的文件扩展名无效：{extension}", command.id));
                 }
             }
+        }
+    }
+    let providers = &manifest.contributes.search_providers;
+    if providers.len() > 8 {
+        return Err("插件最多可声明 8 个动态搜索提供者。".into());
+    }
+    if !providers.is_empty()
+        && (manifest.manifest_version != 3 || manifest.backend.is_none() || !manifest.persistent())
+    {
+        return Err("动态搜索提供者需要 manifest v3 与 persistent Node 后台。".into());
+    }
+    let mut provider_ids = HashSet::new();
+    for provider in providers {
+        let id = provider.id.as_str();
+        if id.is_empty()
+            || id.len() > 48
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            || id.starts_with('-')
+            || id.ends_with('-')
+            || id.contains("--")
+            || !provider_ids.insert(id)
+            || provider.title.trim().is_empty()
+            || provider.title.chars().count() > 64
+            || provider.keywords.is_empty() && provider.patterns.is_empty()
+            || provider.keywords.len() > 8
+            || provider.patterns.len() > 8
+        {
+            return Err(format!("动态搜索提供者定义无效：{}", provider.id));
+        }
+        if provider.keywords.iter().any(|keyword| {
+            keyword.trim().is_empty()
+                || keyword.chars().count() > 32
+                || keyword.chars().any(char::is_whitespace)
+        }) || provider.keywords.iter().collect::<HashSet<_>>().len() != provider.keywords.len()
+        {
+            return Err(format!("动态搜索提供者 {} 的关键词无效。", provider.id));
+        }
+        if provider.patterns.iter().any(|pattern| {
+            pattern.is_empty()
+                || pattern.len() > 256
+                || pattern.contains("(?")
+                || pattern
+                    .as_bytes()
+                    .windows(2)
+                    .any(|part| part[0] == b'\\' && (part[1].is_ascii_digit() || part[1] == b'k'))
+                || regex::Regex::new(pattern).is_err()
+        }) || provider.patterns.iter().collect::<HashSet<_>>().len() != provider.patterns.len()
+        {
+            return Err(format!("动态搜索提供者 {} 的正则规则无效。", provider.id));
         }
     }
     Ok(())
@@ -917,6 +1085,9 @@ pub(crate) const V2_PERMISSIONS: &[&str] = &[
     "fs.watch",
     "fs.network",
     "process.execute",
+    "system.theme",
+    "system.paths",
+    "system.apps",
 ];
 
 pub fn inspect(bytes: &[u8], host_version: &str) -> Result<InspectedPackage, String> {
@@ -1047,6 +1218,7 @@ pub fn command_entries(plugins: &[InstalledPlugin]) -> Vec<Entry> {
                     target: LaunchTarget::Plugin {
                         plugin_id: plugin.manifest.id.clone(),
                         command_id: command.id.clone(),
+                        mode: command.mode,
                     },
                     icon: plugin.descriptor.icon.clone(),
                     aliases: command.keywords.clone(),
@@ -1056,7 +1228,15 @@ pub fn command_entries(plugins: &[InstalledPlugin]) -> Vec<Entry> {
         .collect()
 }
 
+#[cfg(test)]
 pub fn accepting_text(plugins: &[InstalledPlugin], mime_type: &str) -> Vec<Entry> {
+    accepting_commands(plugins, |accepts| accepts.matches_text(mime_type, ""))
+}
+
+pub fn accepting_commands(
+    plugins: &[InstalledPlugin],
+    matches: impl Fn(&AcceptedContext) -> bool + Copy,
+) -> Vec<Entry> {
     plugins
         .iter()
         .filter(|plugin| plugin.descriptor.enabled)
@@ -1066,14 +1246,7 @@ pub fn accepting_text(plugins: &[InstalledPlugin], mime_type: &str) -> Vec<Entry
                 .contributes
                 .commands
                 .iter()
-                .filter(move |command| {
-                    command.accepts.as_ref().is_some_and(|accepts| {
-                        accepts.text_mime_types.iter().any(|accepted| {
-                            accepted == mime_type
-                                || accepted == "text/*" && mime_type.starts_with("text/")
-                        })
-                    })
-                })
+                .filter(move |command| command.accepts.as_ref().is_some_and(matches))
                 .map(|command| Entry {
                     id: format!("plugin:{}/{}", plugin.manifest.id, command.id),
                     title: command.title.clone(),
@@ -1083,6 +1256,7 @@ pub fn accepting_text(plugins: &[InstalledPlugin], mime_type: &str) -> Vec<Entry
                     target: LaunchTarget::Plugin {
                         plugin_id: plugin.manifest.id.clone(),
                         command_id: command.id.clone(),
+                        mode: command.mode,
                     },
                     icon: plugin.descriptor.icon.clone(),
                     aliases: command.keywords.clone(),
@@ -1259,13 +1433,38 @@ mod tests {
         .to_string()
     }
 
+    #[test]
+    fn search_provider_contributions_use_camel_case_and_require_safe_persistent_backend() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&v3_manifest("", Some("backend/index.mjs"))).unwrap();
+        value["contributes"]["searchProviders"] = serde_json::json!([{
+            "id": "calculator",
+            "title": "Calculator",
+            "keywords": ["calc"],
+            "patterns": ["^[0-9]+[+*][0-9]+$"]
+        }]);
+        let manifest: ManifestV1 = serde_json::from_value(value.clone()).unwrap();
+        let files = std::collections::HashMap::from([(
+            "backend/index.mjs".to_string(),
+            std::path::PathBuf::from("backend/index.mjs"),
+        )]);
+        validate_manifest(&manifest, Some("0.7.4"), &files).unwrap();
+        assert!(serde_json::to_value(&manifest).unwrap()["contributes"]
+            .get("searchProviders")
+            .is_some());
+
+        value["contributes"]["searchProviders"][0]["patterns"] = serde_json::json!(["(?=unsafe)"]);
+        let manifest: ManifestV1 = serde_json::from_value(value).unwrap();
+        assert!(validate_manifest(&manifest, Some("0.7.4"), &files).is_err());
+    }
+
     fn session() -> Session {
         Session {
             plugin_id: "dev.example.plugin".into(),
             command_id: "convert".into(),
             granted_permissions: ["context.text".into()].into_iter().collect(),
             requests: VecDeque::new(),
-            last_request_id: 0,
+            request_sequence: Default::default(),
             ready: false,
             owner_label: "main".into(),
             view_state: None,
@@ -1305,6 +1504,26 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_requests_accept_reordering_but_reject_replays_and_stale_ids() {
+        let mut sequence = super::RequestSequence::default();
+        assert!(!sequence.accept(0));
+        for id in [6, 2, 4, 1, 5, 3] {
+            assert!(sequence.accept(id));
+            assert!(!sequence.accept(id));
+        }
+        assert!(sequence.accept(132));
+        assert!(!sequence.accept(6));
+        assert!(!sequence.accept(4));
+        assert!(sequence.accept(133));
+        assert!(sequence.accept(1_000));
+        assert!(sequence.accept(873));
+        assert!(!sequence.accept(872));
+        assert!(!sequence.accept(133));
+        assert!(sequence.accept(9_007_199_254_740_991));
+        assert!(!sequence.accept(1_000));
+    }
+
+    #[test]
     fn embedded_session_becomes_ready_without_changing_owner_or_request_sequence() {
         let mut session = session();
         assert!(session.owns_window("main"));
@@ -1314,9 +1533,9 @@ mod tests {
             .begin_transfer("main", "plugin-test".into(), None)
             .is_err());
         assert_eq!(session.mark_ready("main").unwrap(), None);
-        session.last_request_id = 42;
+        assert!(session.request_sequence.accept(42));
         assert_eq!(session.mark_ready("main").unwrap(), None);
-        assert_eq!(session.last_request_id, 42);
+        assert!(!session.request_sequence.accept(42));
         assert!(session.ready);
     }
 
@@ -1325,7 +1544,7 @@ mod tests {
         let mut session = session();
         session.mark_ready("main").unwrap();
         session.requests.push_back(123);
-        session.last_request_id = 42;
+        assert!(session.request_sequence.accept(42));
         let state = serde_json::json!({ "input": "用户输入", "output": "conversion" });
         session
             .begin_transfer("main", "plugin-test".into(), Some(state.clone()))
@@ -1346,7 +1565,7 @@ mod tests {
         assert!(session.owns_window("plugin-test"));
         assert!(!session.can_load_window("main"));
         assert!(session.mark_ready("main").is_err());
-        assert_eq!(session.last_request_id, 0);
+        assert!(session.request_sequence.accept(42));
         assert_eq!(session.requests, VecDeque::from([123]));
         assert_eq!(session.view_state, Some(state));
         assert!(session.pending_transfer.is_none());
@@ -1699,7 +1918,7 @@ mod tests {
             command_id: "convert".into(),
             granted_permissions: ["context.text".to_string()].into_iter().collect(),
             requests: VecDeque::new(),
-            last_request_id: 0,
+            request_sequence: Default::default(),
             ready: true,
             owner_label: "main".into(),
             view_state: None,

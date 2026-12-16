@@ -1,0 +1,79 @@
+{
+  "manifestVersion": 3,
+  "id": "dev.qtools.platform-api-lab",
+  "version": "0.1.0",
+  "name": "插件平台 API 实验室",
+  "description": "手工验证插件动态搜索、后台命令、事件流、存储与系统信息。",
+  "publisher": "Qtools examples",
+  "engines": {
+    "qtools": ">=0.8.0, <1.0.0",
+    "node": ">=24.0.0, <25.0.0"
+  },
+  "entry": "dist/index.html",
+  "backend": "backend/index.mjs",
+  "lifecycle": "persistent",
+  "contributes": {
+    "commands": [
+      {
+        "id": "main",
+        "title": "插件平台 API 实验室",
+        "keywords": ["platform-api-lab", "插件 API 实验室", "api-lab"],
+        "accepts": {
+          "fileExtensions": [".txt", ".json", ".png", ".jpg", ".jpeg", ".webp"],
+          "image": true,
+          "directory": true,
+          "multiple": true,
+          "maxItems": 16
+        }
+      },
+      {
+        "id": "action-probe",
+        "title": "API 实验室后台动作",
+        "description": "验证 action 命令与用户快捷键调用。",
+        "keywords": ["lab-action", "后台动作"],
+        "mode": "action"
+      },
+      {
+        "id": "background-probe",
+        "title": "API 实验室后台任务",
+        "description": "验证 background 命令处理器。",
+        "keywords": ["lab-background", "后台任务"],
+        "mode": "background"
+      }
+    ],
+    "searchProviders": [
+      {
+        "id": "lab-calculator",
+        "title": "API 实验室动态搜索",
+        "keywords": ["qtlab"],
+        "patterns": ["^qtlab:(upper|reverse|length):.+$", "^qtlen:.+$"]
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "id": "storage",
+      "reason": "演示 UI 与 Node 后台共享的插件存储。"
+    },
+    {
+      "id": "system.paths",
+      "reason": "演示查询标准用户目录信息。"
+    },
+    {
+      "id": "system.apps",
+      "reason": "演示分页读取 Qtools 可见应用索引。"
+    },
+    {
+      "id": "clipboard.writeText",
+      "reason": "用户执行动态搜索结果时复制明确选择的文本结果。"
+    },
+    {
+      "id": "notifications.system",
+      "reason": "演示后台命令和动态搜索执行后的系统通知。"
+    }
+  ],
+  "data": {
+    "version": 1,
+    "compatibleVersions": []
+  }
+}

@@ -87,7 +87,7 @@ if (!updateBranch) {
 let notes = await fs.readFile(path.join(root, `docs/releases/${tag}.md`), 'utf8');
 notes += `\n\n来源提交：\`${commit}\`\n\n| 文件 | 字节 | SHA256 |\n| --- | ---: | --- |\n`;
 for (const file of files) notes += `| ${file.name} | ${file.bytes.length} | \`${file.sha256}\` |\n`;
-notes += '\n构建使用锁定的 npm/Cargo 依赖和经过 SHA256 校验的 Node.js 24.13.0 win-x64 运行时。发布前完成前端、SDK/CLI、Rust、真实原生路径选择、便携隔离与生产启动验收；安装包解包验证生产资源与启动，未执行系统注册安装/卸载。\n';
+notes += '\n构建使用锁定的 npm/Cargo 依赖和经过 SHA256 校验的 Node.js 24.13.0 win-x64 运行时。\n';
 const existing = await request('/releases?per_page=100');
 let release = existing.find(item => item.tag_name === tag);
 if (release && release.target_commitish !== commit) throw new Error('Existing release targets another commit; refusing to modify it.');

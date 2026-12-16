@@ -7,7 +7,7 @@ import { PluginRuntimePanel } from './PluginRuntimePanel';
 import { desktop, errorText, request } from '../services/api';
 import { createPluginFileDrop, frameDragGeometry, type NativePluginFileDrag, type PluginDropResult } from '../services/plugin-file-drop';
 import { useEvent } from '../hooks';
-import type { PluginLaunch, PluginWindowFrame, PluginWindowState, Preferences } from '../types';
+import type { PluginActivation, PluginLaunch, PluginWindowFrame, PluginWindowState, Preferences } from '../types';
 
 type WireMessage = { protocol?: string; id?: unknown; method?: string; params?: unknown };
 type DevBinding = { generation: number; viewId: string; pluginSessionId: string };
@@ -40,6 +40,24 @@ export function PluginView(props: PluginViewProps) {
   const mounted = useRef(false);
   const currentRef = useRef(current);
   currentRef.current = current;
+  const applyActivation = useCallback((activation: PluginActivation) => {
+    const latest = currentRef.current;
+    if (activation.sessionId !== latest.activation.sessionId || !activation.activationId
+      || activation.activationId === latest.activation.activationId) return;
+    const next = { ...latest, activation };
+    currentRef.current = next;
+    setCurrent(next);
+  }, []);
+  useEvent<PluginActivation>('plugin-reactivated', applyActivation);
+  useEvent('tauri://focus', () => {
+    if (!desktop) return;
+    const latest = currentRef.current;
+    void request<PluginLaunch>('get_plugin_session_launch', { sessionId: latest.activation.sessionId })
+      .then(launch => {
+        if (mounted.current && currentRef.current.activation === latest.activation) applyActivation(launch.activation);
+      })
+      .catch(() => {});
+  });
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; queuedRefresh.current = false; };
@@ -106,6 +124,9 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const port = useRef<MessagePort | null>(null);
+  const activationRef = useRef(launch.activation);
+  activationRef.current = launch.activation;
+  const sentActivationId = useRef<string | undefined>(undefined);
   const ready = useRef(false);
   const closed = useRef(false);
   const statePort = useRef<MessagePort | null>(null);
@@ -144,6 +165,19 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
     if (closed.current) return;
     try { port.current?.postMessage({ protocol, event, payload }); } catch { /* Closed transport. */ }
   }, [protocol]);
+
+  useEvent<{ sessionId: string; event: string; payload: unknown }>('plugin-runtime-event', message => {
+    if (message.sessionId !== launch.activation.sessionId || !ready.current || moving.current || suspension.current || headless) return;
+    if (message.event === 'backend.event' || message.event.startsWith('host.')) emit(message.event, message.payload);
+  });
+  useEvent<PluginActivation>('plugin-reactivated', activation => {
+    if (activation.sessionId !== launch.activation.sessionId || !activation.activationId) return;
+    activationRef.current = activation;
+    if (ready.current && sentActivationId.current !== activation.activationId) {
+      emit('host.activate', { ...activation, theme: resolvedTheme(preferences.current.theme), accentColor: preferences.current.accentColor });
+      sentActivationId.current = activation.activationId;
+    }
+  });
 
   const dropController = useRef<ReturnType<typeof createPluginFileDrop> | null>(null);
   const dropAvailable = useCallback(() => ready.current && !closed.current && !moving.current && !suspension.current
@@ -320,12 +354,24 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
       if (ready.current || startup.current || closed.current) return;
       startup.current = (async () => {
         try {
-          channel.postMessage({ protocol, event: 'host.activate', payload: { ...launch.activation, theme: resolvedTheme(preferences.current.theme), accentColor: preferences.current.accentColor } });
+          try {
+            const requestedActivation = activationRef.current;
+            const latest = await request<PluginLaunch>('get_plugin_session_launch', { sessionId: launch.activation.sessionId });
+            if (activationRef.current === requestedActivation && latest?.activation?.sessionId === launch.activation.sessionId) activationRef.current = latest.activation;
+          } catch { /* The activation already included with this launch remains valid. */ }
+          const initialActivation = activationRef.current;
+          channel.postMessage({ protocol, event: 'host.activate', payload: { ...initialActivation, theme: resolvedTheme(preferences.current.theme), accentColor: preferences.current.accentColor } });
+          sentActivationId.current = initialActivation.activationId;
           await stateRequest(launch.viewState == null ? 'ready' : 'restore', launch.viewState ?? undefined);
           if (closed.current) return;
           await request('plugin_session_ready', { sessionId: launch.activation.sessionId });
           if (closed.current) return;
           ready.current = true;
+          const latestActivation = activationRef.current;
+          if (latestActivation.activationId && sentActivationId.current !== latestActivation.activationId) {
+            emit('host.activate', { ...latestActivation, theme: resolvedTheme(preferences.current.theme), accentColor: preferences.current.accentColor });
+            sentActivationId.current = latestActivation.activationId;
+          }
           clearTimeout(startupTimer.current);
           setConnecting(false);
         } catch (error) {
@@ -437,6 +483,14 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
       if (!ready.current && !closed.current) close('插件启动超时，入口脚本没有完成与 Qtools 的连接。');
     }, 10_000);
   }, [canDetach, close, detach, detached, developmentReload, developmentDebug, handleRequest, launch.activation.sessionId, launch.development, protocol, restoreWindowFrame]);
+
+  useEffect(() => {
+    const activation = launch.activation;
+    if (!ready.current || !activation.activationId || sentActivationId.current === activation.activationId) return;
+    activationRef.current = activation;
+    emit('host.activate', { ...activation, theme: resolvedTheme(preferences.current.theme), accentColor: preferences.current.accentColor });
+    sentActivationId.current = activation.activationId;
+  }, [emit, launch.activation]);
 
   useEvent<Preferences>('preferences-changed', next => {
     preferences.current = { theme: next.theme, accentColor: next.accentColor };

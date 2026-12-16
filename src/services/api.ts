@@ -42,6 +42,7 @@ export async function request<T>(command: string, args: Record<string, unknown> 
     case 'match_plugin_context': result = []; break;
     case 'start_search_session': result = ++previewSearchSession; break;
     case 'cancel_search': result = null; break;
+    case 'query_plugin_search': result = { sessionId: args.sessionId, requestId: args.requestId, results: [] }; break;
     case 'inspect_plugin': case 'install_plugin': case 'set_plugin_enabled': case 'set_plugin_permissions':
     case 'uninstall_plugin': case 'start_plugin_session': case 'plugin_session_ready': case 'plugin_request':
     case 'refresh_plugin_repository': case 'remove_plugin_repository': case 'inspect_repository_plugin':
@@ -51,7 +52,7 @@ export async function request<T>(command: string, args: Record<string, unknown> 
       const query = String(args.query || '').trim().toLowerCase();
       const items = query ? previewEntries.filter(entry => !entry.hidden && [entry.title, ...entry.aliases].some(name => name.toLowerCase().includes(query)))
         : previewRecent.map(id => previewEntries.find(entry => entry.id === id)).filter((entry): entry is Entry => Boolean(entry && !entry.hidden));
-      result = { requestId: args.requestId, items, files: [], filesPending: false, fileSearchStatus: previewPrefs.fileSearchEnabled
+      result = { requestId: args.requestId, items: args.commandsOnly ? [] : items, files: [], filesPending: false, fileSearchStatus: previewPrefs.fileSearchEnabled
         ? { state: 'unsupported', message: '文件搜索目前仅支持 Windows 桌面版。' }
         : { state: 'disabled', message: null }, status: previewStatus } as SearchResponse;
       break;

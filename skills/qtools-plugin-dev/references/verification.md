@@ -28,7 +28,7 @@ UI 模拟可验证布局、消息路由与业务逻辑，不能替代真实 Wind
 
 若交付涉及旧开发登记升级，验证来源 hash 匹配才复制旧 KV、Node 文件与窗口状态，源仍在、已有目标不覆盖，正式记录不匹配时保持不动；迁移失败应保留可重试的原登记与数据。凭据需按新身份重新配置。不要把这些宿主管理数据检查称为 Node 任意文件、浏览器持久存储或外部服务已经隔离；本期未提供正式数据快照。
 
-CLI 0.7.4 可用 `qtools-plugin dev . --host --watch --json` 连接已有真实宿主会话，再用 `session status/run/logs/inspect/action/screenshot/stop` 联调。它不会启动另一个宿主；无会话时先从开发者中心运行。`project.loaded` 表示项目已挂载，运行命令后等待对应 `view.ready` / `runtime.ready`，后续操作绑定当前 generation 和 `viewId`。
+CLI 0.8.0 可用 `qtools-plugin dev . --host --watch --json` 连接已有真实宿主会话，再用 `session status/run/logs/inspect/action/screenshot/stop` 联调。它不会启动另一个宿主；无会话时先从开发者中心运行。`project.loaded` 表示项目已挂载，运行命令后等待对应 `view.ready` / `runtime.ready`，后续操作绑定当前 generation 和 `viewId`。
 
 源码会话由宿主监听：静态源码保存、清单或后台变更会建立新会话并重新激活当前命令及输入，应验证副作用不会意外重复；框架 HMR 通常保留会话。内部旧快照会话由 CLI 构建，失败保留上一成功代次，更新成功后不自动重放命令。不要把两种 watch 行为混为一谈。
 

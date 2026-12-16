@@ -1,6 +1,6 @@
 # @qtools/plugin-sdk
 
-Qtools 插件 SDK 0.7.4。窗口与原生文件拖放能力需要 Qtools 0.4.2；原有方法保持兼容。浏览器普通脚本使用 `runtime.js` 与 `QtoolsPlugin.createQtools()`；打包器使用 `import { createQtools } from '@qtools/plugin-sdk/browser'`。Node 后台使用 `import { qtools } from '@qtools/plugin-sdk/node'` 或 CommonJS 的 `require('@qtools/plugin-sdk/node')`。
+Qtools 插件 SDK 0.8.0。窗口与原生文件拖放能力需要 Qtools 0.4.2；原有方法保持兼容。浏览器普通脚本使用 `runtime.js` 与 `QtoolsPlugin.createQtools()`；打包器使用 `import { createQtools } from '@qtools/plugin-sdk/browser'`。Node 后台使用 `import { qtools } from '@qtools/plugin-sdk/node'` 或 CommonJS 的 `require('@qtools/plugin-sdk/node')`。
 
 普通 `<script>` 中使用异步函数等待激活：
 
@@ -34,6 +34,10 @@ SDK `storage`、Node 宿主管理数据及窗口状态按开发项目分开，�
 多个开发项目的登记、数据与独立窗口可以共存；同一宿主的 CLI 通道关联当前联调项目。切换时先在开发者中心运行目标项目，再用该目录的 `--project` 连接并重新读取状态。
 
 `qtools.notifications.show({ message, title? })` 发送系统通知；应用内提示仍使用 `qtools.ui.notify(message, title?)`。
+
+UI 的 `qtools.network.request/upload/download` 可通过 `credentialId` 使用宿主预配置的凭据。Node 没有 `network` 或 `credentials` 类型包装，可用通用 `qtools.request('network.request', { url, credentialId })` 调用相同宿主接口，返回 `{ status, headers, data, encoding }`。凭据绑定插件 ID、包哈希和精确 HTTPS origin，由宿主注入请求头；插件没有凭据原文读取或配置 API。直接使用 Node `fetch`、`net` 不会自动注入宿主凭据，详见[网络与宿主托管凭据](../../docs/plugins/developer-guide.md#网络与宿主托管凭据)。
+
+当前开发宿主新增 `storage.keys/has/getMany/getUsage` 和 `system.getTheme/getPaths/getInstalledApps`，UI/Node 共用只读合同；分页、配额、空值区别、标准目录及应用索引过滤边界见[只读存储与系统信息](../../docs/plugins/storage-system.md)。旧宿主通过 `capabilities().methods` 检测支持情况。
 
 插件可在 manifest v2/v3 的 `window.frame` 选择 `host` 或 `custom`，默认使用宿主标题栏。`custom` 只影响独立窗口，插件页面铺满客户区，自行绘制标题栏与缩放边缘；嵌入主窗口时保留宿主返回、调试和独立窗口入口。独立窗口内按 `Ctrl+Alt+Shift+F12` 可恢复宿主标题栏，再点击「使用自绘标题栏」切回；插件根据有效 `frame` 更新界面。启动失败时会自动恢复宿主标题栏，错误页只提供宿主窗口控件，不提供切回自绘模式的入口。窗口尺寸、最小最大尺寸、透明背景、阴影与位置策略见 `PluginWindowOptions`。透明背景允许 CSS 圆角和视觉异形，原生命中区域仍为矩形。
 
@@ -81,6 +85,10 @@ Node 保存接口返回 `{ path, name }`，供 Node `fs`、流和外部程序使
 `qtools.state.register({version:1,snapshot:()=>data,restore:saved=>{data=saved}})` 委托宿主注入桥；恢复必须在返回前完成。返回的函数注销适配器。
 
 Node 使用 `qtools.backend.handle(method, handler)` 注册供 UI 调用的方法；UI 使用 `qtools.backend.invoke(method, params)`。Node 内部直接调用业务函数。`qtools.ready()` 等待初始激活数据，`qtools.onActivate(handler)` 接收后续激活；无界面启动时 `NodeActivation.invocation` 为 `background`，主题可为 `system`，不保证有界面命令 ID。
+
+UI 与后台之间的事件、流、取消、状态查询和生命周期限制见[后台通信指南](../../docs/plugins/backend-events.md)。
+
+动态搜索提供者在 manifest v3 的 `contributes.searchProviders` 声明关键词或正则，并使用 `persistent` Node 后台。Node 通过 `qtools.search.registerProvider(id, { search(query, call), execute(result, call) })` 注册；两个回调的 `call.signal` 支持取消。`search` 返回最多 8 个 `{ id, title, subtitle?, data? }` 执行结果，也可返回 `{ id, title, subtitle?, completion }` 命令补全候选。补全候选只会在主搜索框命令模式中显示，方向键预览、Enter 或点击填入输入框，不会调用 `execute`；`completion` 是不含开头冒号的完整命令正文，不得包含控制字符，且不能同时提供 `data`。执行结果的 `execute` 接收宿主保存的 `{ query, id, data }`；省略结果 `data` 时，执行参数的 `data` 为 `null`，对应 `SearchExecution<D>.data: D | null`。注册返回幂等注销函数，重复注册同一 ID 抛出 `E_CONFLICT`。提供者只会收到命中声明规则的查询，主搜索结果保持宿主生成；旧查询和停用、升级后的结果不能执行。
 
 ```js
 import { qtools } from '@qtools/plugin-sdk/node';

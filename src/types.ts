@@ -21,7 +21,9 @@ export interface Entry {
   kind: 'app' | 'file' | 'directory' | 'url' | 'plugin' | string;
   source: string;
   target: { type: 'shell'; path: string } | { type: 'url'; url: string }
-    | { type: 'plugin'; pluginId: string; commandId: string };
+    | { type: 'plugin'; pluginId: string; commandId: string; mode?: PluginCommandMode }
+    | { type: 'pluginSearch'; entryId: string; sessionId: number; requestId: number }
+    | { type: 'pluginSearchCompletion'; completion: string };
   icon: string | null;
   aliases: string[];
   hidden: boolean;
@@ -108,6 +110,10 @@ export interface PluginDevelopmentLaunch {
 export interface FileSearchStatus { state: 'idle' | 'ready' | 'indexing' | 'ipc-unavailable' | 'unavailable' | 'unsupported' | 'error' | 'disabled'; message: string | null }
 export interface SearchResponse { requestId: number; items: Entry[]; files: Entry[]; filesPending: boolean; fileSearchStatus: FileSearchStatus; status: IndexStatus }
 export interface FileSearchResponse { sessionId: number; requestId: number; files: Entry[]; fileSearchStatus: FileSearchStatus }
+export interface PluginSearchResponse {
+  sessionId: number; requestId: number;
+  results: { entryId?: string; completion?: string; title: string; subtitle: string }[];
+}
 export interface ShortcutInput { id?: string; title: string; kind: 'file' | 'directory' | 'url'; target: string; aliases: string[] }
 export interface ShortcutDropItem {
   key: string;
@@ -125,10 +131,15 @@ export interface ShortcutDropResult {
 }
 export type PluginPermissionId = 'context.text' | 'context.image' | 'context.files.selected' | 'context.paths.selected' | 'clipboard.readText'
   | 'clipboard.readImage' | 'clipboard.writeText' | 'clipboard.writeImage' | 'storage' | 'ui.notify' | 'ui.dialog' | 'context.files.save' | 'notifications.system' | 'ui.resize' | 'shell.openUrl'
-  | 'network.request' | 'network.private' | 'credentials.use' | 'fs.read' | 'fs.write' | 'fs.delete' | 'fs.watch' | 'fs.network' | 'process.execute';
+  | 'network.request' | 'network.private' | 'credentials.use' | 'fs.read' | 'fs.write' | 'fs.delete' | 'fs.watch' | 'fs.network' | 'process.execute'
+  | 'system.theme' | 'system.paths' | 'system.apps';
 export interface PluginPermission { id: PluginPermissionId; reason: string }
-export interface PluginAcceptedContext { textMimeTypes?: string[]; fileExtensions?: string[]; image?: boolean }
-export interface PluginCommand { id: string; title: string; description?: string; keywords: string[]; accepts?: PluginAcceptedContext }
+export interface PluginAcceptedContext {
+  textMimeTypes?: string[]; fileExtensions?: string[]; image?: boolean;
+  directory?: boolean; multiple?: boolean; maxItems?: number; patterns?: string[];
+}
+export type PluginCommandMode = 'view' | 'action' | 'background';
+export interface PluginCommand { id: string; title: string; description?: string; keywords: string[]; accepts?: PluginAcceptedContext; mode?: PluginCommandMode }
 export interface PluginDataCompatibility { version: number; compatibleVersions?: number[] }
 export type PluginWindowFrame = 'host' | 'custom';
 export interface PluginWindowOptions {
@@ -145,7 +156,7 @@ export interface PluginWindowState {
 export interface PluginManifest {
   manifestVersion: 1 | 2 | 3; id: string; version: string; name: string; description?: string; publisher?: string;
   engines: { qtools: string; node?: string }; entry?: string; backend?: string; lifecycle?: 'on-demand' | 'persistent';
-  icon?: string; contributes: { commands: PluginCommand[] }; permissions?: PluginPermission[]; capabilities?: PluginPermission[];
+  icon?: string; contributes: { commands: PluginCommand[]; searchProviders?: { id: string; title: string; keywords?: string[]; patterns?: string[] }[] }; permissions?: PluginPermission[]; capabilities?: PluginPermission[];
   data?: PluginDataCompatibility;
   window?: PluginWindowOptions;
 }
@@ -158,9 +169,13 @@ export interface PluginDescriptor {
   data?: PluginDataCompatibility;
 }
 export interface PluginTextContext { kind: 'text'; source: 'clipboard' | 'paste' | 'file'; mimeType: string; text: string }
-export interface PluginResourceContext {
-  kind: 'files' | 'image'; source: 'file' | 'clipboard'; items: { ref: string; name: string; size: number; mimeType?: string }[];
-}
+export interface PluginImageContextInput { kind: 'image'; source: 'clipboard' | 'paste' | 'file'; name: string; mimeType: string; data: string }
+export interface PluginFilesContextInput { kind: 'files'; source: 'file'; dropId: string }
+export type PluginContextInput = PluginTextContext | PluginImageContextInput | PluginFilesContextInput;
+export type PluginContextResource =
+  | { ref: string; name: string; size: number; mimeType: string }
+  | { kind: 'directory'; name: string; path: string; size: null };
+export interface PluginResourceContext { kind: 'files' | 'image'; source: 'file' | 'clipboard' | 'paste'; items: PluginContextResource[] }
 export type PluginContext = PluginTextContext | PluginResourceContext;
 export interface PluginGrantSpec {
   permission: string; scope: Record<string, unknown>; lifetime: 'once' | 'session' | 'persistent'; expiresAt?: number;
@@ -183,7 +198,7 @@ export interface PluginRuntimeStatus {
 export interface PluginRuntimeFile { path: string; content: string }
 export interface PluginRuntimeBundle { manifest: PluginManifest; packageHash?: string; icon?: string | null; entryHtml: string; files: PluginRuntimeFile[] }
 export interface PluginActivation {
-  sessionId: string; commandId: string; invocation: 'search' | 'superPanel'; query: string; context: PluginContext | null;
+  sessionId: string; activationId?: string; commandId: string; invocation: 'search' | 'superPanel' | 'shortcut'; query: string; context: PluginContext | null;
   theme: string; accentColor: string;
 }
 export interface PluginLaunch { activation: PluginActivation; runtime: PluginRuntimeBundle; runtimeUrl: string; grantedPermissions: string[]; viewState?: unknown; development?: PluginDevelopmentLaunch }

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>插件平台 API 实验室</title>
+  <link rel="stylesheet" href="./plugin.css">
+</head>
+<body data-ready="false">
+  <main>
+    <header>
+      <span class="badge">QTOOLS · PLUGIN API LAB</span>
+      <h1>插件平台 API 实验室</h1>
+      <p>用下面的场景验证真实宿主中的 v3 插件 API。</p>
+    </header>
+    <label for="note">共享存储测试内容</label>
+    <textarea id="note" maxlength="2000">UI 写入的测试值</textarea>
+    <section>
+      <h2>动态搜索</h2>
+      <p>在主搜索框输入 <code>:</code> 进入命令模式，再输入 <code>:qtl</code> 查看 upper、reverse、length 三条补全。用上下键预览候选，按 Enter 或点击后回填命令，再输入参数；例如 <code>hello world</code>。也可试 <code>:qtlab reverse 你好世界</code> 或 <code>:qtlab length Qtools</code>。按 Enter 或点击执行结果，按 Esc 退出。</p>
+    </section>
+    <section>
+      <h2>后台通信与宿主 API</h2>
+      <div class="actions">
+        <button id="snapshot">读取系统与存储摘要</button>
+        <button id="save">UI 写共享存储</button>
+        <button id="read">Node 读取共享存储</button>
+        <button id="picker">Node 打开多文件选择器</button>
+        <button id="event">发送后台事件</button>
+        <button id="stream">消费 5 项后台流</button>
+        <button id="capabilities">查看宿主 API</button>
+      </div>
+    </section>
+    <div class="result-heading"><h2>结果</h2><p id="status" role="status">正在连接宿主…</p></div>
+    <pre id="result" tabindex="0" aria-label="执行结果"></pre>
+    <footer>路径选择结果仅显示名称。存储使用独立的 lab.* 键；不会联网或改动其他插件数据。</footer>
+  </main>
+  <script src="./qtools-sdk.js"></script>
+  <script src="./plugin.js"></script>
+</body>
+</html>

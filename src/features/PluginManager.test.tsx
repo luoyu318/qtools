@@ -303,6 +303,20 @@ it('keeps local installation preview over the same plugin details and restores f
   expect(document.activeElement).toBe(container.querySelector('input[type="file"]'));
 });
 
+it('keeps plugin details open when Escape cancels command shortcut recording', async () => {
+  const commandPlugin = { ...installed, commands: [{ id: 'main', title: '打开工具', keywords: ['tool'] }] };
+  api.request.mockImplementation(async (method: string) => method === 'list_plugins' ? [commandPlugin] : []);
+  await act(async () => root.render(<PluginManager notify={notify} />));
+  await click(container.querySelector<HTMLButtonElement>(`[aria-label="查看${installed.name}详情"]`)!);
+  await settleFocus();
+  const recorder = container.querySelector<HTMLButtonElement>('[aria-label="打开工具的全局快捷键"]')!;
+  await click(recorder); recorder.focus();
+  expect((await press('Escape')).defaultPrevented).toBe(true);
+  expect(recorder.getAttribute('aria-pressed')).toBe('false');
+  expect(container.querySelector('.plugin-detail-page')).not.toBeNull();
+  expect(api.request.mock.calls.some(([method]) => method === 'set_plugin_shortcut')).toBe(false);
+});
+
 it('contains keyboard focus in the preview and uses Escape to dismiss it without leaving plugin details', async () => {
   mockPackages(true);
   await act(async () => root.render(<PluginManager notify={notify} />));

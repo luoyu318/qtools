@@ -2,7 +2,7 @@
  * can load scripts without requiring module CORS or allowing same-origin access. */
 (function installQtoolsSdk(root) {
   'use strict';
-  const SDK_VERSION = '0.7.4';
+  const SDK_VERSION = '0.8.0';
   const LIMIT = 256 * 1024;
   const CHUNK = 64 * 1024;
   const MAX_TRANSFER = 256 * 1024 * 1024;
@@ -380,15 +380,94 @@
         await request('context.closeFile', { ref }).catch(() => {});
       }
     }
+    const backendTasks = new Set();
+    function backendEvent(name) {
+      if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,79}$/i.test(name) || /^(host|backend)\./.test(name)) {
+        throw error('E_INVALID_PARAMS', 'Invalid or reserved backend event name.');
+      }
+      return name;
+    }
+    function backendTask(options) {
+      const taskId = options.taskId ?? root.crypto?.randomUUID?.() ?? `sdk-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      if (typeof taskId !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,79}$/i.test(taskId)) throw error('E_INVALID_PARAMS', 'Invalid backend task ID.');
+      if (backendTasks.has(taskId)) throw error('E_CONFLICT', 'Backend task already exists.');
+      backendTasks.add(taskId);
+      let sent = false;
+      let cancelled = false;
+      const cancel = () => {
+        if (sent && !cancelled) {
+          cancelled = true;
+          release('backend.cancel', { taskId });
+        }
+      };
+      operationCancels.add(cancel);
+      options.signal?.addEventListener('abort', cancel, { once: true });
+      return {
+        call: (method, params) => request(method, { ...params, taskId }, {
+          ...options,
+          onCancel: id => { cancel(); options.onCancel?.(id); },
+        }, { onSent: () => { sent = true; } }),
+        finish(abandon) {
+          if (abandon) cancel();
+          options.signal?.removeEventListener('abort', cancel);
+          operationCancels.delete(cancel);
+          backendTasks.delete(taskId);
+        },
+      };
+    }
+    async function invokeBackend(method, params = {}, options = {}) {
+      const task = backendTask(options);
+      try { return await task.call('backend.invoke', { method, params }); }
+      finally { task.finish(false); }
+    }
+    async function* streamBackend(method, params = {}, options = {}) {
+      const task = backendTask(options);
+      let open = false;
+      try {
+        let item = await task.call('backend.stream', { method, params });
+        while (true) {
+          open = true;
+          if (typeof item?.done !== 'boolean') throw error('E_INTERNAL', 'Invalid backend stream response.');
+          if (item.done) { open = false; return; }
+          yield item.value;
+          item = await task.call('backend.next', {});
+        }
+      } finally { task.finish(open); }
+    }
     const api = {
       ready, request, on, dispose: stop,
       get protocol() { return protocol; },
       get activation() { return activation; },
       capabilities: opts => request('plugin.capabilities', {}, opts),
-      backend: { invoke: (method, params = {}, opts) => request('backend.invoke', { method, params }, opts) },
+      backend: {
+        invoke: invokeBackend,
+        stream: streamBackend,
+        cancel: (taskId, options) => request('backend.cancel', { taskId }, options),
+        getStatus: options => request('backend.getStatus', {}, options),
+        emit: (name, data = null, options) => request('backend.emit', { name: backendEvent(name), data }, options),
+        broadcast: (name, data = null, options) => request('backend.broadcast', { name: backendEvent(name), data }, options),
+        on(name, listener) {
+          backendEvent(name);
+          if (typeof listener !== 'function') throw error('E_INVALID_PARAMS', 'Expected a backend event listener.');
+          return on('backend.event', payload => { if (payload?.name === name) listener(payload.data); });
+        },
+      },
       permissions: { query: opts => request('permissions.query', {}, opts), request: (spec, opts) => request('permissions.request', spec, { timeoutMs: 300_000, ...opts }) },
       context: { selectPaths, selectFiles: call('context.selectFiles'), selectImage: call('context.selectImage'), readFile: call('context.readFile'), closeFile: call('context.closeFile'), readChunks: readContextChunks, saveFile, writeFile: writeContextFile },
-      storage: { get: (key, opts) => request('storage.get', { key }, opts), set: (key, value, opts) => request('storage.set', { key, value }, opts), delete: (key, opts) => request('storage.delete', { key }, opts) },
+      storage: {
+        get: (key, opts) => request('storage.get', { key }, opts),
+        set: (key, value, opts) => request('storage.set', { key, value }, opts),
+        delete: (key, opts) => request('storage.delete', { key }, opts),
+        keys: (params = {}, opts) => request('storage.keys', params, opts),
+        has: (key, opts) => request('storage.has', { key }, opts),
+        getMany: (keys, opts) => request('storage.getMany', { keys }, opts),
+        getUsage: opts => request('storage.getUsage', {}, opts),
+      },
+      system: {
+        getTheme: opts => request('system.getTheme', {}, opts),
+        getPaths: opts => request('system.getPaths', {}, opts),
+        getInstalledApps: (params = {}, opts) => request('system.getInstalledApps', params, opts),
+      },
       clipboard: { readText: opts => request('clipboard.readText', {}, opts), writeText: (text, opts) => request('clipboard.writeText', { text }, opts), readImage: opts => request('clipboard.readImage', {}, opts), writeImage: (image, opts) => request('clipboard.writeImage', image, opts) },
       ui: { notify: (message, title, opts) => request('ui.notify', { message, ...(title ? { title } : {}) }, opts), resize: call('ui.resize'), onFileDragDrop: listener => on('host.fileDragDrop', listener) },
       window: {

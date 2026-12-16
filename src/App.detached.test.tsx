@@ -52,6 +52,14 @@ describe('detached development window', () => {
   };
   const emit = async (next: PluginLaunch) => { await act(async () => { api.listeners.get('dev-command-launch')?.({ launch: next }); }); };
 
+  it('acknowledges the host quit nonce without closing the detached window early', async () => {
+    api.request.mockImplementation(async (command: string) => command === 'bootstrap' ? bootstrap : launch('initial-session'));
+    await mount();
+    await act(async () => { api.listeners.get('prepare-quit')?.(731); });
+    expect(api.request).toHaveBeenCalledWith('quit_flushed', { nonce: 731, failure: null });
+    expect(api.close).not.toHaveBeenCalled();
+  });
+
   it('replaces the session after a source reload without remounting the plugin wrapper', async () => {
     api.request.mockImplementation(async (command: string) => command === 'bootstrap' ? bootstrap : launch('initial-session'));
     await mount();

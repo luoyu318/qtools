@@ -5,6 +5,10 @@ import { iconUrl } from '../services/api';
 import { PluginIcon } from './PluginIcon';
 
 export function AppIcon({ entry }: { entry: Entry }) {
+  if (entry.source === 'query' && (entry.kind === 'directory' || entry.kind === 'url')) {
+    const src = entry.kind === 'directory' ? '/open-folder.svg' : '/open-web.svg';
+    return <img className="app-icon native-icon" src={src} alt="" />;
+  }
   if (entry.kind === 'plugin') return <PluginIcon icon={entry.icon} className="app-icon icon-plugin" />;
   return <NativeAppIcon key={`${entry.id}:${entry.icon || ''}`} entry={entry} />;
 }

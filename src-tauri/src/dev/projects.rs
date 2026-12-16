@@ -370,6 +370,7 @@ fn read_project(path: &Path) -> Result<DevProject, String> {
         if manifest.contributes.commands.is_empty() {
             manifest.contributes.commands.push(plugin::PluginCommand {
                 id: "main".into(),
+                mode: None,
                 title: manifest.name.clone(),
                 description: "启动开发后台".into(),
                 keywords: vec![manifest.id.rsplit('.').next().unwrap_or("plugin").into()],
@@ -1630,7 +1631,7 @@ mod tests {
             command_id: "main".into(),
             granted_permissions: std::collections::HashSet::new(),
             requests: VecDeque::new(),
-            last_request_id: 0,
+            request_sequence: Default::default(),
             ready: true,
             owner_label: owner.into(),
             view_state: None,

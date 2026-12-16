@@ -84,8 +84,14 @@ $windowExample = Join-Path $root 'plugins/window-drop-panel'
 if (-not (Test-Path -LiteralPath (Join-Path $windowExample 'dist/index.html') -PathType Leaf)) {
     throw 'Window and file-drop example is missing its build. Run npm run plugin -- build plugins/window-drop-panel.'
 }
+$platformExample = Join-Path $root 'plugins/platform-api-lab'
+$platformArchive = Join-Path $platformExample 'platform-api-lab.qplugin'
+if (-not (Test-Path -LiteralPath $platformArchive -PathType Leaf)) {
+    throw 'Plugin platform API test archive is missing. Build plugins/platform-api-lab before packaging.'
+}
 New-Item -ItemType Directory -Path (Join-Path $portable 'examples') | Out-Null
 Copy-Item -LiteralPath $windowExample -Destination (Join-Path $portable 'examples/window-drop-panel') -Recurse
+Copy-Item -LiteralPath $platformExample -Destination (Join-Path $portable 'examples/platform-api-lab') -Recurse
 [IO.File]::WriteAllText((Join-Path $portable '.qtools-portable'), "Qtools portable debug mode`n", $utf8)
 
 $readme = @"
@@ -119,6 +125,15 @@ Qtools $version 插件开发与窗口调试测试版
 4. 在独立窗内按 Ctrl+Alt+Shift+F12 恢复宿主标题栏，再点“使用自绘标题栏”切回。
 5. 插件 manifest.json 的 window.frame 可选择 host 或 custom；省略配置默认使用宿主标题栏。
 透明圆角是视觉效果；原生窗口命中区域仍为矩形。本期不支持整窗透明度、鼠标穿透或原生命中异形。
+
+插件平台 API 测试：
+1. 在“设置 → 插件”导入 examples/platform-api-lab/platform-api-lab.qplugin，启用后搜索“platform-api-lab”并打开。
+2. 分别点击“读取系统与存储摘要”“UI 写共享存储”“Node 读取共享存储”“发送后台事件”“消费 5 项后台流”和“查看宿主 API”，检查结果区返回值。
+3. 如果实验室界面已打开，先按 Esc 返回主搜索框（后台会继续运行）。输入“:”进入命令模式，再输入“:qtlab upper hello world”；空格应作为参数输入，点击“HELLO WORLD”结果或选中后按 Enter 执行。再试“:qtlab reverse 你好 世界”和“:qtlab length Qtools”，确认空格参数；旧的“qtlab:upper:hello”语法仍可用。输入“:lab-action”和“:lab-background”分别验证无界面命令，检查系统通知。按 Esc 清空并退出命令模式，再按 Esc 可隐藏窗口。
+4. 在“设置 → 插件 → 插件详情 → 概览 → 可用命令”为“API 实验室后台动作”录制快捷键，按下组合键后检查系统通知，再解除绑定。
+5. examples/platform-api-lab 同时包含源码与 README；如要通过开发者中心运行源码测试，导入该目录并按 README 步骤操作。
+平台 API 项目只写入该插件自己的 Qtools 数据，不访问外部网络。
+主搜索框粘贴验收：复制一个 .txt、.json 或图片文件，聚焦主搜索框并按 Ctrl+V，确认 API 实验室成为匹配候选；执行后检查激活摘要中的文件名。也可从截图工具复制图片后粘贴，检查图片预览与插件候选。
 
 静态源码保存、清单或后台变更后会重新激活当前命令和输入；开发插件时请考虑激活处理器的重复执行。框架 HMR 通常保留会话和编辑状态，窗口迁移由插件的 state.register 状态适配器保存与恢复编辑内容。
 

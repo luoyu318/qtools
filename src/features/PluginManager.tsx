@@ -8,6 +8,7 @@ import { capabilityNames, declaredCapabilities } from '../services/plugin-capabi
 import { PluginRuntimePanel } from './PluginRuntimePanel';
 import { PluginRepositories } from './PluginRepositories';
 import { PluginInstallDialog } from './PluginInstallDialog';
+import { PluginCommandPanel } from './PluginCommandPanel';
 import { pluginVersionOrder } from '../services/plugin-version';
 import type { InspectedPlugin, PluginDescriptor, PluginDiagnostic, RepositoryInspection } from '../types';
 import '../plugin-platform.css';
@@ -307,6 +308,7 @@ export function PluginManager({ notify, onBack, onDetailChange, onModalChange }:
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || !selectedPluginRef.current || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (event.target instanceof Element && event.target.closest('[data-shortcut-recording="true"]')) return;
       event.preventDefault(); event.stopImmediatePropagation();
       returnToList();
     };
@@ -498,7 +500,7 @@ export function PluginManager({ notify, onBack, onDetailChange, onModalChange }:
           {sources[selectedPlugin.id] && <div className="plugin-update-detail"><strong>更新来源</strong><code>{sources[selectedPlugin.id]}</code><span>在「仓库订阅」中检查更新。停止订阅会保留此来源记录和已安装插件。</span></div>}
           <section><h3>插件信息</h3><div className="plugin-detail-info-row"><span>插件 ID</span><code>{selectedPlugin.id}</code></div><div className="plugin-detail-info-row"><span>版本</span><span>{selectedPlugin.version}</span></div><div className="plugin-detail-info-row"><span>发布者</span><span>{selectedPlugin.publisher || '未提供'}</span></div><div className="plugin-detail-info-row"><span>运行环境</span><span>{selectedPlugin.backend ? `Node 后台 · ${selectedPlugin.lifecycle === 'persistent' ? '常驻运行' : '按需启动'}` : '浏览器页面'}</span></div><div className="plugin-detail-info-row"><span>包 SHA-256</span><code>{selectedPlugin.packageHash}</code></div></section>
           {selectedPlugin.backend && <PluginRuntimePanel pluginId={selectedPlugin.id} enabled={selectedPlugin.enabled} onError={notify} />}
-          <section className="plugin-detail-commands"><h3>可用命令</h3>{selectedPlugin.commands.length ? selectedPlugin.commands.map(command => <div className="plugin-command-row" key={command.id}><Command size={14} /><strong>{command.title}</strong><code>{command.keywords.join(' · ')}</code></div>) : <p className="plugin-grant-empty">此插件没有注册可搜索命令。</p>}</section>
+          <PluginCommandPanel key={selectedPlugin.id} plugin={selectedPlugin} disabled={busy} notify={notify} />
         </div>}
         {detailTab !== 'overview' && <PluginAccessPanel plugin={selectedPlugin} notify={notify} section={detailTab} />}
       </div>

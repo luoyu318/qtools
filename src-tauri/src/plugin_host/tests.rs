@@ -72,6 +72,36 @@ impl Fixture {
 }
 
 #[test]
+fn readonly_system_capabilities_remain_distinct_in_usage_audits() {
+    let fixture = Fixture::new();
+    let identity = Identity {
+        declared_permissions: vec!["system.apps".into(), "storage".into()],
+        ..fixture.identity.clone()
+    };
+    for method in [
+        "system.getTheme",
+        "system.getPaths",
+        "system.getInstalledApps",
+        "storage.getMany",
+    ] {
+        fixture
+            .host
+            .observe_request(&identity, method, "node", now(), &Ok(Value::Null));
+    }
+    let state = fixture.host.core.state.lock().unwrap();
+    let events: Vec<_> = state.audit.iter().collect();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0].permission.as_deref(), Some("system.theme"));
+    assert_eq!(events[1].permission.as_deref(), Some("system.paths"));
+    assert_eq!(events[2].permission.as_deref(), Some("system.apps"));
+    assert!(!events[0].declared);
+    assert!(!events[1].declared);
+    assert!(events[2].declared);
+    assert_eq!(events[3].permission.as_deref(), Some("storage"));
+    assert!(events[3].declared);
+}
+
+#[test]
 fn system_notifications_are_not_blocked_by_permission_rate_limits() {
     let f = Fixture::new();
     for _ in 0..20 {

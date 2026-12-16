@@ -3,11 +3,12 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 export type PermissionId = 'context.text' | 'context.image' | 'context.files.selected' | 'context.paths.selected' | 'storage'
   | 'clipboard.readText' | 'clipboard.writeText' | 'clipboard.readImage' | 'clipboard.writeImage'
   | 'ui.notify' | 'ui.dialog' | 'context.files.save' | 'notifications.system' | 'ui.resize' | 'shell.openUrl' | 'network.request' | 'network.private'
-  | 'credentials.use' | 'fs.read' | 'fs.write' | 'fs.delete' | 'fs.watch' | 'fs.network' | 'process.execute';
+  | 'credentials.use' | 'system.theme' | 'system.paths' | 'system.apps' | 'fs.read' | 'fs.write' | 'fs.delete' | 'fs.watch' | 'fs.network' | 'process.execute';
 /** @deprecated Legacy compatibility metadata; it does not create or enforce authorization. */
 export type Lifetime = 'once' | 'session' | 'persistent';
 export interface Permission { id: PermissionId; reason: string }
-export interface Command { id: string; title: string; description?: string; keywords: string[]; accepts?: { textMimeTypes?: string[]; fileExtensions?: string[]; image?: boolean } }
+export interface Command { id: string; title: string; description?: string; keywords: string[]; /** Optional v3 mode; defaults to view. */ mode?: 'view' | 'action' | 'background'; accepts?: { textMimeTypes?: string[]; fileExtensions?: string[]; image?: boolean; directory?: boolean; multiple?: boolean; maxItems?: number; patterns?: string[] } }
+export interface SearchProviderContribution { id: string; title: string; keywords?: string[]; patterns?: string[] }
 export interface DataCompatibility { version: number; compatibleVersions?: number[] }
 /** Independent-window configuration; requires a UI entry and Qtools >=0.4.2. Dimensions are logical pixels. */
 export interface PluginWindowOptions {
@@ -21,7 +22,7 @@ export interface PluginWindowOptions {
   shadow?: boolean;
   position?: 'center' | 'remember';
 }
-export interface Manifest { manifestVersion: 1 | 2 | 3; id: string; version: string; name: string; description?: string; publisher?: string; engines: { qtools: string; node?: string }; entry?: string; backend?: string; lifecycle?: 'on-demand' | 'persistent'; capabilities?: { id: string; reason: string }[]; resources?: string[]; icon?: string; window?: PluginWindowOptions; contributes: { commands: Command[] }; /** Legacy declaration metadata, never an approval requirement. */ permissions?: Permission[]; /** Storage schema; omitted means version 1. */ data?: DataCompatibility }
+export interface Manifest { manifestVersion: 1 | 2 | 3; id: string; version: string; name: string; description?: string; publisher?: string; engines: { qtools: string; node?: string }; entry?: string; backend?: string; lifecycle?: 'on-demand' | 'persistent'; capabilities?: { id: string; reason: string }[]; resources?: string[]; icon?: string; window?: PluginWindowOptions; contributes: { commands: Command[]; searchProviders?: SearchProviderContribution[] }; /** Legacy declaration metadata, never an approval requirement. */ permissions?: Permission[]; /** Storage schema; omitted means version 1. */ data?: DataCompatibility }
 /** @deprecated Legacy compatibility metadata; scopes do not grant or restrict calls. */
 export type Scope = { kind: 'paths'; paths: string[]; recursive?: boolean }
   | { kind: 'all-user-accessible'; includeRemovable?: boolean }
@@ -36,9 +37,11 @@ export interface GrantSpec { permission: PermissionId; scope: Scope; lifetime: L
 export interface Grant extends GrantSpec { grantId: string; pluginId: string; packageHash: string; sessionId?: string; createdAt: number; revision: number }
 export interface TextContext { kind: 'text'; source: 'clipboard' | 'paste' | 'file'; mimeType: string; text: string }
 export interface ResourceRef { ref: string; name: string; mimeType: string; size: number }
-export type Context = TextContext | { kind: 'files'; source: string; items: ResourceRef[] } | { kind: 'image'; source: string; items: ResourceRef[] };
-export interface Activation { sessionId: string; commandId: string; invocation: 'search' | 'superPanel'; query: string; context: Context | null; theme: 'light' | 'dark'; accentColor: string }
+export interface DirectoryContextResource { kind: 'directory'; name: string; path: string; size: null }
+export type Context = TextContext | { kind: 'files'; source: string; items: (ResourceRef | DirectoryContextResource)[] } | { kind: 'image'; source: string; items: ResourceRef[] };
+export interface Activation { sessionId: string; activationId?: string; commandId: string; invocation: 'search' | 'superPanel' | 'shortcut'; query: string; context: Context | null; theme: 'light' | 'dark'; accentColor: string }
 export interface HostEvents {
+  'backend.event': { name: string; data: Json };
   'host.activate': Activation;
   'host.context': Context;
   'host.themeChanged': { theme: 'light' | 'dark'; accentColor: string };
@@ -102,6 +105,12 @@ export interface NetworkResponse { status: number; headers: Record<string, strin
 export interface ProcessRequest { executable: string; args?: string[]; cwd?: string; timeoutMs?: number; input?: string; taskId?: string }
 export interface ProcessResult { exitCode: number | null; stdout: string; stderr: string; durationMs: number; trustedNative: true; descendantsMayContinue: false }
 export interface SystemNotification { title?: string; message: string }
+export interface PageOptions { offset?: number; limit?: number }
+export interface StorageKeyList { keys: string[]; total: number; nextOffset: number | null }
+export interface StorageUsage { usedBytes: number; quotaBytes: number; keyCount: number }
+export interface InstalledApp { id: string; name: string; path: string }
+export interface InstalledAppsPage { items: InstalledApp[]; total: number; nextOffset: number | null }
+export interface SystemPaths { home: string | null; desktop: string | null; documents: string | null; downloads: string | null; pictures: string | null; music: string | null; videos: string | null }
 /** Defaults to selecting one existing file; cancellation returns null. */
 export interface PathPickerOptions { directory?: boolean; multiple?: boolean }
 export interface SaveFileFilter { name: string; extensions: string[] }
@@ -111,6 +120,14 @@ export type ByteSource = Uint8Array | ArrayBuffer | Iterable<Uint8Array | ArrayB
 export interface PluginDialogOption { id: string; label: string }
 export interface StateAdapter<T extends Json = Json> { version: number; snapshot: () => T | Promise<T>; restore: (saved: T) => void | Promise<void> }
 type Call<P, R> = (params: P, options?: RequestOptions) => Promise<R>;
+export interface BackendStatus {
+  pluginId: string;
+  status: 'starting' | 'running' | 'stopped' | 'crashed';
+  pid: number | null;
+  startedAt: number | null;
+  lastError: string | null;
+}
+export interface BackendOptions extends RequestOptions { taskId?: string }
 export interface Qtools {
   readonly protocol: Protocol;
   readonly activation?: Activation;
@@ -119,7 +136,15 @@ export interface Qtools {
   on<K extends keyof HostEvents>(event: K, listener: (payload: HostEvents[K]) => void): () => void;
   dispose(): void;
   capabilities(options?: RequestOptions): Promise<Capabilities>;
-  backend: { invoke<T = Json>(method: string, params?: object, options?: RequestOptions): Promise<T> };
+  backend: {
+    invoke<T = Json>(method: string, params?: object, options?: BackendOptions): Promise<T>;
+    stream<T = Json>(method: string, params?: object, options?: BackendOptions): AsyncGenerator<T, void>;
+    cancel(taskId: string, options?: RequestOptions): Promise<boolean>;
+    getStatus(options?: RequestOptions): Promise<BackendStatus>;
+    emit(name: string, data?: Json, options?: RequestOptions): Promise<void>;
+    broadcast(name: string, data?: Json, options?: RequestOptions): Promise<number>;
+    on<T = Json>(name: string, listener: (data: T) => void): () => void;
+  };
   /** @deprecated Informational compatibility adapter; it neither grants permission nor blocks calls. */
   permissions: {
     /** @deprecated Returns unrestricted compatibility state (mode: 'unrestricted', enforced: false, grants: []). */
@@ -128,7 +153,24 @@ export interface Qtools {
     request(spec: GrantSpec, options?: RequestOptions): Promise<Grant>;
   };
   context: { selectPaths(options?: PathPickerOptions, requestOptions?: RequestOptions): Promise<string[] | null>; selectFiles: Call<Record<string, never>, Context | null>; selectImage: Call<Record<string, never>, Context | null>; readFile: Call<{ ref: string; offset?: number; length?: number }, { dataBase64: string; offset: number; nextOffset: number; eof: boolean; size: number }>; closeFile: Call<{ ref: string }, void>; readChunks(ref: string, options?: RequestOptions): AsyncGenerator<Uint8Array>; saveFile(options?: SaveFileOptions, requestOptions?: RequestOptions): Promise<SavedFile | null>; writeFile(ref: string, data: ByteSource, options?: RequestOptions): Promise<{ bytesWritten: number }> };
-  storage: { get<T = Json>(key: string, options?: RequestOptions): Promise<T | null>; set(key: string, value: Json, options?: RequestOptions): Promise<void>; delete(key: string, options?: RequestOptions): Promise<void> };
+  storage: {
+    get<T = Json>(key: string, options?: RequestOptions): Promise<T | null>;
+    set(key: string, value: Json, options?: RequestOptions): Promise<void>;
+    delete(key: string, options?: RequestOptions): Promise<void>;
+    keys(params?: PageOptions, options?: RequestOptions): Promise<StorageKeyList>;
+    has(key: string, options?: RequestOptions): Promise<boolean>;
+    /** Missing keys are omitted; stored JSON null values remain present in the result. */
+    getMany<T = Json>(keys: string[], options?: RequestOptions): Promise<Partial<Record<string, T | null>>>;
+    getUsage(options?: RequestOptions): Promise<StorageUsage>;
+  };
+  system: {
+    /** Returns the current Qtools main window theme, not a guess about the OS preference. */
+    getTheme(options?: RequestOptions): Promise<'light' | 'dark'>;
+    /** Returns only standard user directories; unavailable paths are null. */
+    getPaths(options?: RequestOptions): Promise<SystemPaths>;
+    /** Lists visible app launch targets from the existing Qtools index, not a complete OS inventory. */
+    getInstalledApps(params?: PageOptions, options?: RequestOptions): Promise<InstalledAppsPage>;
+  };
   clipboard: { readText(options?: RequestOptions): Promise<string | null>; writeText(text: string, options?: RequestOptions): Promise<void>; readImage(options?: RequestOptions): Promise<Context | null>; writeImage(image: { dataBase64: string } | { ref: string }, options?: RequestOptions): Promise<void> };
   ui: { notify(message: string, title?: string, options?: RequestOptions): Promise<void>; resize: Call<{ width: number; height: number }, unknown>; onFileDragDrop(listener: (event: FileDragDropEvent) => void): () => void };
   window: PluginWindow;

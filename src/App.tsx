@@ -33,6 +33,12 @@ export function App() {
   useTheme(bootstrap?.preferences.theme ?? 'system', bootstrap?.preferences.skin ?? 'classic', bootstrap?.preferences.accentColor ?? '#695CDB');
   useEvent<Preferences>('preferences-changed', preferences => setBootstrap(current => current ? { ...current, preferences } : current));
   useEvent<string>('quit-cancelled', notify);
+  useEvent<number>('prepare-quit', nonce => {
+    // Geometry is persisted natively. Acknowledge without closing a window
+    // before the host has received all other windows' acknowledgements.
+    if (!desktop || !detachedPluginSessionId) return;
+    void request('quit_flushed', { nonce, failure: null }).catch(error => notify(errorText(error)));
+  });
   useEvent<string>('launch-error', notify);
   useEvent<{ title: string; message: string }>('plugin-notify', value => notify(`${value.title}：${value.message}`));
   useEvent<{ launch: PluginLaunch }>('dev-command-launch', ({ launch }) => {

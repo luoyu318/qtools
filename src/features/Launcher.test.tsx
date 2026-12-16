@@ -4,22 +4,25 @@ import { readFileSync } from 'node:fs';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Launcher } from './Launcher';
-import type { Bootstrap, Entry, FileSearchResponse, PluginLaunch, SearchResponse } from '../types';
+import type { Bootstrap, Entry, FileSearchResponse, PluginLaunch, PluginSearchResponse, SearchResponse } from '../types';
 
 const launcherStyles = readFileSync('src/styles.css', 'utf8');
 
 const api = vi.hoisted(() => ({
+  desktop: true,
   request: vi.fn(),
   listeners: new Map<string, (payload: unknown) => void>(),
   clipboardText: null as string | null,
+  clipboardFilesDropId: null as string | null,
   existingPluginWindow: false,
+  pluginSearchResponse: null as PluginSearchResponse | null,
   fileSearchMessage: null as string | null,
   fileResults: [] as Entry[],
   sessionId: 0,
 }));
 
 vi.mock('../services/api', () => ({
-  desktop: true,
+  get desktop() { return api.desktop; },
   request: api.request,
   searchFilesChannel: (callback: (response: FileSearchResponse) => void) => ({ onmessage: callback }),
   errorText: (error: unknown) => error instanceof Error ? error.message : String(error),
@@ -97,9 +100,12 @@ describe('Launcher context', () => {
     vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(handle => window.clearTimeout(handle));
     vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
     api.request.mockReset();
+    api.desktop = true;
     api.listeners.clear();
     api.clipboardText = null;
+    api.clipboardFilesDropId = 'c'.repeat(48);
     api.existingPluginWindow = false;
+    api.pluginSearchResponse = null;
     api.fileSearchMessage = null;
     api.fileResults = [];
     api.sessionId = 0;
@@ -114,12 +120,16 @@ describe('Launcher context', () => {
           const filesPending = Boolean(String(args.query ?? '').trim());
           const batch: FileSearchResponse = { sessionId: Number(args.sessionId), requestId: Number(args.requestId), files: api.fileResults, fileSearchStatus };
           if (filesPending) queueMicrotask(() => (args.onFiles as { onmessage: (response: FileSearchResponse) => void }).onmessage(batch));
-          return { requestId: args.requestId, items: searchResults, files: [], filesPending, fileSearchStatus, status: bootstrap.status };
+          return { requestId: args.requestId, items: args.commandsOnly ? searchResults.filter(entry => entry.target.type === 'plugin') : searchResults, files: [], filesPending, fileSearchStatus, status: bootstrap.status };
         }
+        case 'query_plugin_search': return { sessionId: args.sessionId, requestId: args.requestId, results: api.pluginSearchResponse?.results ?? [] };
+        case 'execute_plugin_search_result': case 'execute_plugin_command': return null;
         case 'check_everything': return { state: api.fileSearchMessage ? 'ipc-unavailable' : 'ready', message: api.fileSearchMessage };
         case 'open_everything_download': return null;
         case 'match_plugin_context': return pluginResult;
         case 'read_clipboard': return api.clipboardText;
+        case 'read_launcher_clipboard_files': return api.clipboardFilesDropId;
+        case 'describe_launcher_context': return { items: [{ name: 'clipboard.txt', kind: 'file', size: 5 }] };
         case 'focus_plugin_window': return api.existingPluginWindow;
         case 'start_plugin_session': return pluginLaunch;
         default: return null;
@@ -189,15 +199,28 @@ describe('Launcher context', () => {
   const hover = async (element: HTMLElement) => {
     await act(async () => { element.dispatchEvent(new MouseEvent('pointermove', { bubbles: true })); });
   };
-  const paste = async (text: string, image?: File) => {
+  const paste = async (text: string, image?: File, files: File[] = [], includeFileItems = true) => {
     const event = new Event('paste', { bubbles: true, cancelable: true });
     Object.defineProperty(event, 'clipboardData', { value: {
       getData: () => text,
-      items: image ? [{ type: image.type, getAsFile: () => image }] : [],
+      items: image ? [{ kind: 'file', type: image.type, getAsFile: () => image }]
+        : includeFileItems ? files.map(file => ({ kind: 'file', type: file.type, getAsFile: () => file })) : [],
+      files: image ? [image] : files,
+      types: image || files.length ? ['Files'] : ['text/plain'],
     } });
     await act(async () => { search().dispatchEvent(event); });
     await settle();
     return event;
+  };
+  const dropText = async (text: string) => {
+    const event = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', { value: { files: [], getData: () => text } });
+    await act(async () => { container.querySelector('.search-header')!.dispatchEvent(event); });
+  };
+  const dropFile = async (file: File) => {
+    const event = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', { value: { files: [file], getData: () => '' } });
+    await act(async () => { container.querySelector('.search-header')!.dispatchEvent(event); });
   };
   const clickEntry = async (title: string) => {
     const card = [...container.querySelectorAll<HTMLButtonElement>('.app-card')].find(element => element.querySelector('.app-name')?.textContent === title);
@@ -416,6 +439,138 @@ describe('Launcher context', () => {
     expect(api.request).toHaveBeenCalledWith('execute_entry', { id: navigate ? 'app:other' : appEntry.id });
   });
 
+  it('lists every plugin command after a colon and excludes apps and files', async () => {
+    searchResults = [plugin, appEntry];
+    api.pluginSearchResponse = { sessionId: 0, requestId: 0, results: [{ entryId: 'dynamic-1', title: '动态结果', subtitle: 'API 实验室' }] };
+    await mount();
+    await changeSearch(':');
+    await settle();
+
+    expect(search().value).toBe(':');
+    expect(container.querySelector('.command-search-section')).not.toBeNull();
+    expect(container.querySelector('.command-mode-hint')?.textContent).toContain('空格输入');
+    expect(container.querySelector('.command-result-list')?.textContent).toContain(plugin.title);
+    expect(container.querySelector('.command-result-list')?.textContent).not.toContain(appEntry.title);
+    expect(container.querySelector('.app-card')).toBeNull();
+    expect(api.request).toHaveBeenCalledWith('search', expect.objectContaining({ query: '', commandsOnly: true }));
+    expect(api.request.mock.calls.some(([command]) => command === 'query_plugin_search')).toBe(false);
+  });
+
+  it('enters command mode with a full-width colon and preserves horizontal caret movement', async () => {
+    searchResults = [plugin, appEntry];
+    await mount();
+    await changeSearch('：');
+    await settle();
+
+    expect(container.querySelector('.command-search-section')).not.toBeNull();
+    expect(container.querySelector('.app-card')).toBeNull();
+    expect(api.request).toHaveBeenCalledWith('search', expect.objectContaining({ query: '', commandsOnly: true }));
+    expect((await press('ArrowLeft')).defaultPrevented).toBe(false);
+    expect((await press('ArrowRight')).defaultPrevented).toBe(false);
+    await press('ArrowDown');
+    expect(container.querySelector('.command-result-list [aria-current="true"]')).not.toBeNull();
+  });
+
+  it('keeps spaces as command query text instead of executing the selected command', async () => {
+    searchResults = [plugin];
+    await mount();
+    await changeSearch(':');
+    await settle();
+    const space = await press(' ');
+
+    expect(space.defaultPrevented).toBe(false);
+    expect(api.request.mock.calls.some(([command]) => command === 'start_plugin_session' || command === 'execute_plugin_command')).toBe(false);
+
+    await changeSearch(':base64 encode hello world');
+    await settle();
+    expect(api.request).toHaveBeenCalledWith('search', expect.objectContaining({ query: 'base64 encode hello world', commandsOnly: true }));
+    expect(api.request).toHaveBeenCalledWith('query_plugin_search', expect.objectContaining({ query: 'base64 encode hello world' }));
+    expect(api.request.mock.calls.some(([command]) => command === 'start_plugin_session' || command === 'execute_plugin_command')).toBe(false);
+  });
+
+  it('executes a command from command mode with the prefix removed and spaces preserved', async () => {
+    searchResults = [plugin];
+    await mount();
+    await changeSearch(':base64 encode hello world');
+    await settle();
+    await press('Enter');
+
+    expect(api.request).toHaveBeenCalledWith('start_plugin_session', { input: {
+      pluginId: 'base64', commandId: 'encode', invocation: 'search', query: 'base64 encode hello world', context: null,
+    } });
+  });
+
+  it('previews fuzzy dynamic command completions with arrows and fills them without execution', async () => {
+    api.pluginSearchResponse = { sessionId: 1, requestId: 2, results: [
+      { title: 'upper · 转为大写', subtitle: '补全后输入文本参数', completion: 'qtlab upper ' },
+      { title: 'reverse · 反转文本', subtitle: '补全后输入文本参数', completion: 'qtlab reverse ' },
+      { title: 'length · 计算字符数', subtitle: '补全后输入文本参数', completion: 'qtlab length ' },
+    ] };
+    await mount();
+    await changeSearch(':qtl');
+    await settle();
+
+    expect(api.request).toHaveBeenCalledWith('query_plugin_search', expect.objectContaining({ query: 'qtl' }));
+    expect(container.querySelectorAll('.command-result-list li')).toHaveLength(3);
+    expect(container.querySelector('.command-mode-hint')?.textContent).toContain('预览补全');
+
+    await press('ArrowDown');
+    expect(search().value).toBe(':qtlab reverse ');
+    expect(container.querySelectorAll('.command-result-list li')).toHaveLength(3);
+    await press('Enter');
+    expect(search().value).toBe(':qtlab reverse ');
+    expect(api.request.mock.calls.some(([command]) => command === 'execute_plugin_search_result')).toBe(false);
+
+    await changeSearch(':qtlab reverse hello world');
+    await settle();
+    expect(api.request).toHaveBeenCalledWith('query_plugin_search', expect.objectContaining({ query: 'qtlab reverse hello world' }));
+  });
+
+  it('fills a dynamic completion when clicked', async () => {
+    api.pluginSearchResponse = { sessionId: 1, requestId: 2, results: [
+      { title: 'length · 计算字符数', subtitle: '补全后输入文本参数', completion: 'qtlab length ' },
+    ] };
+    await mount();
+    await changeSearch(':qtl');
+    await settle();
+
+    const candidate = container.querySelector<HTMLButtonElement>('[aria-label="命令补全：length · 计算字符数，补全后输入文本参数"]');
+    expect(candidate).not.toBeNull();
+    await act(async () => { candidate!.click(); });
+
+    expect(search().value).toBe(':qtlab length ');
+    expect(api.request.mock.calls.some(([command]) => command === 'execute_plugin_search_result')).toBe(false);
+  });
+
+  it('executes clicked command results and exits command mode with Escape', async () => {
+    const action = { ...plugin, target: { type: 'plugin' as const, pluginId: 'base64', commandId: 'encode', mode: 'action' as const } };
+    searchResults = [action];
+    await mount();
+    await changeSearch(':encode hello world');
+    await settle();
+    const button = container.querySelector<HTMLButtonElement>('.command-result-list .file-result-row');
+    expect(button).toBeDefined();
+    await act(async () => { button!.click(); });
+
+    expect(api.request).toHaveBeenCalledWith('execute_plugin_command', { input: {
+      pluginId: 'base64', commandId: 'encode', invocation: 'search', query: 'encode hello world', context: null,
+    } });
+
+    await changeSearch(':');
+    const escape = await press('Escape');
+    expect(escape.defaultPrevented).toBe(true);
+    expect(search().value).toBe('');
+    expect(api.request.mock.calls.some(([command]) => command === 'hide_main')).toBe(false);
+  });
+
+  it('allows a colon-prefixed text paste to enter command mode without context matching', async () => {
+    await mount();
+    const event = await paste(':qtlab upper hello world');
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(api.request.mock.calls.some(([command]) => command === 'match_plugin_context')).toBe(false);
+  });
+
   it.each(['Enter', ' '])('keeps file and directory pointer hover separate from keyboard selection and opens it with %j', async key => {
     searchResults = [appEntry];
     api.fileResults = [directoryEntry, fileEntry];
@@ -457,6 +612,66 @@ describe('Launcher context', () => {
       pluginId: 'base64', commandId: 'decode', invocation: 'superPanel', query: '',
       context: { kind: 'text', source: 'paste', mimeType: 'text/plain', text: 'recognized clipboard input' },
     } });
+  });
+
+  it('shows a direct directory as an app card', async () => {
+    const directory: Entry = {
+      id: 'query-directory:1', title: 'Projects', subtitle: '在资源管理器中打开 · C:\\Users\\me\\Projects',
+      kind: 'directory', source: 'query', target: { type: 'shell', path: 'C:\\Users\\me\\Projects' },
+      icon: null, aliases: [], hidden: false,
+    };
+    searchResults = [directory];
+    await mount();
+    await changeSearch('C:\\Users\\me\\Projects');
+    await settle();
+    expect(container.querySelector('.app-grid .app-card.selected[aria-label^="在资源管理器中打开：Projects"]')).not.toBeNull();
+    expect(container.querySelector('.query-target-section')).toBeNull();
+    await press('Enter');
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: 'query-directory:1', query: 'C:\\Users\\me\\Projects' });
+  });
+
+  it.each([
+    { kind: 'directory', value: '"C:\\Users\\me\\My Projects"', title: 'My Projects', action: '在资源管理器中打开' },
+    { kind: 'url', value: `https://example.com/search?q=${'a'.repeat(250)}`, title: 'example.com', action: '在浏览器中打开' },
+  ].flatMap(target => ['clipboard', 'paste'].map(source => ({ ...target, source }))))('shows and opens a $kind from $source with its original text', async ({ kind, value, title, action, source }) => {
+    const target: Entry = {
+      id: `query-${kind}:1`, title, subtitle: `${action} · ${value}`, kind, source: 'query',
+      target: kind === 'url' ? { type: 'url', url: value } : { type: 'shell', path: value }, icon: null, aliases: [], hidden: false,
+    };
+    pluginResult = [target];
+    if (source === 'clipboard') api.clipboardText = value;
+    await mount();
+    if (source === 'paste') await paste(value);
+    await vi.waitFor(() => expect(container.querySelector(`[aria-label^="${action}：${title}"]`)).not.toBeNull());
+    expect(search().value).toBe('');
+    expect(chip()?.title).toBe(value);
+    const card = container.querySelector<HTMLButtonElement>('.app-grid .app-card.selected');
+    expect(card?.querySelector('.app-name')?.textContent).toBe(title);
+    expect(card?.title).toBe(target.subtitle);
+    expect(container.querySelector('.query-target-section')).toBeNull();
+    await press('Enter');
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: target.id, query: value });
+    expect(chip()).toBeNull();
+  });
+
+  it('keeps plugin and built-in clipboard candidates selectable together', async () => {
+    const value = 'https://example.com';
+    const target: Entry = {
+      id: 'query-url:1', title: 'example.com', subtitle: `在浏览器中打开 · ${value}`, kind: 'url', source: 'query',
+      target: { type: 'url', url: value }, icon: null, aliases: [], hidden: false,
+    };
+    api.clipboardText = value;
+    pluginResult = [target, plugin];
+    await mount();
+    await vi.waitFor(() => expect(chip()?.title).toBe(value));
+    expect([...container.querySelectorAll('.app-grid .app-name')].map(item => item.textContent)).toEqual([target.title, plugin.title]);
+    await press('ArrowRight');
+    expect(container.querySelector('.app-card.selected .app-name')?.textContent).toBe(plugin.title);
+    await press('ArrowLeft');
+    expect(container.querySelector('.app-card.selected .app-name')?.textContent).toBe(target.title);
+    await press('Enter');
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: target.id, query: value });
+    expect(api.request.mock.calls.some(([command]) => command === 'start_plugin_session')).toBe(false);
   });
 
   it('shows Everything results in a file list below the app tiles and opens them', async () => {
@@ -1065,6 +1280,52 @@ describe('Launcher context', () => {
     expect(container.querySelector('.section-label')).toBeNull();
   });
 
+  it.each(['matched', 'unmatched', 'failed'] as const)('keeps new input when an older text drop is %s', async outcome => {
+    const pending = deferred<Entry[]>();
+    pluginResult = pending.promise;
+    await mount();
+    await dropText('delayed drop text');
+    await changeSearch('new query');
+    await act(async () => {
+      if (outcome === 'failed') pending.reject(new Error('drop expired'));
+      else pending.resolve(outcome === 'matched' ? [plugin] : []);
+    });
+    await settle();
+    expect(search().value).toBe('new query');
+    expect(chip()).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('keeps an older text drop dismissed after Escape', async () => {
+    const pending = deferred<Entry[]>();
+    pluginResult = pending.promise;
+    await mount();
+    await dropText('dismissed drop text');
+    await press('Escape');
+    await act(async () => { pending.resolve([plugin]); });
+    await settle();
+    expect(search().value).toBe('');
+    expect(chip()).toBeNull();
+  });
+
+  it.each(['read', 'failed'] as const)('keeps new input when an older preview file drop is %s', async outcome => {
+    api.desktop = false;
+    const pending = deferred<string>();
+    const file = new File(['delayed file text'], 'old.txt', { type: 'text/plain' });
+    vi.spyOn(file, 'text').mockReturnValue(pending.promise);
+    await mount();
+    await dropFile(file);
+    await changeSearch('new query');
+    await act(async () => {
+      if (outcome === 'failed') pending.reject(new Error('file unavailable'));
+      else pending.resolve('old file contents');
+    });
+    await settle();
+    expect(search().value).toBe('new query');
+    expect(chip()).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it('checks clipboard content again when the launcher is shown', async () => {
     await mount();
     api.clipboardText = 'recognized on show';
@@ -1110,6 +1371,50 @@ describe('Launcher context', () => {
     expect(chip()).toBeNull();
     expect(container.querySelector('.image-context')).toBeNull();
     expect(search().value).toBe('');
+  });
+
+  it('accepts a pasted image exposed through clipboard files', async () => {
+    await mount();
+    const image = new File(['image'], 'clipboard.png', { type: 'image/png' });
+    const event = await paste('', undefined, [image], false);
+    expect(event.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(chip()?.title).toBe('clipboard.png'), { timeout: 1000, interval: 10 });
+    expect(container.querySelector('.image-context')).not.toBeNull();
+  });
+
+  it('turns pasted Explorer files into a native file context token', async () => {
+    pluginResult = [plugin];
+    await mount();
+    const file = new File(['hello'], 'clipboard.txt', { type: 'text/plain' });
+    const event = await paste('', undefined, [file]);
+    expect(event.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(chip()?.textContent).toContain('clipboard.txt'), { timeout: 1000, interval: 10 });
+    expect(api.request).toHaveBeenCalledWith('read_launcher_clipboard_files');
+    expect(api.request).toHaveBeenCalledWith('describe_launcher_context', { dropId: 'c'.repeat(48) });
+    expect(api.request).toHaveBeenCalledWith('match_plugin_context', { context: {
+      kind: 'files', source: 'file', dropId: 'c'.repeat(48),
+    } });
+    await clickEntry(plugin.title);
+    expect(api.request).toHaveBeenCalledWith('start_plugin_session', { input: {
+      pluginId: 'base64', commandId: 'encode', invocation: 'superPanel', query: '',
+      context: { kind: 'files', source: 'file', dropId: 'c'.repeat(48) },
+    } });
+  });
+
+  it('clears a previous context when pasted file lookup fails', async () => {
+    pluginResult = [plugin];
+    await mount();
+    await paste('{"previous":true}');
+    expect(chip()?.title).toBe('{"previous":true}');
+
+    api.clipboardFilesDropId = null;
+    const file = new File(['hello'], 'clipboard.txt', { type: 'text/plain' });
+    const event = await paste('', undefined, [file]);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(chip()).toBeNull();
+    expect(search().value).toBe('');
+    expect(notify).toHaveBeenCalledWith('无法读取剪贴板中的文件，请重新复制后粘贴，或直接拖入搜索框。');
   });
 
   it.each([{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { isComposing: true }, { keyCode: 229 }])(
@@ -1277,11 +1582,136 @@ describe('Launcher context', () => {
     await changeSearch('json');
     await settle();
     await clickEntry('Base64 编码');
-    expect(api.request).toHaveBeenCalledWith('focus_plugin_window', { pluginId: 'base64', commandId: 'encode' });
+    expect(api.request).toHaveBeenCalledWith('focus_plugin_window', expect.objectContaining({ pluginId: 'base64', commandId: 'encode' }));
     expect(api.request.mock.calls.some(([command]) => command === 'start_plugin_session')).toBe(false);
     expect(container.querySelector('.plugin-stub')).toBeNull();
     expect(container.querySelector('.search-input')).not.toBeNull();
     expect(search().value).toBe('');
+  });
+
+  it('shows dynamic plugin results and executes only the current search token', async () => {
+    api.pluginSearchResponse = { sessionId: 1, requestId: 2, results: [
+      { entryId: 'opaque-token', title: '420', subtitle: '计算器 · 计算结果' },
+    ] };
+    await mount();
+    await changeSearch('12*35');
+    await settle();
+    const result = container.querySelector<HTMLButtonElement>('[aria-label="插件结果：420，计算器 · 计算结果"]');
+    expect(result).not.toBeNull();
+    const token = lastSearch();
+    await act(async () => { result!.click(); });
+    expect(api.request).toHaveBeenCalledWith('execute_plugin_search_result', { entryId: 'opaque-token', sessionId: token.sessionId, requestId: token.requestId });
+  });
+
+  it('ignores stale dynamic search responses', async () => {
+    const response = deferred<PluginSearchResponse>();
+    const originalRequest = api.request.getMockImplementation()!;
+    api.request.mockImplementation((command: string, args: Record<string, unknown> = {}) => command === 'query_plugin_search' ? response.promise : originalRequest(command, args));
+    await mount();
+    await changeSearch('first');
+    await settle();
+    const token = lastSearch();
+    await changeSearch('second');
+    await settle();
+    await act(async () => { response.resolve({ sessionId: Number(token.sessionId), requestId: Number(token.requestId), results: [
+      { entryId: 'stale-token', title: '迟到结果', subtitle: '' },
+    ] }); });
+    expect(container.textContent).not.toContain('迟到结果');
+  });
+
+  it('disables old dynamic results immediately when the query changes', async () => {
+    api.pluginSearchResponse = { sessionId: 1, requestId: 1, results: [{ entryId: 'old', title: '旧结果', subtitle: '' }] };
+    await mount();
+    await changeSearch('first');
+    await settle();
+    const oldResult = container.querySelector<HTMLButtonElement>('[aria-label="插件结果：旧结果，"]')!;
+    await changeSearch('second');
+    await act(async () => { oldResult.click(); });
+    expect(api.request.mock.calls.some(([command]) => command === 'execute_plugin_search_result')).toBe(false);
+  });
+
+  it('does not block app execution while dynamic plugin results are pending', async () => {
+    const response = deferred<PluginSearchResponse>();
+    const originalRequest = api.request.getMockImplementation()!;
+    api.request.mockImplementation((command: string, args: Record<string, unknown> = {}) => command === 'query_plugin_search' ? response.promise : originalRequest(command, args));
+    searchResults = [appEntry];
+    await mount();
+    await changeSearch('editor');
+    await settle();
+    expect(container.textContent).toContain('正在查询插件');
+    await clickEntry('Editor');
+    expect(api.request).toHaveBeenCalledWith('execute_entry', { id: appEntry.id });
+  });
+
+  it('keeps app, dynamic result and file keyboard navigation in order', async () => {
+    searchResults = [appEntry];
+    api.fileResults = [fileEntry];
+    api.pluginSearchResponse = { sessionId: 1, requestId: 1, results: [{ entryId: 'dynamic', title: '计算结果', subtitle: '' }] };
+    await mount({ ...bootstrap, preferences: { ...bootstrap.preferences, fileSearchEnabled: true } });
+    await changeSearch('find');
+    await settle();
+    await press('ArrowDown');
+    expect(container.querySelector('[aria-label="插件结果：计算结果，"]')?.classList.contains('selected')).toBe(true);
+    await press('ArrowDown');
+    expect(container.querySelector('[aria-label="文件和目录"] .selected .file-result-name')?.textContent).toBe(fileEntry.title);
+    await press('ArrowUp');
+    await press('Enter');
+    expect(api.request).toHaveBeenCalledWith('execute_plugin_search_result', expect.objectContaining({ entryId: 'dynamic' }));
+  });
+
+  it.each(['action', 'background'] as const)('executes a %s command without opening any plugin view', async mode => {
+    searchResults = [{ ...plugin, target: { type: 'plugin', pluginId: 'base64', commandId: 'encode', mode } }];
+    await mount();
+    await changeSearch('quick');
+    await settle();
+    await clickEntry(plugin.title);
+    expect(api.request).toHaveBeenCalledWith('execute_plugin_command', { input: {
+      pluginId: 'base64', commandId: 'encode', invocation: 'search', query: 'quick', context: null,
+    } });
+    expect(api.request.mock.calls.some(([command]) => command === 'focus_plugin_window' || command === 'start_plugin_session')).toBe(false);
+    expect(container.querySelector('.plugin-stub')).toBeNull();
+  });
+
+  it('passes text context to headless actions', async () => {
+    pluginResult = [{ ...plugin, target: { type: 'plugin', pluginId: 'base64', commandId: 'encode', mode: 'action' } }];
+    await mount();
+    await paste('text for action');
+    await clickEntry(plugin.title);
+    expect(api.request).toHaveBeenCalledWith('execute_plugin_command', { input: {
+      pluginId: 'base64', commandId: 'encode', invocation: 'superPanel', query: '',
+      context: { kind: 'text', source: 'paste', mimeType: 'text/plain', text: 'text for action' },
+    } });
+  });
+
+  it('passes native dropped file tokens through to a matching view command', async () => {
+    const originalRequest = api.request.getMockImplementation()!;
+    api.request.mockImplementation((command: string, args: Record<string, unknown> = {}) => command === 'describe_launcher_context'
+      ? Promise.resolve({ items: [{ name: 'notes.txt', kind: 'file', size: 5 }] }) : originalRequest(command, args));
+    pluginResult = [plugin, { ...plugin, id: 'action:encode', title: '后台编码', target: { type: 'plugin', pluginId: 'base64', commandId: 'encode', mode: 'action' } }];
+    await mount();
+    await emit('launcher-context-drop', { dropId: 'a'.repeat(48) });
+    await settle();
+    expect(container.querySelectorAll('.app-card')).toHaveLength(1);
+    expect(chip()?.textContent).toContain('notes.txt');
+    await clickEntry(plugin.title);
+    const input = { pluginId: 'base64', commandId: 'encode', invocation: 'superPanel', query: '',
+      context: { kind: 'files', source: 'file', dropId: 'a'.repeat(48) } };
+    expect(api.request).toHaveBeenCalledWith('start_plugin_session', { input });
+    expect(api.request).toHaveBeenCalledWith('focus_plugin_window', { pluginId: 'base64', commandId: 'encode', input });
+  });
+
+  it('reactivates an existing window with the complete new query and text', async () => {
+    api.existingPluginWindow = true;
+    pluginResult = [plugin];
+    await mount();
+    await paste('replacement text');
+    await clickEntry(plugin.title);
+    expect(api.request).toHaveBeenCalledWith('focus_plugin_window', {
+      pluginId: 'base64', commandId: 'encode', input: {
+        pluginId: 'base64', commandId: 'encode', invocation: 'superPanel', query: '',
+        context: { kind: 'text', source: 'paste', mimeType: 'text/plain', text: 'replacement text' },
+      },
+    });
   });
 
   it('focuses an already detached copy for a recognized super-panel activation too', async () => {
@@ -1290,7 +1720,7 @@ describe('Launcher context', () => {
     await mount();
     await paste('recognized clipboard text');
     await clickEntry('Base64 编码');
-    expect(api.request).toHaveBeenCalledWith('focus_plugin_window', { pluginId: 'base64', commandId: 'encode' });
+    expect(api.request).toHaveBeenCalledWith('focus_plugin_window', expect.objectContaining({ pluginId: 'base64', commandId: 'encode' }));
     expect(api.request.mock.calls.some(([command]) => command === 'start_plugin_session')).toBe(false);
     expect(container.querySelector('.plugin-stub')).toBeNull();
     expect(container.querySelector('.search-input')).not.toBeNull();
@@ -1305,7 +1735,7 @@ describe('Launcher context', () => {
       pluginId: 'base64', commandId: 'encode', invocation: 'superPanel', query: '',
       context: { kind: 'text', source: 'paste', mimeType: 'text/plain', text: 'the recognized clipboard input' },
     } });
-    expect(api.request).toHaveBeenCalledWith('focus_plugin_window', { pluginId: 'base64', commandId: 'encode' });
+    expect(api.request).toHaveBeenCalledWith('focus_plugin_window', expect.objectContaining({ pluginId: 'base64', commandId: 'encode' }));
     expect(container.querySelector('.plugin-stub')).not.toBeNull();
     expect(api.request.mock.calls.some(([command]) => command === 'open_plugin_window')).toBe(false);
   });
