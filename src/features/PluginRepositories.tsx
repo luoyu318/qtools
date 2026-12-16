@@ -240,7 +240,7 @@ export function PluginRepositories({ active, plugins, sources, disabled, autoChe
           const source = sources[candidate.manifest.id];
           const state = repositoryCandidateState(candidate, installed, source, snapshot.repository.url);
           return <div className="plugin-repository-candidate" key={candidate.manifest.id}>
-            <PluginIcon className="plugin-card-icon" size={21} />
+            <PluginIcon icon={candidate.icon} className="plugin-card-icon" size={21} />
             <div className="plugin-repository-candidate-copy"><strong>{candidate.manifest.name}<small>v{candidate.manifest.version}</small></strong><p>{candidate.manifest.description || '暂无插件说明'}</p><div><span>{candidate.manifest.contributes.commands.length} 个命令</span><span>{byteSize(candidate.compressedBytes)}</span><span>{candidate.checksumVerified ? <><ShieldCheck size={11} />已核对发布校验值</> : '未提供发布校验值'}</span></div>{installed && <small className={state.update ? 'plugin-update-available' : ''}>已安装 v{installed.version}{source && source !== snapshot.repository.url ? ' · 当前跟踪其他仓库，切换前需确认' : !source ? ' · 尚未关联更新来源' : state.update ? ` → v${candidate.manifest.version}` : ''}</small>}{!candidate.compatible && <small>需要 Qtools {candidate.manifest.engines.qtools}</small>}{state.label === '同版本内容变化' && <small>此版本内容与已安装包不同，请等待作者发布递增版本。</small>}</div>
             <button type="button" className={`button small${state.update ? ' primary' : ''}`} disabled={blocked || !desktop || state.disabled} onClick={event => void inspect(snapshot, candidate, event.currentTarget)}><Download size={13} />{state.label}</button>
           </div>;

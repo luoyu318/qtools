@@ -212,7 +212,7 @@ export interface PluginRepository {
 export interface RepositoryCandidate {
   manifest: PluginManifest; packageHash: string; compressedBytes: number; downloadUrl: string;
   releaseUrl: string; releaseTag: string; releaseNotes: string; fingerprint: string;
-  checksumVerified: boolean; compatible: boolean;
+  checksumVerified: boolean; compatible: boolean; icon?: string | null;
 }
 export interface RepositorySnapshot {
   repository: PluginRepository; plugins: RepositoryCandidate[]; checkedAt: number | null;

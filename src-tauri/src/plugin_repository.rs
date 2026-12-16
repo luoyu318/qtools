@@ -1,6 +1,6 @@
 //! Public release discovery. Archives remain inert in a bounded, hash-addressed
 //! cache; the normal host installer performs the final permission/data review.
-use crate::plugin;
+use crate::{plugin, plugin_icon};
 use futures_util::StreamExt;
 use reqwest::{Client, Url};
 use semver::{Version, VersionReq};
@@ -131,6 +131,11 @@ impl Repository {
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryCandidate {
     pub manifest: plugin::ManifestV1,
+    #[serde(default)]
+    pub icon: Option<String>,
+    // Distinguish legacy snapshots from artwork that was checked but unusable.
+    #[serde(default)]
+    icon_checked: bool,
     pub package_hash: String,
     pub compressed_bytes: usize,
     pub download_url: String,
@@ -743,6 +748,7 @@ async fn scan_inner<Response: Future<Output = Result<Vec<u8>, String>>>(
     let mut warnings = Vec::new();
     let mut candidates: Vec<RepositoryCandidate> = Vec::new();
     let mut processed = 0;
+    let mut icon_downloads = 0;
     let mut skipped_packages = 0;
     let mut skipped_downloads = 0;
     for release in releases {
@@ -832,6 +838,48 @@ async fn scan_inner<Response: Future<Output = Result<Vec<u8>, String>>>(
             });
             if let Some(cached) = cached {
                 let mut cached = cached.clone();
+                if !cached.icon_checked {
+                    if cached.manifest.icon.is_none() {
+                        cached.icon_checked = true;
+                    } else {
+                        let mut bytes = read_cached(cache, &cached.package_hash).ok();
+                        // Artwork migration must not use up the parsing slots
+                        // for newly discovered plugins, but downloads stay bounded.
+                        if bytes.is_none()
+                            && icon_downloads < PACKAGE_LIMIT
+                            && job.can_download(asset.size)
+                        {
+                            icon_downloads += 1;
+                            let label = format!("正在读取 {} 的图标…", asset.name);
+                            match download(asset.url.clone(), plugin::MAX_PACKAGE_BYTES, label)
+                                .await
+                            {
+                                Ok(downloaded) if digest(&downloaded) == cached.package_hash => {
+                                    if let Err(error) =
+                                        write_cached(cache, &downloaded, &cached.package_hash)
+                                    {
+                                        warnings.push(format!("{}：{error}", asset.name));
+                                    }
+                                    bytes = Some(downloaded);
+                                }
+                                Ok(_) => warnings.push(format!(
+                                    "{} 的图标安装包与缓存的 SHA-256 不一致，已保留原记录。",
+                                    asset.name
+                                )),
+                                Err(error) => {
+                                    job.check()?;
+                                    warnings.push(format!("{}：无法补充图标，{error}", asset.name));
+                                }
+                            }
+                        } else if bytes.is_none() && !job.can_download(asset.size) {
+                            skipped_downloads += 1;
+                        }
+                        if let Some(bytes) = bytes {
+                            cached.icon = plugin_icon::load_archive(&cached.manifest, &bytes);
+                            cached.icon_checked = true;
+                        }
+                    }
+                }
                 cached.compatible = compatible(&cached.manifest, host_version);
                 cached.download_url = asset.url.clone();
                 cached.release_url = repository.release_url(&release.tag);
@@ -893,6 +941,8 @@ async fn scan_inner<Response: Future<Output = Result<Vec<u8>, String>>>(
             }
             candidates.push(RepositoryCandidate {
                 compatible: compatible(&package.manifest, host_version),
+                icon: plugin_icon::load_archive(&package.manifest, &bytes),
+                icon_checked: true,
                 manifest: package.manifest,
                 package_hash: package.package_hash,
                 compressed_bytes: bytes.len(),
@@ -976,6 +1026,9 @@ pub async fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use std::io::{Cursor, Write};
+    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
     const BASE64: &[u8] = include_bytes!("../../plugins/base64/base64.qplugin");
     const NETWORK: &[u8] = include_bytes!("../../plugins/network/network.qplugin");
@@ -1029,6 +1082,8 @@ mod tests {
     fn candidate(id: &str, version: &str, hash: &str) -> RepositoryCandidate {
         RepositoryCandidate {
             manifest: manifest(id, version),
+            icon: None,
+            icon_checked: true,
             package_hash: hash.into(),
             compressed_bytes: 1,
             download_url: "https://gitee.com/author/tools/releases/download/v1/tool.qplugin".into(),
@@ -1038,6 +1093,251 @@ mod tests {
             fingerprint: String::new(),
             checksum_verified: false,
             compatible: true,
+        }
+    }
+
+    fn artwork_package(version: &str, path: &str, artwork: &[u8]) -> Vec<u8> {
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "manifestVersion": 2, "id": "dev.test.artwork", "version": version,
+            "name": "Artwork", "engines": { "qtools": ">=0.2.0, <1.0.0" },
+            "entry": "index.html", "icon": path,
+            "contributes": { "commands": [{ "id": "main", "title": "Artwork", "keywords": ["artwork"] }] }
+        })).unwrap();
+        let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (name, content) in [
+            ("manifest.json", manifest.as_slice()),
+            ("index.html", b"<html></html>".as_slice()),
+            (path, artwork),
+        ] {
+            archive.start_file(name, options).unwrap();
+            archive.write_all(content).unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    }
+
+    fn artwork_release(tag: &str, package: &[u8]) -> serde_json::Value {
+        let mut value = release(tag, &["artwork.qplugin"]);
+        // Complete asset metadata exercises reuse without a publisher checksum.
+        value["assets"][0]["size"] = package.len().into();
+        value["assets"][0]["updated_at"] = "2026-12-16T00:00:00Z".into();
+        value
+    }
+
+    fn without_cached_artwork(snapshot: &RepositorySnapshot) -> RepositorySnapshot {
+        let mut value = serde_json::to_value(snapshot).unwrap();
+        for candidate in value["plugins"].as_array_mut().unwrap() {
+            candidate.as_object_mut().unwrap().remove("icon");
+            candidate.as_object_mut().unwrap().remove("iconChecked");
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    const RED_ARTWORK: &[u8] =
+        br#"<svg xmlns="http://www.w3.org/2000/svg"><rect fill="red"/></svg>"#;
+
+    #[tokio::test]
+    async fn repository_artwork_is_cached_before_install_and_changes_with_the_package() {
+        let cache = tempfile::tempdir().unwrap();
+        let package = artwork_package("1.0.0", "assets/icon.svg", RED_ARTWORK);
+        let snapshot = scan_fixture(
+            &[artwork_release("v1", &package)],
+            None,
+            cache.path(),
+            &test_job(),
+            |_| package.clone(),
+        )
+        .await;
+        let expected = format!("data:image/svg+xml;base64,{}", STANDARD.encode(RED_ARTWORK));
+        assert_eq!(snapshot.plugins[0].icon.as_deref(), Some(expected.as_str()));
+        assert!(snapshot.plugins[0].icon_checked);
+        let saved: RepositorySnapshot =
+            serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        assert_eq!(saved.plugins[0].icon, snapshot.plugins[0].icon);
+
+        let blue = String::from_utf8(RED_ARTWORK.to_vec())
+            .unwrap()
+            .replace("red", "blue");
+        let updated = artwork_package("1.1.0", "assets/icon.svg", blue.as_bytes());
+        let refreshed = scan_fixture(
+            &[artwork_release("v2", &updated)],
+            Some(&saved),
+            cache.path(),
+            &test_job(),
+            |_| updated.clone(),
+        )
+        .await;
+        assert_eq!(refreshed.plugins[0].manifest.version, "1.1.0");
+        assert_eq!(
+            refreshed.plugins[0].icon,
+            Some(format!(
+                "data:image/svg+xml;base64,{}",
+                STANDARD.encode(blue)
+            ))
+        );
+        assert_ne!(
+            refreshed.plugins[0].package_hash,
+            saved.plugins[0].package_hash
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_repository_artwork_is_backfilled_from_verified_disk_cache() {
+        let cache = tempfile::tempdir().unwrap();
+        let package = artwork_package("1.0.0", "assets/icon.svg", RED_ARTWORK);
+        let releases = [artwork_release("v1", &package)];
+        let snapshot = scan_fixture(&releases, None, cache.path(), &test_job(), |_| {
+            package.clone()
+        })
+        .await;
+        let legacy = without_cached_artwork(&snapshot);
+        assert!(legacy.plugins[0].icon.is_none());
+        assert!(!legacy.plugins[0].icon_checked);
+        let refreshed = scan_fixture(&releases, Some(&legacy), cache.path(), &test_job(), |_| {
+            panic!("legacy artwork must reuse the hash-verified local package")
+        })
+        .await;
+        assert_eq!(refreshed.plugins[0].icon, snapshot.plugins[0].icon);
+        assert!(refreshed.plugins[0].icon_checked);
+        assert_eq!(
+            refreshed.plugins[0].package_hash,
+            snapshot.plugins[0].package_hash
+        );
+        assert!(refreshed.warnings.is_empty());
+    }
+
+    #[tokio::test]
+    async fn legacy_artwork_redownload_checks_the_original_hash_and_retries_after_failure() {
+        let cache = tempfile::tempdir().unwrap();
+        let package = artwork_package("1.0.0", "assets/icon.svg", RED_ARTWORK);
+        let releases = [artwork_release("v1", &package)];
+        let snapshot = scan_fixture(&releases, None, cache.path(), &test_job(), |_| {
+            package.clone()
+        })
+        .await;
+        let legacy = without_cached_artwork(&snapshot);
+        let pruned = tempfile::tempdir().unwrap();
+        let mismatch = artwork_package("1.0.0", "assets/icon.svg", b"changed artwork");
+        let rejected = scan_fixture(&releases, Some(&legacy), pruned.path(), &test_job(), |_| {
+            mismatch.clone()
+        })
+        .await;
+        assert_eq!(rejected.plugins.len(), 1);
+        assert_eq!(
+            rejected.plugins[0].package_hash,
+            snapshot.plugins[0].package_hash
+        );
+        assert!(rejected.plugins[0].icon.is_none());
+        assert!(!rejected.plugins[0].icon_checked);
+        assert!(rejected
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("SHA-256")));
+        assert!(read_cached(pruned.path(), &snapshot.plugins[0].package_hash).is_err());
+
+        let mut downloads = 0;
+        let recovered = scan_fixture(
+            &releases,
+            Some(&rejected),
+            pruned.path(),
+            &test_job(),
+            |_| {
+                downloads += 1;
+                package.clone()
+            },
+        )
+        .await;
+        assert_eq!(downloads, 1);
+        assert_eq!(recovered.plugins[0].icon, snapshot.plugins[0].icon);
+        assert!(recovered.plugins[0].icon_checked);
+        let pruned_again = tempfile::tempdir().unwrap();
+        let reused = scan_fixture(
+            &releases,
+            Some(&recovered),
+            pruned_again.path(),
+            &test_job(),
+            |_| panic!("persisted artwork must survive package cache cleanup"),
+        )
+        .await;
+        assert_eq!(reused.plugins[0].icon, recovered.plugins[0].icon);
+    }
+
+    #[tokio::test]
+    async fn failed_legacy_artwork_download_keeps_the_plugin_available() {
+        let cache = tempfile::tempdir().unwrap();
+        let package = artwork_package("1.0.0", "assets/icon.svg", RED_ARTWORK);
+        let releases = [artwork_release("v1", &package)];
+        let snapshot = scan_fixture(&releases, None, cache.path(), &test_job(), |_| {
+            package.clone()
+        })
+        .await;
+        let legacy = without_cached_artwork(&snapshot);
+        let pruned = tempfile::tempdir().unwrap();
+        let repo = repository();
+        let failed = scan_inner(
+            &repo,
+            Some(&legacy),
+            pruned.path(),
+            "0.7.0",
+            &test_job(),
+            |url, _, _| {
+                std::future::ready(if url == repo.api_url() {
+                    Ok(serde_json::to_vec(&releases).unwrap())
+                } else {
+                    Err("offline".into())
+                })
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(failed.plugins.len(), 1);
+        assert_eq!(
+            failed.plugins[0].package_hash,
+            legacy.plugins[0].package_hash
+        );
+        assert!(!failed.plugins[0].icon_checked);
+        assert!(failed
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("offline")));
+    }
+
+    #[tokio::test]
+    async fn unusable_legacy_artwork_is_checked_once_and_does_not_hide_the_plugin() {
+        for (path, artwork) in [
+            ("assets/icon.bin", b"not an image".to_vec()),
+            (
+                "assets/icon.svg",
+                vec![b' '; plugin_icon::MAX_ICON_BYTES + 1],
+            ),
+        ] {
+            let cache = tempfile::tempdir().unwrap();
+            let package = artwork_package("1.0.0", path, &artwork);
+            let releases = [artwork_release("v1", &package)];
+            let snapshot = scan_fixture(&releases, None, cache.path(), &test_job(), |_| {
+                package.clone()
+            })
+            .await;
+            assert!(snapshot.plugins[0].icon.is_none());
+            let legacy = without_cached_artwork(&snapshot);
+            let checked = scan_fixture(&releases, Some(&legacy), cache.path(), &test_job(), |_| {
+                panic!("unusable artwork must be checked in the local package")
+            })
+            .await;
+            assert_eq!(checked.plugins.len(), 1);
+            assert!(checked.plugins[0].icon.is_none());
+            assert!(checked.plugins[0].icon_checked);
+            let pruned = tempfile::tempdir().unwrap();
+            let reused = scan_fixture(
+                &releases,
+                Some(&checked),
+                pruned.path(),
+                &test_job(),
+                |_| panic!("already checked unusable artwork must not trigger another download"),
+            )
+            .await;
+            assert!(reused.plugins[0].icon.is_none());
+            assert!(reused.plugins[0].icon_checked);
         }
     }
 

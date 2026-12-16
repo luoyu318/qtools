@@ -1,12 +1,12 @@
 {
-  "qtoolsVersion": "0.8.2",
+  "qtoolsVersion": "0.8.3",
   "packages": [
     {
       "name": "@qtools/plugin-sdk",
-      "version": "0.8.2",
-      "file": "qtools-plugin-sdk-0.8.2.tgz",
+      "version": "0.8.3",
+      "file": "qtools-plugin-sdk-0.8.3.tgz",
       "bytes": 20924,
-      "sha256": "6b2c09fc990d925f8ad8aca4c0e594680c13d38fa80e84f08936bbcfce8897e0",
+      "sha256": "9c2470e6b3d7818a17acd3c6615497eefb2d6470e2bcb1367ba7388d296ea277",
       "files": [
         "README.md",
         "index.d.ts",
@@ -20,10 +20,10 @@
     },
     {
       "name": "qtools-plugin",
-      "version": "0.8.2",
-      "file": "qtools-plugin-0.8.2.tgz",
+      "version": "0.8.3",
+      "file": "qtools-plugin-0.8.3.tgz",
       "bytes": 33125,
-      "sha256": "21fdcde586984ca98eabc2cb84955d6c52fe08c7ebb4c3ceb3081fc0307eb806",
+      "sha256": "f738c95469a3278349831097dc7bb423d13e9806e50b4e6813128318a7874097",
       "files": [
         "README.md",
         "bin/qtools-plugin.mjs",

@@ -88,6 +88,34 @@ it('adds a pasted repository, identifies a package and only opens the inspection
   expect(api.request.mock.calls.some(([command]) => command === 'install_repository_plugin')).toBe(false);
 });
 
+it.each([false, true])('shows the remote package icon with installed=%s', async isInstalled => {
+  const icon = 'data:image/svg+xml;base64,PHN2Zy8+';
+  saved = [{ ...snapshot, checkedAt: Date.now(), plugins: [{ ...candidate, icon }] }];
+  await renderRepositories(true, isInstalled ? [{ ...installed, icon: 'data:image/png;base64,b2xk' }] : []);
+  expect(container.querySelector('.plugin-repository-candidate .plugin-card-icon img')?.getAttribute('src')).toBe(icon);
+  expect(api.request.mock.calls.some(([command]) => command === 'install_repository_plugin')).toBe(false);
+});
+
+it.each([undefined, null])('uses the default icon when a cached candidate icon is %s', async icon => {
+  saved = [{ ...snapshot, checkedAt: Date.now(), plugins: [{ ...candidate, icon }] }];
+  await renderRepositories();
+  expect(container.querySelector('.plugin-repository-candidate .plugin-card-icon img')).toBeNull();
+  expect(container.querySelector('.plugin-repository-candidate .plugin-card-icon svg')).not.toBeNull();
+});
+
+it('falls back after an icon fails and displays the refreshed package icon', async () => {
+  const icon = 'data:image/png;base64,YnJva2Vu';
+  const replacement = 'data:image/svg+xml;base64,PHN2Zy8+';
+  saved = [{ ...snapshot, checkedAt: Date.now(), plugins: [{ ...candidate, icon }] }];
+  await renderRepositories();
+  await act(async () => { container.querySelector('.plugin-repository-candidate .plugin-card-icon img')!.dispatchEvent(new Event('error')); });
+  expect(container.querySelector('.plugin-repository-candidate .plugin-card-icon img')).toBeNull();
+  expect(container.querySelector('.plugin-repository-candidate .plugin-card-icon svg')).not.toBeNull();
+  api.request.mockResolvedValueOnce({ ...snapshot, plugins: [{ ...candidate, icon: replacement, packageHash: 'refreshed-package' }] });
+  await click(button('检查更新'));
+  expect(container.querySelector('.plugin-repository-candidate .plugin-card-icon img')?.getAttribute('src')).toBe(replacement);
+});
+
 it('retains the cached list and throttles repeated automatic checks after failure', async () => {
   saved = [snapshot];
   api.request.mockImplementation(async (command: string) => {

@@ -1,6 +1,6 @@
 {
   "name": "qtools-plugin",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "description": "Qtools plugin scaffolding, Node backend validation and deterministic packaging",
   "type": "module",
   "bin": {
@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "semver": "^7.7.4",
-    "@qtools/plugin-sdk": "0.8.2"
+    "@qtools/plugin-sdk": "0.8.3"
   },
   "engines": {
     "node": ">=20"
