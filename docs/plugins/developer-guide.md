@@ -78,15 +78,16 @@ React/Vue 项目先在项目目录执行 `npm install`、`npm run dev`，保持�
 
 ### CLI 与 AI agent
 
-先在开发者中心运行项目，再让终端或 AI agent 连接同一个真实宿主会话：
+先在开发者中心运行项目，再从插件根目录连接同一个真实宿主会话。参见 [Agent 自动化调试教程](../../skills/qtools-plugin-dev/references/automated-debugging.md)。
 
 ```powershell
-qtools-plugin session status --project . --json
-qtools-plugin session run main --project . --text "示例输入" --json
-qtools-plugin session logs --project . --json
-qtools-plugin session inspect --project . --json
-qtools-plugin session screenshot --project . --out artifacts/plugin.png --json
-qtools-plugin session stop --project . --json
+$projectRoot = (Resolve-Path .).Path
+qtools-plugin session status --project "$projectRoot" --json
+qtools-plugin session run main --project "$projectRoot" --text "示例输入" --json
+qtools-plugin session logs --project "$projectRoot" --json
+qtools-plugin session inspect --project "$projectRoot" --json
+qtools-plugin session screenshot --project "$projectRoot" --out artifacts/plugin.png --json
+qtools-plugin session stop --project "$projectRoot" --json
 ```
 
 `project.loaded` 表示真实宿主已校验并挂载项目，插件握手后报告 `view.ready` 或 `runtime.ready`。截图和有限 UI 操作必须绑定当前 generation，旧目标会被拒绝。Node-only 插件不提供 UI 截图。`--json` 输出机器可读结果，诊断写入标准错误。
@@ -350,10 +351,12 @@ Node 与混合模板的源码后台验收使用 `node scripts/verify-developer-b
 桌面联调优先使用「设置 → 开发者」新建或导入项目并在当前宿主运行。AI agent 可在插件运行时执行：
 
 ```powershell
-npm run plugin -- session status --project .
-npm run plugin -- session run main --project . --text "测试输入"
-npm run plugin -- session logs --project . --follow
-npm run plugin -- session screenshot --project . --out .qtools/dev/current.png
+# 在 Qtools 仓库根目录执行，按实际位置替换插件路径
+$projectRoot = (Resolve-Path ../my-plugin).Path
+npm run plugin -- session status --project "$projectRoot"
+npm run plugin -- session run main --project "$projectRoot" --text "测试输入"
+npm run plugin -- session logs --project "$projectRoot" --follow
+npm run plugin -- session screenshot --project "$projectRoot" --out .qtools/dev/current.png
 ```
 
 CLI 可查看状态和日志、触发命令、检查界面、执行限定的 CSS 目标操作并保存当前界面截图。真实 API、文件、网络和 Node 行为以宿主实际实现为准；截图与日志只应保存必要内容，不要记录用户数据正文、凭据或完整环境变量。开发交付应包含源码、README、归档位置、SHA-256、最低版本、能力说明、已执行验证和准确的未验证范围。

@@ -91,3 +91,16 @@ Qtools 按文件名和路径匹配，不检索文件内容。未安装 Everythin
 - **本地数据** 包括设置、快捷入口、使用记录和插件数据。启动器记录入口的使用次数和时间，不保存原始搜索词。
 
 > **只安装你信任的插件。** 插件后台可以用当前 Windows 账户的权限读写文件、访问网络或启动其他程序。能力声明不会限制这些操作，调用记录也无法覆盖所有后台行为。
+
+### 让 Agent 帮你做插件
+
+把下面这段话发给支持本地技能的 Agent，即可让它安装 [Qtools 插件开发技能](skills/qtools-plugin-dev/SKILL.md)。
+
+```text
+请从 https://gitee.com/luoyu318/qtools.git 获取 Qtools 源码，
+将 skills/qtools-plugin-dev 整个目录安装到你的用户技能目录。
+如果已有同名技能，请先保留原有副本和自定义文件。
+安装后检查 SKILL.md、references 和 assets/tooling 是否齐全，并告诉我安装位置。
+```
+
+安装后可以直接说「使用 qtools-plugin-dev 帮我做一个文本去重插件，保留原来的行序，打包成 .qplugin」。也可以按[手动安装步骤](docs/development.md#安装插件开发技能)自行配置。

@@ -53,7 +53,7 @@ Get-FileHash -Algorithm SHA256 "$projectRoot/dev.example.my-plugin-0.1.0.qplugin
 
 静态 UI 的 `development.entry` 通常为 `src/index.html`；保存源码后宿主重载并重新激活当前命令和测试输入。清单和后台变更也会重建会话；激活处理器应考虑重复执行的副作用。React/Vue 项目先执行 `npm install`、`npm run dev`，保持开发服务终端运行，再导入、运行。模板使用 Vite 7，开发机需 Node 20.19+ 或 22.12+；默认回环地址为 `http://127.0.0.1:5173/`。修改端口时同时更新 manifest 的开发入口与 Vite server/HMR 配置。HMR 通常保留会话和编辑状态。
 
-AI agent 使用 `qtools-plugin session status --project . --json` 读取当前会话，再调用 run/logs/inspect/action/screenshot。`qtools-plugin dev . --host --watch --json` 也只连接已有活动会话，由源码宿主负责监听；没有会话时先在开发者中心运行项目。它不会启动其他宿主。旧快照会话的 watch 仍构建并加载成功快照，失败时保留上一成功代次，且不自动运行命令。普通 `dev` 为浏览器 mock 预览，不能证明真实宿主 API 或 Node 生命周期。
+按 [自动化调试教程](automated-debugging.md) 将 `$projectRoot` 设为插件目录的绝对路径。AI agent 使用 `qtools-plugin session status --project "$projectRoot" --json` 读取当前会话，再调用 run/logs/inspect/action/screenshot。`qtools-plugin dev . --host --watch --json` 也只连接已有活动会话，由源码宿主负责监听；没有会话时先在开发者中心运行项目。它不会启动其他宿主。旧快照会话的 watch 仍构建并加载成功快照，失败时保留上一成功代次，且不自动运行命令。普通 `dev` 为浏览器 mock 预览，不能证明真实宿主 API 或 Node 生命周期。
 
 ### 同 ID 开发项目
 

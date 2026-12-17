@@ -19,6 +19,8 @@ metadata:
 
 ## 实施
 
+调试或复现问题时，先读 [Agent 自动化调试教程](references/automated-debugging.md)。用插件目录的绝对路径连接真实宿主，先检查项目和控件，再执行操作。修改前后用相同输入复测，并核对截图、日志和业务结果。
+
 - UI 使用生成的普通 SDK 脚本，或经构建器处理的 `@qtools/plugin-sdk/browser`。只创建一个客户端，先订阅事件、注册状态适配器，再等待激活；UI 不直接访问 Node、Tauri 或父页面 DOM。
 - Node 使用 `@qtools/plugin-sdk/node`，通过 `qtools.backend.handle` 注册方法，UI 用 `qtools.backend.invoke` 调用。Node 可以使用当前系统用户有权访问的文件、网络、npm、原生模块和子进程；关闭 UI 不会停止后台，停止时用 `lifecycle.onStop` 清理资源。详见 [运行边界与 API](references/host-apis.md)。
 - Qtools 0.8.0 新增持久 Node 动态搜索提供者、命令模式补全、v3 无界面命令、用户命令快捷键、后台事件/流和只读存储/系统信息。先核对宿主实现和 `capabilities()`，精确合同见 [当前源码新增能力](references/host-apis.md#当前源码新增能力)。命令入口由 `contributes.commands` 声明，运行时注册只绑定处理器；动态搜索提供者可返回纯文本补全候选，供命令模式回填。不要自行模拟选区读取/粘贴或修改宿主搜索框。

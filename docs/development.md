@@ -1,8 +1,27 @@
 # Qtools 开发指南
 
-[返回 Qtools 首页](../README.md) · [创建插件](#创建插件) · [运行桌面端](#运行桌面端)
+[返回 Qtools 首页](../README.md) · [安装插件开发技能](#安装插件开发技能) · [创建插件](#创建插件) · [运行桌面端](#运行桌面端)
+
+## 安装插件开发技能
+
+`qtools-plugin-dev` 安装在 Agent 的技能目录中。它包含插件开发指南、接口类型、清单 Schema 和本地 SDK/CLI 工具包。Qtools 的「插件管理」只用于安装打包好的 `.qplugin`。
+
+以 Windows 上的 Codex 为例，下载并解压 Qtools 源码，或用 Git 克隆仓库。在仓库根目录打开 PowerShell，运行以下命令。
+
+```powershell
+$skills = Join-Path $HOME '.agents/skills'
+$target = Join-Path $skills 'qtools-plugin-dev'
+if (Test-Path -LiteralPath $target) { throw "技能目录已存在，请先备份并移走原目录：$target" }
+New-Item -ItemType Directory -Path $skills -Force | Out-Null
+Copy-Item -LiteralPath './skills/qtools-plugin-dev' -Destination $target -Recurse -ErrorAction Stop
+Get-ChildItem -LiteralPath $target
+```
+
+确认目录中有 `SKILL.md`、`references/` 和 `assets/tooling/`。其他 Agent 请将 `$skills` 改为对应的技能目录。重新打开会话，输入「使用 qtools-plugin-dev 列出可用的插件模板」验证技能是否加载。
 
 ## 创建插件
+
+按 [Agent 自动化调试教程](../skills/qtools-plugin-dev/references/automated-debugging.md) 连接桌面端，用静态 UI 示例练习填写、点击、截图、查看日志和修改后复测。
 
 在 **设置 → 开发者** 新建或导入项目，点击 **运行插件** 即可在 Qtools 中调试。支持静态 UI、React、Vue、UI 与 Node 混合插件，以及无界面 Node 后台。
 
