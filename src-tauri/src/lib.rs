@@ -1,6 +1,7 @@
 mod desktop;
 mod dev;
 mod everything;
+mod install_drop;
 mod model;
 mod platform;
 mod plugin;
@@ -3661,6 +3662,7 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            install_drop::setup(app.handle());
             #[cfg(debug_assertions)]
             eprintln!("Qtools startup: restoring persistent backends");
             // Restore enabled persistent backends after the application state,
@@ -3905,6 +3907,7 @@ pub fn run() {
             resize_main,
             frontend_ready,
             open_settings,
+            install_drop::take_install_drop,
             quit,
             quit_flushed
         ])

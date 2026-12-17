@@ -7,6 +7,7 @@ import { SettingsView } from './Settings';
 import type { Bootstrap, Entry, InspectedPlugin, PluginDescriptor, ShortcutDropItem, ShortcutDropResult } from '../types';
 
 const api = vi.hoisted(() => ({
+  label: '',
   desktop: true,
   request: vi.fn(),
   subscribe: vi.fn(),
@@ -28,7 +29,7 @@ vi.mock('../services/api', () => ({
 }));
 vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ onDragDropEvent: api.listen }) }));
 vi.mock('@tauri-apps/api/window', () => ({
-  getCurrentWindow: () => ({ close: api.close, startDragging: api.startDragging, isMaximized: api.isMaximized, toggleMaximize: api.toggleMaximize, onResized: api.onResized }),
+  getCurrentWindow: () => ({ label: api.label, close: api.close, startDragging: api.startDragging, isMaximized: api.isMaximized, toggleMaximize: api.toggleMaximize, onResized: api.onResized }),
 }));
 
 const bootstrap: Bootstrap = {
@@ -350,6 +351,7 @@ describe('Settings shortcut drag integration', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('devicePixelRatio', 2);
     api.desktop = true;
+    api.label = '';
     stylesheet = undefined;
     api.request.mockReset(); api.subscribe.mockReset(); api.listen.mockReset();
     api.close.mockReset().mockResolvedValue(undefined);
@@ -475,6 +477,40 @@ describe('Settings shortcut drag integration', () => {
     expect(api.close).not.toHaveBeenCalled();
     await escape();
     expect(api.close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['startup', 'open'])('reviews a panel drop once with settings %s and waits for confirmation', async timing => {
+    api.label = 'settings';
+    const path = 'C:\\Tools\\clock.qplugin';
+    let pending: string | null = timing === 'startup' ? path : null;
+    api.request.mockImplementation(async (command: string) => {
+      if (command === 'take_install_drop') {
+        const current = pending;
+        pending = null;
+        return current;
+      }
+      if (command === 'list_plugin_sources') return {};
+      if (command === 'inspect_plugin') return {
+        manifest: { manifestVersion: 3, id: 'dev.clock', name: 'Clock', version: '1.0.0', engines: { qtools: '*' },
+          entry: 'index.html', contributes: { commands: [] }, permissions: [], capabilities: [] },
+        packageHash: 'preview-package', compressedBytes: 7, unpackedBytes: 7,
+      };
+      return [];
+    });
+    await render();
+    const ready = api.subscribe.mock.calls.find(([event]) => event === 'install-drop-ready')![1];
+    if (timing === 'open') {
+      expect(container.querySelector('.plugin-review')).toBeNull();
+      pending = path;
+    }
+    await act(async () => { await ready(); await ready(); });
+    expect(container.querySelector('.plugin-review')?.textContent).toContain('Clock');
+    expect(api.request).toHaveBeenCalledWith('inspect_plugin', { packagePath: path });
+    pending = 'C:\\Tools\\other.qplugin';
+    await act(async () => { await ready(); });
+    expect(api.request.mock.calls.filter(([cmd]) => cmd === 'inspect_plugin')).toHaveLength(1);
+    await escape();
+    expect(api.request.mock.calls.some(([cmd]) => cmd === 'install_plugin')).toBe(false);
   });
 
   it('uses Escape to close the plugin preview and preserves the repository page before closing Settings', async () => {

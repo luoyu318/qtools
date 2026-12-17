@@ -220,7 +220,10 @@ function PluginAccessPanel({ plugin, notify, section }: { plugin: PluginDescript
   </>;
 }
 
-export function PluginManager({ notify, onBack, onDetailChange, onModalChange }: { notify: (message: string) => void; onBack?: () => void; onDetailChange?: (open: boolean) => void; onModalChange?: (open: boolean) => void }) {
+export function PluginManager({ notify, onBack, onDetailChange, onModalChange, installDrop, onDropConsumed }: {
+  notify: (message: string) => void; onBack?: () => void; onDetailChange?: (open: boolean) => void; onModalChange?: (open: boolean) => void;
+  installDrop?: { path: string } | null; onDropConsumed?: (value: null) => void;
+}) {
   const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
   const [inspected, setInspected] = useState<InspectedPlugin | null>(null);
   const [packageBase64, setPackageBase64] = useState('');
@@ -432,6 +435,20 @@ export function PluginManager({ notify, onBack, onDetailChange, onModalChange }:
     } finally { if (inspectionGeneration.current === generation) setBusy(false); }
   };
   inspectDroppedPackage.current = path => { void inspect(undefined, packageInputRef.current ?? undefined, path); };
+  useEffect(() => {
+    if (!installDrop) return;
+    let disposed = false;
+    queueMicrotask(() => {
+      if (disposed) return;
+      onDropConsumed?.(null);
+      if (inspectionActive.current || dragState.current.busy || dragState.current.previewOpen) {
+        notify('请先完成当前插件操作，再拖入新的插件包。');
+        return;
+      }
+      inspectDroppedPackage.current(installDrop.path);
+    });
+    return () => { disposed = true; };
+  }, [installDrop, onDropConsumed, notify]);
 
   const inspectRepository = (result: RepositoryInspection, returnFocus?: HTMLElement) => {
     if (inspectionActive.current) return;

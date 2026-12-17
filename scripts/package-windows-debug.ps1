@@ -49,7 +49,14 @@ try {
     Pop-Location
 }
 
-$exe = Join-Path $root 'src-tauri/target/debug/qtools.exe'
+$targetDirectory = Join-Path $root 'src-tauri/target'
+if ($env:CARGO_TARGET_DIR) {
+    $targetDirectory = $env:CARGO_TARGET_DIR
+    if (-not [IO.Path]::IsPathRooted($targetDirectory)) {
+        $targetDirectory = Join-Path $root $targetDirectory
+    }
+}
+$exe = Join-Path $targetDirectory 'debug/qtools.exe'
 $resources = @(
     @{ source = $exe; target = 'qtools.exe' },
     @{ source = (Join-Path $root 'src-tauri/vendor/everything-sdk/Everything64.dll'); target = 'Everything64.dll' },
@@ -126,7 +133,7 @@ Qtools $version 插件开发与窗口调试测试版
 4. 在独立窗内按 Ctrl+Alt+Shift+F12 恢复宿主标题栏，再点“使用自绘标题栏”切回。
 5. 插件 manifest.json 的 window.frame 可选择 host 或 custom；省略配置默认使用宿主标题栏。
 桌面时钟与托盘测试
-1. 在“设置 → 插件”安装 examples/desktop-clock/desktop-clock.qplugin，启用后搜索“桌面时钟”。
+1. 在资源管理器中拖动 examples/desktop-clock/desktop-clock.qplugin，移到右下角 Qtools 提示条内松手，在安装预览中确认安装。也可从“设置 → 插件管理”手动安装。启用后搜索“桌面时钟”。
 2. 时钟直接在圆形独立窗口中打开。拖动表盘移动窗口，用滑块调整整窗不透明度，检查四角能否点击下方应用。
 3. 点击“隐藏到托盘”，再点击时钟托盘图标或重新搜索。需要恢复窗口操作时，在 Qtools 托盘的“运行中的插件”中选择“恢复可操作窗口”。
 

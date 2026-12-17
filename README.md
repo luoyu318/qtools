@@ -15,12 +15,12 @@
 
 ## 下载
 
-**Windows x64 · v0.9.0**　[更新说明](docs/releases/v0.9.0.md) · [发行页与 SHA-256 校验值](https://gitee.com/luoyu318/qtools/releases/tag/v0.9.0)
+**Windows x64 · v0.9.1**　[更新说明](docs/releases/v0.9.1.md) · [发行页与 SHA-256 校验值](https://gitee.com/luoyu318/qtools/releases/tag/v0.9.1)
 
 | 下载 | 启动方式 |
 | --- | --- |
-| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.9.0/Qtools_0.9.0_x64-setup.exe) | 双击安装包，按提示完成安装。 |
-| [便携版 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.9.0/Qtools-0.9.0-portable-win-x64.zip) | 完整解压到可写目录，运行 `qtools.exe`。数据保存在同目录的 `data/` 中。 |
+| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.9.1/Qtools_0.9.1_x64-setup.exe) | 双击安装包，按提示完成安装。 |
+| [便携版 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.9.1/Qtools-0.9.1-portable-win-x64.zip) | 完整解压到可写目录，运行 `qtools.exe`。数据保存在同目录的 `data/` 中。 |
 
 运行需要 WebView2。两个版本都内置插件运行环境，截图中的插件可[按需安装](#插件扩展)。
 
@@ -70,7 +70,9 @@ Qtools 按文件名和路径匹配，不检索文件内容。未安装 Everythin
 
 ![设置中的插件管理与仓库订阅页面，列出可查看并安装的局域网传输、Base64 工具和 JSON 工具](docs/assets/readme/repository-install.png)
 
-也可以从[插件发行页](https://gitee.com/luoyu318/qtools-plugins/releases)下载 `.qplugin`，直接拖入插件管理页，或点击 **安装本地插件**。安装包无需解压。
+从[插件发行页](https://gitee.com/luoyu318/qtools-plugins/releases)下载 `.qplugin` 后，无需解压。保持 Qtools 运行，在资源管理器里拖动一个插件包，移到屏幕右下角的 **Qtools 安装面板** 上松手。核对插件信息后，点击 **安装插件**。
+
+也可以把插件包直接拖入插件管理页，或点击 **安装本地插件** 选择文件。
 
 ### 查找命令
 

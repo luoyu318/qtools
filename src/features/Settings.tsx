@@ -5,7 +5,7 @@ import { AppIcon } from '../components/AppIcon';
 import { BrandLogo } from '../components/BrandLogo';
 import { GiteeIcon } from '../components/GiteeIcon';
 import { WindowControls } from '../components/WindowControls';
-import { desktop, errorText, request } from '../services/api';
+import { desktop, errorText, request, subscribe } from '../services/api';
 import { useEvent } from '../hooks';
 import { PluginManager } from './PluginManager';
 import { ShortcutDropPanel } from './ShortcutDropPanel';
@@ -37,6 +37,7 @@ export function SettingsView({ bootstrap, notify, onBack }: {
   const [page, setPage] = useState<Page>('general');
   const [pluginDetailOpen, setPluginDetailOpen] = useState(false);
   const [pluginModalOpen, setPluginModalOpen] = useState(false);
+  const [installDrop, setInstallDrop] = useState<{ path: string } | null>(null);
   const [preferences, setPreferences] = useState(bootstrap.preferences);
   const [fileSearchStatus, setFileSearchStatus] = useState<FileSearchStatus | null>(null);
   const [accentDraft, setAccentDraft] = useState(bootstrap.preferences.accentColor);
@@ -152,6 +153,34 @@ export function SettingsView({ bootstrap, notify, onBack }: {
   const filtered = entries.filter(entry => [entry.title, ...entry.aliases].some(text => text.toLowerCase().includes(filter.toLowerCase())));
   const hasOtherModal = Boolean(editing || shortcut || confirmClear);
   const hasModal = hasOtherModal || dropModalOpen;
+  const receiveDrop = useRef<(path: string) => void>(() => {});
+  receiveDrop.current = path => {
+    if (hasModal || pluginModalOpen || recording || busy || installDrop) {
+      notify('请先完成当前操作，再拖入插件包。');
+      return;
+    }
+    setPage('plugins');
+    setInstallDrop({ path });
+  };
+  useEffect(() => {
+    if (!desktop || getCurrentWindow().label !== 'settings') return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    const drain = async () => {
+      if (disposed) return;
+      try {
+        const path = await request<string | null>('take_install_drop');
+        if (!disposed && path) receiveDrop.current(path);
+      } catch (error) { if (!disposed) notify(errorText(error)); }
+    };
+    // Listen before draining so a drop during settings startup can't be lost.
+    void subscribe('install-drop-ready', drain).then(unlisten => {
+      if (disposed) { unlisten(); return; }
+      stop = unlisten;
+      void drain();
+    }).catch(error => { if (!disposed) notify(errorText(error)); });
+    return () => { disposed = true; stop?.(); };
+  }, [notify]);
   const handleWindowDragMouseDown = (event: React.MouseEvent) => {
     if (!desktop || event.button !== 0) return;
     const target = event.target;
@@ -259,7 +288,8 @@ export function SettingsView({ bootstrap, notify, onBack }: {
         <div className="entry-list">{entries.filter(entry => entry.source === 'custom').map(entry => <div className="entry-row" key={entry.id} data-entry-id={entry.id}><AppIcon entry={entry} /><div className="entry-copy"><strong>{entry.title}</strong><span title={entry.subtitle}>{entry.subtitle}</span></div><button className="text-button" onClick={() => { setShortcut({ id: entry.id, title: entry.title, kind: entry.kind as ShortcutInput['kind'], target: entry.target.type === 'url' ? entry.target.url : entry.target.type === 'shell' ? entry.target.path : '', aliases: entry.aliases }); setShortcutAliases(entry.aliases.join(', ')); }}>编辑</button><button className="icon-button" aria-label={`删除${entry.title}`} onClick={() => void request('delete_shortcut', { id: entry.id }).then(loadEntries).catch(error => notify(errorText(error)))}><Trash2 size={15} /></button></div>)}</div>
         {!entries.some(entry => entry.source === 'custom') && <div className="empty-state settings-empty"><Folder size={30} /><strong>把常用入口放进搜索框</strong><span>添加文件夹、便携程序、文件或网址。</span></div>}
       </>}
-      {page === 'plugins' && <PluginManager notify={notify} onBack={onBack} onDetailChange={setPluginDetailOpen} onModalChange={setPluginModalOpen} />}
+      {page === 'plugins' && <PluginManager notify={notify} onBack={onBack} onDetailChange={setPluginDetailOpen} onModalChange={setPluginModalOpen}
+        installDrop={installDrop} onDropConsumed={setInstallDrop} />}
       {page === 'developer' && <DeveloperWorkspace notify={notify} />}
       {page === 'about' && <>
         <div className="about-brand"><BrandLogo large /><h2>Qtools</h2><span>版本 {bootstrap.version}</span><p>想到，即可到达。</p></div>
