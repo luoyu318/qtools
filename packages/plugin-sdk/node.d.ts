@@ -57,6 +57,8 @@ export interface NodeQtools {
   readonly runtime: NodeRuntime;
   ready(options?: RequestOptions): Promise<NodeActivation | null>;
   request<T = unknown>(method: string, params?: object, options?: RequestOptions): Promise<T>;
+  tray: Qtools['tray'];
+  window: { show(params: {commandId: string}): Promise<unknown> };
   capabilities(options?: RequestOptions): Promise<Capabilities>;
   on: Qtools['on'];
   backend: {

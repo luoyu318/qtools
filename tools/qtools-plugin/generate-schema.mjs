@@ -71,6 +71,28 @@ v3.properties.backend = { $ref: '#/$defs/packagePath', pattern: '\\.(?:mjs|cjs|j
 v3.properties.lifecycle = { enum: ['on-demand', 'persistent'], default: 'on-demand' };
 v3.properties.engines.properties.node = { type: 'string', minLength: 1, maxLength: 128 };
 v3.properties.capabilities = { type: 'array', maxItems: 128, items: { type: 'object', additionalProperties: false, required: ['id', 'reason'], properties: { id: { type: 'string', pattern: '^[a-zA-Z][a-zA-Z0-9._-]{0,95}$' }, reason: { type: 'string', minLength: 1, maxLength: 200 } } } };
+const openMode = { enum: ['embedded','detached'] };
+v3.$defs.command.properties.openMode = openMode;
+Object.assign(v3.properties.window.properties, {
+  openMode, closeBehavior: {enum:['close','hideToTray']}, opacity:{type:'number',minimum:0,maximum:1},
+  backdrop:{enum:['none','blur','acrylic','mica']},
+  shape:{ type:'object', required:['type'], properties:{
+    type:{enum:['rect','roundedRect','ellipse','polygon']}, unit:{enum:['px','ratio']},
+    radius:{type:'number',minimum:0}, points:{ type:'array',minItems:3,maxItems:512,
+      items:{type:'object',required:['x','y'],properties:{x:{type:'number',minimum:0},y:{type:'number',minimum:0}}} }
+  } }
+});
+const action = {type:'object',required:['type'],properties:{ type:{enum:['show','command','event']},id:{type:'string'},commandId:{type:'string'} }};
+v3.properties.tray = { type:'object',additionalProperties:false,properties:{
+  icon:{$ref:'#/$defs/packagePath'}, tooltip:{type:'string',maxLength:128}, click:action, doubleClick:action,
+  menu:{type:'array',maxItems:64,items:{oneOf:[{type:'object',required:['type'],properties:{type:{const:'separator'}}},
+    {...action,required:['type','id','label'],properties:{...action.properties,label:{type:'string'},enabled:{type:'boolean'},checked:{type:'boolean'}}}]}}
+}};
+const menuTypes = v3.properties.tray.properties.menu.items.oneOf;
+menuTypes.push({type:'object',required:['type','id','label','items'],properties:{
+  type:{const:'submenu'},id:{type:'string'},label:{type:'string'},enabled:{type:'boolean'},
+  items:{type:'array',minItems:1,maxItems:63,items:{oneOf:menuTypes.slice()}}
+}});
 v3.properties.resources = { type: 'array', maxItems: 64, uniqueItems: true, items: { $ref: '#/$defs/packagePath' } };
 v3.properties.contributes.properties.commands.minItems = 0;
 v3.properties.contributes.properties.searchProviders = { type: 'array', maxItems: 8, items: { $ref: '#/$defs/searchProvider' } };

@@ -276,6 +276,7 @@ async function receive(message) {
       }
       break;
     }
+    case 'tray': publish('tray.event', message.event); break;
     case 'activate':
       if (!message.activation || typeof message.activation !== 'object') throw error('E_INVALID_PARAMS', 'Activation missing.');
       activationQueue = activationQueue.then(async () => {

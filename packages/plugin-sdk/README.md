@@ -1,6 +1,6 @@
 # @qtools/plugin-sdk
 
-Qtools 插件 SDK 0.8.3。窗口与原生文件拖放能力需要 Qtools 0.4.2；原有方法保持兼容。浏览器普通脚本使用 `runtime.js` 与 `QtoolsPlugin.createQtools()`；打包器使用 `import { createQtools } from '@qtools/plugin-sdk/browser'`。Node 后台使用 `import { qtools } from '@qtools/plugin-sdk/node'` 或 CommonJS 的 `require('@qtools/plugin-sdk/node')`。
+Qtools 插件 SDK 0.9.0。窗口与原生文件拖放能力需要 Qtools 0.4.2；原有方法保持兼容。浏览器普通脚本使用 `runtime.js` 与 `QtoolsPlugin.createQtools()`；打包器使用 `import { createQtools } from '@qtools/plugin-sdk/browser'`。Node 后台使用 `import { qtools } from '@qtools/plugin-sdk/node'` 或 CommonJS 的 `require('@qtools/plugin-sdk/node')`。
 
 普通 `<script>` 中使用异步函数等待激活：
 
@@ -39,7 +39,18 @@ UI 的 `qtools.network.request/upload/download` 可通过 `credentialId` 使用�
 
 当前开发宿主新增 `storage.keys/has/getMany/getUsage` 和 `system.getTheme/getPaths/getInstalledApps`，UI/Node 共用只读合同；分页、配额、空值区别、标准目录及应用索引过滤边界见[只读存储与系统信息](../../docs/plugins/storage-system.md)。旧宿主通过 `capabilities().methods` 检测支持情况。
 
-插件可在 manifest v2/v3 的 `window.frame` 选择 `host` 或 `custom`，默认使用宿主标题栏。`custom` 只影响独立窗口，插件页面铺满客户区，自行绘制标题栏与缩放边缘；嵌入主窗口时保留宿主返回、调试和独立窗口入口。独立窗口内按 `Ctrl+Alt+Shift+F12` 可恢复宿主标题栏，再点击「使用自绘标题栏」切回；插件根据有效 `frame` 更新界面。启动失败时会自动恢复宿主标题栏，错误页只提供宿主窗口控件，不提供切回自绘模式的入口。窗口尺寸、最小最大尺寸、透明背景、阴影与位置策略见 `PluginWindowOptions`。透明背景允许 CSS 圆角和视觉异形，原生命中区域仍为矩形。
+插件可在 manifest v2/v3 的 `window.frame` 选择 `host` 或 `custom`，默认使用宿主标题栏。`custom` 只影响独立窗口，插件页面铺满客户区，自行绘制标题栏与缩放边缘；嵌入主窗口时保留宿主返回、调试和独立窗口入口。独立窗口内按 `Ctrl+Alt+Shift+F12` 可恢复宿主标题栏，再点击「使用自绘标题栏」切回；插件根据有效 `frame` 更新界面。启动失败时会自动恢复宿主标题栏，错误页只提供宿主窗口控件，不提供切回自绘模式的入口。窗口尺寸、最小最大尺寸、透明背景、阴影与位置策略见 `PluginWindowOptions`。CSS 圆角只改变视觉。需要点击四角时使用原生裁剪。
+
+### 独立启动、托盘与悬浮窗
+
+以下能力适用于包含本次改动的开发宿主。旧版严格校验清单字段，发布前按实际支持的发行版填写 `engines.qtools`。CLI 校验和打包使用 `--host-version` 指定目标版本。仅版本号相同不能证明开发能力已发布。运行时检查 `(await qtools.capabilities()).methods`，并确保页面加载的是随新版工具提供的 SDK。
+
+- v3 的 `window.openMode` 和界面命令的 `openMode` 支持 `detached` 和 `embedded`。未声明时默认内嵌。插件详情页可以覆盖打开和关闭偏好。内嵌页调用 `qtools.window.detach()` 触发状态迁移。
+- 使用 `window.closeBehavior: "hideToTray"` 时声明顶层 `tray`。推荐设置 `click: {type:"show",commandId:"main"}`。关闭隐藏保留 WebView，重要后台任务放到 Node。使用 `window.onCloseRequested` 返回 `default`、`close`、`hide` 或 `cancel`，5 秒内完成回复。
+- UI 和 Node 共用 `qtools.tray.create/update/getState/remove/onEvent`。每个运行身份一个图标，菜单动作选 `show`、`command`、`event`。混合插件优先由 Node 处理事件。Node 调用 `qtools.window.show({commandId:"main"})` 唤起本插件界面。
+- 自绘独立窗可用 `window.setShape({shape:{type:"ellipse"}})`、`window.setOpacity({opacity:0.8})`、`window.setBackdrop({backdrop:"acrylic"})`。整体不透明度影响文字。0 会开启全窗穿透。普通穿透使用 `window.setHitTest({mode:"passthrough"})`，还原传 `normal`。先确认 Qtools 托盘的「运行中的插件」可恢复窗口。
+- Windows 自绘独立窗使用 `window.setHitTest({mode:"regions", regions:[{type:"ellipse",unit:"ratio",x:0.25,y:0.25,width:0.5,height:0.5}]})` 只保留中心椭圆可交互。先检查 `(await qtools.window.getState()).supportsRegions`。按光标位置更新穿透，快速越界可能存在延迟。未通过目标设备验证前不要依赖该模式。
+- 自动化验证要分别覆盖冷启动、重复激活、取消关闭、关闭隐藏、原会话恢复、退出后图标回收。桌面合成、真实点击、滚轮和多屏缩放需要原生桌面验证，页面截图无法单独证明。
 
 `window.shadow` 在 `host` 模式默认 `true`，在 `custom` 模式默认 `false`，清单显式值优先。阴影由操作系统绘制，宿主外框继续铺满客户区，无需通过页面外边距预留阴影空间。`window.transparent` 的默认值仍为 `host: true`、`custom: false`。
 

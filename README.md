@@ -15,12 +15,12 @@
 
 ## 下载
 
-**Windows x64 · v0.8.3**　[更新说明](docs/releases/v0.8.3.md) · [发行页与 SHA-256 校验值](https://gitee.com/luoyu318/qtools/releases/tag/v0.8.3)
+**Windows x64 · v0.9.0**　[更新说明](docs/releases/v0.9.0.md) · [发行页与 SHA-256 校验值](https://gitee.com/luoyu318/qtools/releases/tag/v0.9.0)
 
 | 下载 | 启动方式 |
 | --- | --- |
-| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.8.3/Qtools_0.8.3_x64-setup.exe) | 双击安装包，按提示完成安装。 |
-| [便携版 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.8.3/Qtools-0.8.3-portable-win-x64.zip) | 完整解压到可写目录，运行 `qtools.exe`。数据保存在同目录的 `data/` 中。 |
+| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.9.0/Qtools_0.9.0_x64-setup.exe) | 双击安装包，按提示完成安装。 |
+| [便携版 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.9.0/Qtools-0.9.0-portable-win-x64.zip) | 完整解压到可写目录，运行 `qtools.exe`。数据保存在同目录的 `data/` 中。 |
 
 运行需要 WebView2。两个版本都内置插件运行环境，截图中的插件可[按需安装](#插件扩展)。
 
@@ -88,6 +88,7 @@ Qtools 按文件名和路径匹配，不检索文件内容。未安装 Everythin
 
 - **仓库订阅** 支持公开的 Gitee 和 GitHub 仓库。点击 **检查更新** 查看新版并手动确认安装。停止订阅会保留已安装的插件。
 - **插件管理** 可以查看插件声明的能力和运行状态，也可以停止或重启后台。部分插件关闭窗口后仍会在后台运行。
+- 插件可以默认以独立窗口启动，也可以使用透明或半透明背景、自定义窗口形状和插件托盘图标。详情见[插件开发指南](docs/plugins/developer-guide.md)。
 - **本地数据** 包括设置、快捷入口、使用记录和插件数据。启动器记录入口的使用次数和时间，不保存原始搜索词。
 
 > **只安装你信任的插件。** 插件后台可以用当前 Windows 账户的权限读写文件、访问网络或启动其他程序。能力声明不会限制这些操作，调用记录也无法覆盖所有后台行为。

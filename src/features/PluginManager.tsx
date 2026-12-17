@@ -13,6 +13,65 @@ import { pluginVersionOrder } from '../services/plugin-version';
 import type { InspectedPlugin, PluginDescriptor, PluginDiagnostic, RepositoryInspection } from '../types';
 import '../plugin-platform.css';
 
+type DesktopPrefs = { openMode?: string; closeBehavior?: string; commands?: Record<string, string> };
+interface DesktopStatus {
+  prefs: DesktopPrefs; tray: boolean;
+  windows: { command: string; visible: boolean; minimized: boolean; safe: boolean; hit: {mode: string} }[];
+}
+
+function DesktopPanel({ plugin, notify }: { plugin: PluginDescriptor; notify: (message: string) => void }) {
+  const [status, setStatus] = useState<DesktopStatus>();
+  const serial = useRef(0);
+  async function control(actionName: string, value: DesktopPrefs | null = null) {
+    const token = ++serial.current;
+    try {
+      const next = await request<DesktopStatus>('desktop_control', { pluginId: plugin.id, actionName, value });
+      if (token === serial.current && next?.prefs && Array.isArray(next.windows)) setStatus(next);
+    } catch (error) { if (actionName !== 'get') notify(errorText(error)); }
+  }
+  useEffect(() => {
+    const refresh = () => void control('get');
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [plugin.id]);
+  if (!status) return null;
+  const { prefs, windows, tray } = status;
+  const views = plugin.commands.filter(c => !c.mode || c.mode === 'view');
+  const save = (patch: DesktopPrefs) => void control('save', { ...prefs, ...patch });
+  const mode = (id?: string) => <select aria-label={id ? '打开方式 ' + id : '默认打开方式'}
+    value={(id ? prefs.commands?.[id] : prefs.openMode) ?? ''}
+    onChange={e => {
+      const value = e.target.value || undefined;
+      if (!id) return save({ openMode: value });
+      const commands = { ...prefs.commands };
+      if (value) commands[id] = value;
+      else delete commands[id];
+      save({ commands });
+    }}>
+    <option value="">{id ? '使用默认方式' : '跟随插件'}</option>
+    <option value="embedded">主搜索框</option><option value="detached">独立窗口</option>
+  </select>;
+  return <section><h3>窗口与托盘</h3>
+    {views.length > 0 && <>
+      <label className="plugin-detail-info-row">默认打开方式{mode()}</label>
+      {views.length > 1 && views.map(c => <label className="plugin-detail-info-row" key={c.id}>{c.title}{mode(c.id)}</label>)}
+      <label className="plugin-detail-info-row">关闭独立窗口时<select value={prefs.closeBehavior ?? ''}
+        onChange={e => save({ closeBehavior: e.target.value || undefined })}>
+        <option value="">跟随插件</option><option value="close">关闭窗口</option><option value="hideToTray">隐藏到托盘</option>
+      </select></label>
+    </>}
+    <p>专属托盘{tray ? '已启用' : '未启用'} · {windows.length ? windows.map(w => w.command + ' ' + (w.minimized ? '最小化' : !w.visible ? '已隐藏' : w.safe ? '安全布局' : w.hit.mode === 'passthrough' ? '鼠标穿透' : '已显示')).join('、') : '无独立窗口'}</p>
+    <div style={{display:'flex', gap:6, flexWrap:'wrap'}}>
+      {windows.length > 0 && [['show','显示'],['recover','恢复可操作窗口'],['resetLayout','恢复插件布局'],['close','强制关闭窗口']].map(([key,title]) =>
+        <button className="button small" key={key} onClick={() => void control(key)}>{title}</button>)}
+      <button className="button small" onClick={() => void control('exit')}>退出插件</button>
+      <button className="button small" onClick={() => void control('save', {})}>重置偏好</button>
+      <button className="button small" onClick={() => void control('get')}>刷新状态</button>
+    </div>
+  </section>;
+}
+
 function Toggle({ checked, onChange, label, disabled }: { checked: boolean; onChange: () => void; label: string; disabled?: boolean }) {
   return <button className="toggle" role="switch" aria-checked={checked} aria-label={label} onClick={onChange} disabled={disabled}><span /></button>;
 }
@@ -500,6 +559,7 @@ export function PluginManager({ notify, onBack, onDetailChange, onModalChange }:
           {sources[selectedPlugin.id] && <div className="plugin-update-detail"><strong>更新来源</strong><code>{sources[selectedPlugin.id]}</code><span>在「仓库订阅」中检查更新。停止订阅会保留此来源记录和已安装插件。</span></div>}
           <section><h3>插件信息</h3><div className="plugin-detail-info-row"><span>插件 ID</span><code>{selectedPlugin.id}</code></div><div className="plugin-detail-info-row"><span>版本</span><span>{selectedPlugin.version}</span></div><div className="plugin-detail-info-row"><span>发布者</span><span>{selectedPlugin.publisher || '未提供'}</span></div><div className="plugin-detail-info-row"><span>运行环境</span><span>{selectedPlugin.backend ? `Node 后台 · ${selectedPlugin.lifecycle === 'persistent' ? '常驻运行' : '按需启动'}` : '浏览器页面'}</span></div><div className="plugin-detail-info-row"><span>包 SHA-256</span><code>{selectedPlugin.packageHash}</code></div></section>
           {selectedPlugin.backend && <PluginRuntimePanel pluginId={selectedPlugin.id} enabled={selectedPlugin.enabled} onError={notify} />}
+          {desktop && <DesktopPanel key={selectedPlugin.id} plugin={selectedPlugin} notify={notify} />}
           <PluginCommandPanel key={selectedPlugin.id} plugin={selectedPlugin} disabled={busy} notify={notify} />
         </div>}
         {detailTab !== 'overview' && <PluginAccessPanel plugin={selectedPlugin} notify={notify} section={detailTab} />}

@@ -18,7 +18,7 @@ function option(name, fallback) {
   return args[index + 1];
 }
 if (args.includes('--help')) {
-  console.log('node scripts/verify-plugin-window-drop-desktop.cjs [--executable <qtools.exe>] [--output <artifacts-directory>] [--debug-port <port>] [--skip-native-input] [--capture-native-shadow]');
+  console.log('node scripts/verify-plugin-window-drop-desktop.cjs [--desktop-only] [--stress-visibility] [--probe-regions] [--executable <qtools.exe>] [--output <artifacts-directory>] [--debug-port <port>] [--skip-native-input] [--capture-native-shadow]');
   console.log('--skip-native-input runs real host SDK, window migration, controls and startup-failure recovery checks without native OLE drops or physical mouse gestures. Skipped checks and coverage limits are recorded; native file-drop and gesture acceptance is not claimed.');
   process.exit(0);
 }
@@ -615,6 +615,13 @@ function createProject(kind) {
   manifest.id = `dev.qtools.acceptance.window.${kind}`;
   manifest.name = `Window drop ${kind} acceptance`;
   manifest.contributes.commands[0].title = manifest.name;
+  if (kind === 'desktop') {
+    manifest.window.openMode = 'detached';
+    manifest.window.closeBehavior = 'hideToTray';
+    manifest.window.opacity = 0.85;
+    manifest.window.shape = {type:'roundedRect',radius:16};
+    manifest.tray = {tooltip:manifest.name, click:{type:'show',commandId:'main'}};
+  }
   if (kind === 'host') delete manifest.window;
   if (kind === 'tiny') Object.assign(manifest.window,{width:128,height:96,minWidth:64,minHeight:64,maxWidth:256,maxHeight:256});
   fs.writeFileSync(path.join(root, 'manifest.json'), `${JSON.stringify(manifest,null,2)}\n`);
@@ -649,6 +656,10 @@ async function main() {
   const hostProject=createProject('host'),customProject=createProject('custom'),files=skipNativeInput?null:makeFiles();
   environment={...process.env,QTOOLS_DATA_DIR:path.join(runRoot,'data'),QTOOLS_CACHE_DIR:path.join(runRoot,'cache'),LOCALAPPDATA:path.join(runRoot,'localappdata'),APPDATA:path.join(runRoot,'appdata'),TEMP:path.join(runRoot,'temp'),TMP:path.join(runRoot,'temp'),WEBVIEW2_USER_DATA_FOLDER:path.join(runRoot,'webview')};
   for(const key of ['QTOOLS_DATA_DIR','QTOOLS_CACHE_DIR','LOCALAPPDATA','APPDATA','TEMP','WEBVIEW2_USER_DATA_FOLDER'])fs.mkdirSync(environment[key],{recursive:true});
+  if (args.includes('--probe-regions')) {
+    assert(!skipNativeInput, 'A physical input probe cannot be combined with --skip-native-input');
+    result.probeRegions = true;
+  }
   await reserveDebuggerPort();
   environment.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=`--remote-debugging-port=${debugPort} --remote-debugging-address=127.0.0.1`;
   hostLog=fs.createWriteStream(path.join(artifacts,'host.log'));
@@ -668,6 +679,116 @@ async function main() {
       customProject.registration=await importProject(customProject.root,customProject.manifest);
       return {hostPid:host.pid,hostProject:hostProject.registration.id,customProject:customProject.registration.id};
     });
+    await step('direct independent launch, shape, opacity, tray, close and restore', async () => {
+      const example = createProject('desktop');
+      const project = await importProject(example.root, example.manifest);
+      await clickLabel(settings, '运行 ' + example.manifest.name);
+      owner = await pageMatching(t => t.url.includes('?pluginSession='));
+      await installObservations('Independent plugin did not become ready');
+      const state = await pluginEvaluate('qtools.window.getState()');
+      assert.equal(state.mode, 'detached');
+      assert.equal(state.opacity, 0.85);
+      assert.equal(state.shape.type, 'roundedRect');
+      assert.equal(await launcher.evaluate('!!document.querySelector(".plugin-view")'), false);
+      const session = await pluginEvaluate('qtools.activation.sessionId');
+      const tray = await pluginEvaluate('qtools.tray.getState()');
+      assert.equal(tray.config.tooltip, example.manifest.name);
+      await pluginEvaluate('qtools.tray.update({tooltip:"Running",menu:[{id:"tools",label:"Tools",type:"submenu",items:[{id:"pause",type:"event",checked:true,label:"Pause"}]}],revision:' + tray.revision + '})');
+      assert.equal(await pluginEvaluate('qtools.tray.update({revision:' + tray.revision + '}).then(()=>false,()=>true)'), true);
+      await pluginEvaluate('qtools.window.setShape({shape:{type:"ellipse"}})');
+      await pluginEvaluate('qtools.window.setOpacity({opacity:0.65})');
+      await pluginEvaluate('qtools.window.setHitTest({mode:"passthrough"})');
+      assert.equal((await pluginEvaluate('qtools.window.getState()')).hitTest.mode, 'passthrough');
+      await pluginEvaluate('qtools.window.setHitTest({mode:"normal"})');
+      await pluginEvaluate('qtools.window.setOpacity({opacity:0})');
+      assert.equal((await pluginEvaluate('qtools.window.getState()')).hitTest.mode, 'passthrough');
+      await pluginEvaluate('qtools.window.setOpacity({opacity:1})');
+      if (args.includes('--probe-regions')) {
+        const title = 'QtoolsProbe-' + crypto.randomUUID();
+        await pluginEvaluate('qtools.window.setTitle({title:' + quote(title) + '})');
+        await pluginEvaluate('qtools.window.setHitTest({mode:"regions",regions:[{type:"ellipse",unit:"ratio",x:0.4,y:0.4,width:0.2,height:0.2}]})');
+        execFileSync('powershell.exe', ['-NoProfile','-NonInteractive','-WindowStyle','Hidden','-File',
+          path.join(__dirname,'plugin-region-probe.ps1'),'-HostPid',String(host.pid),'-ExpectedExe',executable,'-WindowTitle',title],
+          {windowsHide:true, timeout:20000});
+        await pluginEvaluate('qtools.window.setHitTest({mode:"normal"})');
+        result.nativeRegions = 'Center hit the plugin, outside click, wheel and captured drag reached the second process';
+      }
+      for (const effect of ['blur','acrylic','none']) {
+        await pluginEvaluate('qtools.window.setBackdrop({backdrop:' + quote(effect) + '})');
+        assert.equal((await pluginEvaluate('qtools.window.getState()')).backdrop, effect);
+      }
+      await pluginEvaluate('window.offClose=qtools.window.onCloseRequested(() => {window.cancelled=true;return "cancel"});true');
+      await delay(120);
+      await pluginEvaluate('qtools.window.close()');
+      await waitFor(() => pluginEvaluate('window.cancelled'), 'close callback missing');
+      await pluginEvaluate('window.offClose(); true');
+      await delay(120);
+      assert.equal((await pluginEvaluate('qtools.window.getState()')).visible, true);
+      await pluginEvaluate('qtools.window.close()');
+      const control = actionName => settings.invoke('desktop_control',{pluginId:project.pluginId,actionName,value:null});
+      await waitFor(async () => (await control('get')).windows[0]?.visible === false, 'close did not hide to tray');
+      assert.equal(await launcher.invoke('focus_plugin_window',{pluginId:project.pluginId,commandId:'main'}), true);
+      assert.equal(await pluginEvaluate('qtools.activation.sessionId'), session);
+      await control('recover');
+      const restored = await pluginEvaluate('qtools.window.getState()');
+      assert.equal(restored.opacity, 1);
+      assert.equal(restored.shape.type, 'rect');
+      await control('close');
+      await waitFor(async () => !(await targets()).some(t => t.id === owner.id), 'forced close failed');
+      owner.close(); owner = launcher;
+      await waitFor(async () => !(await control('get')).tray, 'orphan tray after close');
+      const input = {pluginId:project.pluginId, commandId:'main', invocation:'search', query:'', context:null};
+      assert.equal(await launcher.invoke('focus_plugin_window', {pluginId:project.pluginId, commandId:'main', input}), true);
+      owner = await pageMatching(t => t.url.includes('?pluginSession='));
+      await installObservations('Search route failed to open directly');
+      assert.notEqual(await pluginEvaluate('qtools.activation.sessionId'),session);
+      await control('close');
+      await waitFor(async () => !(await targets()).some(t => t.id === owner.id), 'search session did not close');
+      owner.close(); owner = launcher;
+      return {state, restored};
+    });
+    await step('packaged clock launches with its native outline, hides and restores', async () => {
+      const packageBase64 = fs.readFileSync(path.join(workspace,'plugins/desktop-clock/desktop-clock.qplugin')).toString('base64');
+      const inspected = await settings.invoke('inspect_plugin', {packageBase64});
+      const pluginId = inspected.manifest.id;
+      await settings.invoke('install_plugin',{packageBase64,expectedHash:inspected.packageHash,grantedPermissions:[]});
+      const control = actionName => settings.invoke('desktop_control',{pluginId,actionName,value:null});
+      const input = {pluginId, commandId:'main', invocation:'search', query:'clock', context:null};
+      assert.equal(await launcher.invoke('focus_plugin_window',{pluginId,commandId:'main',input}),true);
+      owner = await pageMatching(t => t.url.includes('?pluginSession='));
+      await waitFor(() => pluginEvaluate('typeof button.onclick === "function"'), 'clock did not finish startup');
+      const state = await pluginEvaluate('qtools.window.getState()');
+      assert.equal(state.shape.type,'ellipse');
+      assert.equal(state.width,state.height);
+      await pluginEvaluate('slider.value="70";slider.dispatchEvent(new Event("change"))');
+      await waitFor(() => pluginEvaluate('qtools.window.getState().then(s=>s.opacity===0.7)'), 'clock slider did not update opacity');
+      if (args.includes('--stress-visibility')) {
+        for (let i=0; i<100; i++) {
+          await pluginEvaluate('qtools.window.hide()');
+          const hidden = await control('get');
+          assert.equal(hidden.windows.length,1);
+          assert.equal(hidden.windows[0].visible,false);
+          assert.equal(hidden.tray,true);
+          await control('show');
+          assert.equal((await control('get')).windows[0].visible,true);
+        }
+        result.visibilityCycles = 100;
+      }
+      await pluginEvaluate('button.click();true');
+      await waitFor(async () => (await control('get')).windows[0]?.visible===false,'clock did not hide');
+      await control('show');
+      await waitFor(async () => (await control('get')).windows[0]?.visible===true,'clock did not restore');
+      await control('exit');
+      await waitFor(async () => !(await targets()).some(t => t.id === owner.id), 'clock window remained after exit');
+      owner.close(); owner=launcher;
+      assert.equal((await control('get')).tray,false);
+      return state;
+    });
+    if (args.includes('--desktop-only')) {
+      result.passed=true; result.completedAt=new Date().toISOString(); saveJson('result.json',result);
+      console.log('PASS: independent desktop checks', artifacts);
+      return;
+    }
     await step('launcher and settings use native shadows without CSS gutters',async()=>{
       await launcher.invoke('show_main');
       const geometry={

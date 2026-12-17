@@ -1,6 +1,6 @@
 # Qtools 插件开发指南
 
-适用：当前 Qtools 开发版本 / Windows；插件 CLI 0.8.3，SDK 0.8.3，宿主内置 Node 24.13.0。新插件使用 manifest v3，支持浏览器 UI、独立 Node 后台和无界面后台。v1/v2 插件继续加载；在 0.4.x 宿主中它们的 `permissions` 仅保留为能力说明，不再触发授权或限制调用。维护仍兼容 0.2.x 的插件时保留旧宿主的真实兼容路径。开发者中心的新建、源码直载和框架热更新属于当前开发版本，已发布的 0.4.1 不包含这些入口。
+适用：当前 Qtools 开发版本 / Windows；插件 CLI 0.9.0，SDK 0.9.0，宿主内置 Node 24.13.0。新插件使用 manifest v3，支持浏览器 UI、独立 Node 后台和无界面后台。v1/v2 插件继续加载；在 0.4.x 宿主中它们的 `permissions` 仅保留为能力说明，不再触发授权或限制调用。维护仍兼容 0.2.x 的插件时保留旧宿主的真实兼容路径。开发者中心的新建、源码直载和框架热更新属于当前开发版本，已发布的 0.4.1 不包含这些入口。
 
 Agent 开发使用仓库内的 [qtools-plugin-dev 技能](../../skills/qtools-plugin-dev/SKILL.md)。完整目录包含可独立使用的 SDK/CLI tarball、类型、Schema、工作区约定与验证说明，随 Git 和源码归档分发，不需要单独发行附件。主仓库维护者通过 [技能同步与检查](../../skills/qtools-plugin-dev/references/maintaining.md) 刷新资源；仓库同步命令不会自动覆盖已安装的技能副本，用户明确要求更新时应先备份完整目录并保留自定义内容。
 
@@ -10,11 +10,11 @@ Agent 开发使用仓库内的 [qtools-plugin-dev 技能](../../skills/qtools-pl
 
 ```powershell
 npm run plugin -- init ../my-plugin --id dev.example.my-plugin --template hybrid
-$sdkPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-sdk-0.8.3.tgz).Path
-$cliPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-0.8.3.tgz).Path
+$sdkPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-sdk-0.9.0.tgz).Path
+$cliPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-0.9.0.tgz).Path
 New-Item -ItemType Directory -Force ..\my-plugin\tooling | Out-Null
 Copy-Item -LiteralPath $sdkPackage, $cliPackage -Destination ..\my-plugin\tooling
-npm --prefix ..\my-plugin pkg set "dependencies.@qtools/plugin-sdk=file:tooling/qtools-plugin-sdk-0.8.3.tgz" "devDependencies.qtools-plugin=file:tooling/qtools-plugin-0.8.3.tgz"
+npm --prefix ..\my-plugin pkg set "dependencies.@qtools/plugin-sdk=file:tooling/qtools-plugin-sdk-0.9.0.tgz" "devDependencies.qtools-plugin=file:tooling/qtools-plugin-0.9.0.tgz"
 npm --prefix ..\my-plugin pkg set "scripts.build=qtools-plugin build ." "scripts.validate=qtools-plugin validate . --host-version 0.4.2" "scripts.dev=qtools-plugin dev ." "scripts.pack=qtools-plugin pack . --host-version 0.4.2"
 npm install --prefix ..\my-plugin --ignore-scripts --no-audit --no-fund
 npm run plugin -- build ../my-plugin
@@ -22,7 +22,7 @@ npm run plugin -- validate ../my-plugin --host-version 0.4.2
 npm run plugin -- pack ../my-plugin --out ../my-plugin.qplugin --host-version 0.4.2
 ```
 
-`--template ui` 创建静态 UI，`react` / `vue` 创建 Vite 框架项目，`hybrid` 创建 UI + Node，`node` 创建持久后台。init 只接受空目录；旧插件不重新 init。可用 `--manifest-version 2` 创建旧版静态 UI；框架和 Node 模板需要 v3。CLI 0.8.3 和 SDK 0.8.3 可通过本地 npm pack 生成的压缩包安装；同时指定两个本地依赖后再安装，避免 npm 提前从公共 registry 查找尚未发布的包。
+`--template ui` 创建静态 UI，`react` / `vue` 创建 Vite 框架项目，`hybrid` 创建 UI + Node，`node` 创建持久后台。init 只接受空目录；旧插件不重新 init。可用 `--manifest-version 2` 创建旧版静态 UI；框架和 Node 模板需要 v3。CLI 0.9.0 和 SDK 0.9.0 可通过本地 npm pack 生成的压缩包安装；同时指定两个本地依赖后再安装，避免 npm 提前从公共 registry 查找尚未发布的包。
 
 若希望在插件目录运行模板生成的 npm scripts，可切换到项目目录再执行：
 
@@ -154,7 +154,7 @@ Qtools 0.4.2 起，具有 UI 入口的 v2/v3 插件可以选择宿主标题栏�
 
 阴影由操作系统绘制，宿主外框保持铺满客户区，不为阴影恢复页面外边距。自绘插件可按需要显式配置 `shadow:true` 或 `shadow:false`，原生阴影的实际外观由操作系统决定。
 
-SDK 0.8.3 提供 `qtools.window`。先判断宿主方法支持，再按当前窗口状态启用控件：
+SDK 0.9.0 提供 `qtools.window`。先判断宿主方法支持，再按当前窗口状态启用控件：
 
 ```js
 const capabilities = await qtools.capabilities();

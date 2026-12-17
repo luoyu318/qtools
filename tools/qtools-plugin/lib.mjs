@@ -77,7 +77,22 @@ function validateWindow(manifest) {
   if (!Object.hasOwn(manifest, 'window')) return;
   if (manifest.manifestVersion === 1 || !manifest.entry) fail('window requires a v2/v3 UI entry.');
   const options = manifest.window;
-  fields(options, ['frame', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight', 'resizable', 'maximizable', 'transparent', 'shadow', 'position'], 'window');
+  fields(options, ['frame', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight', 'resizable', 'maximizable', 'transparent', 'shadow', 'position',
+    ...(manifest.manifestVersion === 3 ? ['openMode', 'closeBehavior', 'backdrop', 'shape', 'opacity'] : [])], 'window');
+  for (const [key, values] of Object.entries({openMode:['embedded','detached'],closeBehavior:['hideToTray','close'],backdrop:['none','mica','acrylic','blur']})) {
+    if (options[key] !== undefined && !values.includes(options[key])) fail('Invalid window.' + key);
+  }
+  if (options.opacity !== undefined && (!Number.isFinite(options.opacity) || options.opacity < 0 || options.opacity > 1)) fail('Invalid window.opacity');
+  if (options.closeBehavior === 'hideToTray' && !manifest.tray) fail('window.closeBehavior requires tray');
+  if (options.shape !== undefined) {
+    const s = options.shape;
+    if (options.frame !== 'custom' || !['rect','ellipse','roundedRect','polygon'].includes(s?.type)
+      || (s.unit !== undefined && !['px','ratio'].includes(s.unit))) fail('Invalid window.shape');
+    const valid = n => Number.isFinite(n) && n >= 0 && (s.unit === 'ratio' ? n <= 1 : n < 100000);
+    if (s.type === 'roundedRect' && !valid(s.radius)) fail('Invalid window.shape radius');
+    if (s.type === 'polygon' && (!Array.isArray(s.points) || s.points.length < 3 || s.points.length > 512 ||
+      s.points.some(p => !valid(p?.x) || !valid(p?.y)))) fail('Invalid window.shape points');
+  }
   if (options.frame !== undefined && !['host', 'custom'].includes(options.frame)) fail('window.frame must be host or custom.');
   if (options.position !== undefined && !['center', 'remember'].includes(options.position)) fail('window.position must be center or remember.');
   for (const field of ['resizable', 'maximizable', 'transparent', 'shadow']) {
@@ -98,7 +113,7 @@ function validateWindow(manifest) {
 
 export function validateManifest(manifest, fileNames, hostVersion = HOST_VERSION) {
   const v3 = manifest?.manifestVersion === 3;
-  fields(manifest, ['manifestVersion', 'id', 'version', 'name', 'description', 'publisher', 'engines', 'entry', 'icon', 'contributes', 'permissions', 'data', 'window', ...(v3 ? ['backend', 'lifecycle', 'capabilities', 'resources'] : [])], 'manifest');
+  fields(manifest, ['manifestVersion', 'id', 'version', 'name', 'description', 'publisher', 'engines', 'entry', 'icon', 'contributes', 'permissions', 'data', 'window', ...(v3 ? ['backend', 'lifecycle', 'capabilities', 'resources', 'tray'] : [])], 'manifest');
   if (![1, 2, 3].includes(manifest.manifestVersion)) fail('manifestVersion must be 1, 2 or 3.');
   if (typeof manifest.id !== 'string' || manifest.id.length < 5 || manifest.id.length > 128 || !/^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+$/.test(manifest.id) || reserved.test(manifest.id)) fail('Plugin id must be a lower-case reverse-domain id.');
   if (typeof manifest.version !== 'string' || !semver.valid(manifest.version, { loose: false }) || manifest.version.startsWith('v') || manifest.version.length > 64) fail('version must be strict SemVer.');
@@ -172,9 +187,34 @@ export function validateManifest(manifest, fileNames, hostVersion = HOST_VERSION
     if (!Array.isArray(compatible) || compatible.length > 32 || !compatible.every(validVersion)) fail('data.compatibleVersions must contain up to 32 positive 32-bit integers.');
     unique(compatible, 'data.compatibleVersions');
   }
+  if (manifest.tray !== undefined) {
+    const t = manifest.tray;
+    fields(t, ['icon','tooltip','click','doubleClick','menu'], 'tray');
+    if (t.icon !== undefined && !fileNames.has(packagePath(t.icon))) fail('Missing tray icon');
+    if (t.tooltip !== undefined) text(t.tooltip, 128, 'tray tooltip', 1);
+    if (t.menu !== undefined && (!Array.isArray(t.menu) || t.menu.length > 64)) fail('Invalid tray menu');
+    const ids = new Set();
+    const items = (t.menu ?? []).flatMap(item => {
+      if (item?.type !== 'submenu') return [item];
+      if (!Array.isArray(item.items) || !item.items.length || item.items.some(i => i?.type === 'submenu')) fail('Invalid tray submenu');
+      return [item, ...item.items];
+    });
+    if (items.length > 64) fail('Too many tray menu items');
+    for (const item of items) {
+      if (item?.type === 'separator') continue;
+      text(item?.id,64,'tray item id',1); text(item.label,128,'tray label',1);
+      if (ids.has(item.id)) fail('Duplicate tray item id');
+      ids.add(item.id);
+    }
+    for (const a of [t.click,t.doubleClick,...items.filter(i => i?.type !== 'submenu')]) {
+      if (a === undefined || a?.type === 'separator' || a?.type === 'event') continue;
+      if (!['show','command'].includes(a?.type) || !commands.some(c => c.id === a.commandId && (a.type !== 'show' || (c.mode ?? 'view') === 'view'))) fail('Invalid tray command');
+    }
+  }
   unique(commands.map(command => command?.id), 'commands');
   for (const command of commands) {
-    fields(command, ['id', 'title', 'description', 'keywords', 'accepts', ...(v3 ? ['mode'] : [])], 'command');
+    fields(command, ['id', 'title', 'description', 'keywords', 'accepts', ...(v3 ? ['mode', 'openMode'] : [])], 'command');
+    if (command.openMode !== undefined && (!['embedded','detached'].includes(command.openMode) || (command.mode ?? 'view') !== 'view')) fail('Invalid command openMode');
     if (command.mode !== undefined) {
       if (!['view', 'action', 'background'].includes(command.mode)) fail('Invalid command mode.');
       if (command.mode !== 'view' && !manifest.backend) fail('Action and background commands require a Node backend.');

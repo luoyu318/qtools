@@ -369,6 +369,7 @@ fn read_project(path: &Path) -> Result<DevProject, String> {
         manifest.lifecycle = Some("on-demand".into());
         if manifest.contributes.commands.is_empty() {
             manifest.contributes.commands.push(plugin::PluginCommand {
+                open_mode: None,
                 id: "main".into(),
                 mode: None,
                 title: manifest.name.clone(),
@@ -1227,7 +1228,13 @@ pub async fn dev_open_project(
     crate::host(&window)?;
     let main = app.get_webview_window("main").ok_or("宿主主窗口不存在。")?;
     let launch = dev_run_project(app.clone(), main, project_id, command_id, text, None).await?;
-    crate::show_launcher(&app)?;
+    if !crate::desktop::detached(
+        &app,
+        &launch.runtime.manifest,
+        &launch.activation.command_id,
+    ) {
+        crate::show_launcher(&app)?;
+    }
     Ok(launch)
 }
 
@@ -1332,6 +1339,17 @@ pub async fn dev_run_project(
     }
     app.state::<ProjectsState>()
         .log(&project.id, "info", "开发插件已在当前宿主中打开。");
+    if window.label() == "main"
+        && crate::desktop::detached(
+            &app,
+            &launch.runtime.manifest,
+            &launch.activation.command_id,
+        )
+    {
+        crate::desktop::launch(app.clone(), window.clone(), &launch).await?;
+        emit_projects(&app);
+        return Ok(launch);
+    }
     let _ = app.emit_to(
         window.label(),
         "dev-command-launch",

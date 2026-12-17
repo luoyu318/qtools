@@ -181,3 +181,14 @@ test('search registration rolls back when its execute route cannot be installed'
   assert.equal(f.handlers.size, 2);
   remove();
 });
+
+test('Node tray and independent window requests use the plugin transport', async () => {
+  const f = fixture();
+  await f.sdk.tray.create({ tooltip: 'App' });
+  await f.sdk.tray.update({ revision: 3, tooltip: 'Done' });
+  await f.sdk.window.show({ commandId: 'main' });
+  await f.sdk.tray.getState();
+  await f.sdk.tray.remove();
+  assert.deepEqual(f.calls.map(c => c.method), ['tray.create','tray.update','window.show','tray.getState','tray.remove']);
+  assert.deepEqual(f.calls[2].params, {commandId:'main'});
+});

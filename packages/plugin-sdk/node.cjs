@@ -43,6 +43,12 @@ function createNodeClient(transport) {
     get runtime() { return current().runtime; },
     ready: options => Promise.resolve().then(() => current().ready(options)),
     request,
+    tray: {
+        create: call('tray.create'), update: call('tray.update'),
+        remove: opts => request('tray.remove', {}, opts), getState: opts => request('tray.getState', {}, opts),
+        onEvent: listener => on('tray.event', listener),
+      },
+    window: { show: call('window.show') },
     capabilities: options => request('plugin.capabilities', {}, options),
     on,
     backend: {
@@ -152,4 +158,4 @@ function createNodeClient(transport) {
 }
 
 const qtools = createNodeClient();
-module.exports = { qtools, createNodeClient, SDK_VERSION: '0.8.3' };
+module.exports = { qtools, createNodeClient, SDK_VERSION: '0.9.0' };

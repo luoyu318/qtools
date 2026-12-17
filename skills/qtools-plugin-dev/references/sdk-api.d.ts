@@ -7,11 +7,32 @@ export type PermissionId = 'context.text' | 'context.image' | 'context.files.sel
 /** @deprecated Legacy compatibility metadata; it does not create or enforce authorization. */
 export type Lifetime = 'once' | 'session' | 'persistent';
 export interface Permission { id: PermissionId; reason: string }
-export interface Command { id: string; title: string; description?: string; keywords: string[]; /** Optional v3 mode; defaults to view. */ mode?: 'view' | 'action' | 'background'; accepts?: { textMimeTypes?: string[]; fileExtensions?: string[]; image?: boolean; directory?: boolean; multiple?: boolean; maxItems?: number; patterns?: string[] } }
+export interface Command { openMode?: OpenMode; id: string; title: string; description?: string; keywords: string[]; /** Optional v3 mode; defaults to view. */ mode?: 'view' | 'action' | 'background'; accepts?: { textMimeTypes?: string[]; fileExtensions?: string[]; image?: boolean; directory?: boolean; multiple?: boolean; maxItems?: number; patterns?: string[] } }
 export interface SearchProviderContribution { id: string; title: string; keywords?: string[]; patterns?: string[] }
 export interface DataCompatibility { version: number; compatibleVersions?: number[] }
 /** Independent-window configuration; requires a UI entry and Qtools >=0.4.2. Dimensions are logical pixels. */
+export type OpenMode = 'embedded' | 'detached';
+export type Backdrop = 'none' | 'blur' | 'acrylic' | 'mica';
+export type Shape = ({ type: 'rect' | 'ellipse' } | { type: 'roundedRect'; radius: number } | { type: 'polygon'; points: { x: number; y: number }[] }) & { unit?: 'px' | 'ratio' };
+export type HitTest = { mode: 'normal' | 'passthrough' } | { mode: 'regions'; regions: (Shape & Partial<{ x: number; y: number; width: number; height: number }>)[] };
+export type TrayAction = { type: 'show' | 'command'; commandId: string } | { type: 'event'; id?: string };
+export type TrayItem = { type: 'separator' } | (TrayAction & { id: string; label: string; enabled?: boolean; checked?: boolean });
+export interface TrayConfig {
+  icon?: string; tooltip?: string; click?: TrayAction; doubleClick?: TrayAction;
+  menu?: (TrayItem | {type:'submenu'; id:string; label:string; enabled?:boolean; items:TrayItem[]})[];
+}
+export interface TrayState { revision: number; config: TrayConfig }
+export interface TrayEvent { eventId: number; trigger: 'menu' | 'click' | 'doubleClick'; iconId: string; id: string | null }
+export interface Tray {
+  create(params: TrayConfig): Promise<TrayState>;
+  update(params: TrayConfig & {revision?: number}): Promise<TrayState>;
+  remove(): Promise<null>; getState(): Promise<TrayState | null>;
+  onEvent(handler: (event: TrayEvent) => void): () => void;
+}
+export type CloseAction = 'default' | 'cancel' | 'close' | 'hide';
+export interface CloseRequest { requestId: number; defaultAction: 'hide' | 'close'; reason: 'close' }
 export interface PluginWindowOptions {
+  openMode?: OpenMode; closeBehavior?: 'hideToTray' | 'close'; opacity?: number; shape?: Shape; backdrop?: Backdrop;
   /** Defaults to the host title bar. Custom framing only applies to independent windows. */
   frame?: 'host' | 'custom';
   width?: number; height?: number; minWidth?: number; minHeight?: number; maxWidth?: number; maxHeight?: number;
@@ -22,7 +43,7 @@ export interface PluginWindowOptions {
   shadow?: boolean;
   position?: 'center' | 'remember';
 }
-export interface Manifest { manifestVersion: 1 | 2 | 3; id: string; version: string; name: string; description?: string; publisher?: string; engines: { qtools: string; node?: string }; entry?: string; backend?: string; lifecycle?: 'on-demand' | 'persistent'; capabilities?: { id: string; reason: string }[]; resources?: string[]; icon?: string; window?: PluginWindowOptions; contributes: { commands: Command[]; searchProviders?: SearchProviderContribution[] }; /** Legacy declaration metadata, never an approval requirement. */ permissions?: Permission[]; /** Storage schema; omitted means version 1. */ data?: DataCompatibility }
+export interface Manifest { manifestVersion: 1 | 2 | 3; id: string; version: string; name: string; description?: string; publisher?: string; engines: { qtools: string; node?: string }; entry?: string; backend?: string; lifecycle?: 'on-demand' | 'persistent'; capabilities?: { id: string; reason: string }[]; resources?: string[]; icon?: string; window?: PluginWindowOptions; tray?: TrayConfig; contributes: { commands: Command[]; searchProviders?: SearchProviderContribution[] }; /** Legacy declaration metadata, never an approval requirement. */ permissions?: Permission[]; /** Storage schema; omitted means version 1. */ data?: DataCompatibility }
 /** @deprecated Legacy compatibility metadata; scopes do not grant or restrict calls. */
 export type Scope = { kind: 'paths'; paths: string[]; recursive?: boolean }
   | { kind: 'all-user-accessible'; includeRemovable?: boolean }
@@ -50,6 +71,8 @@ export interface HostEvents {
   'host.permissionsChanged': unknown;
   'host.dispose': { reason: string };
   'host.fileDragDrop': FileDragDropEvent;
+  'host.closeRequested': CloseRequest;
+  'tray.event': TrayEvent;
   'host.windowStateChanged': PluginWindowState;
 }
 export type ErrorCode = 'E_PERMISSION_DENIED' | 'E_PERMISSION_EXPIRED' | 'E_SCOPE_DENIED' | 'E_SCOPE_MISMATCH' | 'E_CONTEXT_EXPIRED' | 'E_SUSPENDED' | 'E_NOT_FOUND' | 'E_NO_VIEW' | 'E_CONFLICT' | 'E_INVALID_PARAMS' | 'E_TOO_LARGE' | 'E_RATE_LIMITED' | 'E_STORAGE_QUOTA' | 'E_CANCELLED' | 'E_TIMEOUT' | 'E_UNSUPPORTED' | 'E_IO' | 'E_NETWORK' | 'E_PROCESS' | 'E_INTERNAL';
@@ -75,6 +98,8 @@ export type WindowResizeDirection = 'North' | 'NorthEast' | 'East' | 'SouthEast'
 /** Client dimensions include host chrome/padding, not just the iframe viewport.
  * Outer screen position uses logical pixels at the current scaleFactor; x/y may be negative. */
 export interface PluginWindowState {
+  visible?: boolean; focused?: boolean; opacity?: number; shape?: Shape; hitTest?: HitTest;
+  backdrop?: Backdrop; safeMode?: boolean; supportsRegions?: boolean; fallbackReason?: string;
   mode: 'embedded' | 'detached'; frame: 'host' | 'custom';
   width: number; height: number; x: number; y: number; scaleFactor: number;
   minimized: boolean; maximized: boolean; alwaysOnTop: boolean;
@@ -82,6 +107,12 @@ export interface PluginWindowState {
 }
 /** Mutations require the current independent UI window. They never change the main host window. */
 export interface PluginWindow {
+  show(): Promise<void>; hide(): Promise<void>; focus(): Promise<void>; detach(): Promise<void>;
+  setOpacity(params: {opacity: number}): Promise<void>;
+  setShape(params: {shape: Shape}): Promise<void>;
+  setHitTest(params: HitTest): Promise<void>;
+  setBackdrop(params: {backdrop: Backdrop}): Promise<void>;
+  onCloseRequested(handler: (event: CloseRequest) => CloseAction | Promise<CloseAction>): () => void;
   getState(options?: RequestOptions): Promise<PluginWindowState>;
   startDragging(options?: RequestOptions): Promise<void>;
   startResize: Call<{ direction: WindowResizeDirection }, void>;
@@ -173,6 +204,7 @@ export interface Qtools {
   };
   clipboard: { readText(options?: RequestOptions): Promise<string | null>; writeText(text: string, options?: RequestOptions): Promise<void>; readImage(options?: RequestOptions): Promise<Context | null>; writeImage(image: { dataBase64: string } | { ref: string }, options?: RequestOptions): Promise<void> };
   ui: { notify(message: string, title?: string, options?: RequestOptions): Promise<void>; resize: Call<{ width: number; height: number }, unknown>; onFileDragDrop(listener: (event: FileDragDropEvent) => void): () => void };
+  tray: Tray;
   window: PluginWindow;
   notifications: { show: Call<SystemNotification, void> };
   dialog: {

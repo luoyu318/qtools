@@ -912,3 +912,18 @@ test('host watcher stops rebuilding when its real session connection closes', as
   assert.equal(watcher.generation(), 1);
   assert.deepEqual(calls.map(request => request.method), ['load']);
 });
+
+test('v3 desktop declarations validate launch, tray references and shapes', () => {
+  const base = { manifestVersion:3, id:'dev.example.desktop', name:'Desktop', version:'1.0.0', engines:{qtools:'>=0.8.3'}, entry:'dist/index.html',
+    contributes:{ commands:[{id:'main',title:'Open',keywords:['open'],openMode:'detached'}] },
+    window:{frame:'custom',openMode:'embedded',shape:{type:'ellipse'},opacity:0.75,closeBehavior:'hideToTray',backdrop:'blur'},
+    tray:{icon:'logo.png',click:{type:'show',commandId:'main'},menu:[{type:'event',id:'pause',label:'Pause'}]} };
+  const files = new Set(['dist/index.html','logo.png']);
+  assert.equal(validateManifest(structuredClone(base),files,'0.8.3').window.opacity,0.75);
+  for (const patch of [{opacity:1.1},{opacity:-1},{opacity:null},{frame:'host'},{openMode:'other'},{backdrop:'glass'},{shape:{type:'polygon',points:[]}}]) {
+    assert.throws(() => validateManifest({...base,window:{...base.window,...patch}},files,'0.8.3'),/window/);
+  }
+  for (const tray of [undefined,{icon:'../x.png'},{click:{type:'show',commandId:'missing'}},{menu:[...base.tray.menu,...base.tray.menu]}]) {
+    assert.throws(() => validateManifest({...base,tray},files,'0.8.3'));
+  }
+});

@@ -1446,6 +1446,12 @@ async fn host_request_inner(
                 )
             });
         }
+        if manifest.manifest_version >= 3 {
+            methods.extend(["tray.create", "tray.update", "tray.remove", "tray.getState"]);
+            if source != "ui" && !manifest.entry.is_empty() {
+                methods.push("window.show");
+            }
+        }
         let protocol = format!("qtools.plugin/{}", manifest.manifest_version);
         let mut events: Vec<&str> =
             if manifest.manifest_version >= 2 && source == "ui" && !manifest.entry.is_empty() {
@@ -1455,6 +1461,12 @@ async fn host_request_inner(
             };
         if manifest.manifest_version >= 3 && manifest.backend.is_some() {
             events.push("backend.event");
+        }
+        if manifest.manifest_version >= 3 {
+            events.push("tray.event");
+            if source == "ui" {
+                events.push("host.closeRequested");
+            }
         }
         let development_project =
             crate::dev::projects::project_for_plugin(&app, &identity.plugin_id);
@@ -1473,6 +1485,15 @@ async fn host_request_inner(
             capabilities["projectId"] = Value::String(project.id);
         }
         return Ok(capabilities);
+    }
+    if manifest.manifest_version >= 3
+        && (method.starts_with("tray.") || source != "ui" && method == "window.show")
+    {
+        return tauri::async_runtime::spawn_blocking(move || {
+            crate::desktop::request(&app, &manifest, &method, params).map_err(|e| invalid(&e))
+        })
+        .await
+        .map_err(internal)?;
     }
     let node_dialog = method.starts_with("dialog.");
     let result = tauri::async_runtime::spawn_blocking(move || {

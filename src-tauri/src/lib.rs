@@ -1,3 +1,4 @@
+mod desktop;
 mod dev;
 mod everything;
 mod model;
@@ -883,6 +884,7 @@ fn rollback_plugin_transfer(
         })
     };
     if let Some((source_label, target_label)) = cancelled {
+        desktop::abort_cold(app, session_id);
         let _ = app.emit_to(
             source_label.as_str(),
             "plugin-transfer-cancelled",
@@ -917,6 +919,7 @@ fn expire_plugin_transfer(app: tauri::AppHandle, session_id: String, generation:
 async fn revoke_plugin_sessions(app: &tauri::AppHandle, plugin_id: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
     state.plugin_runtime.stop(app, plugin_id).await?;
+    desktop::remove(app, plugin_id);
     let mut sessions = state.plugin_sessions.lock().map_err(error)?;
     let ending: Vec<_> = sessions
         .iter()
@@ -2360,6 +2363,22 @@ pub(crate) async fn focus_existing_plugin_window(
     } else if let Some(session_id) = opening_session {
         (session_id, None)
     } else {
+        if let Some(input) = input {
+            let detached = {
+                let db = state.database.lock().map_err(error)?;
+                installed_plugins(&db, &state.plugin_directory)?
+                    .iter()
+                    .any(|p| {
+                        p.manifest.id == plugin_id
+                            && desktop::detached(&app, &p.manifest, &command_id)
+                    })
+            };
+            if detached {
+                let launch = start_plugin_session(app.clone(), window.clone(), input).await?;
+                desktop::launch(app.clone(), window, &launch).await?;
+                return Ok(true);
+            }
+        }
         return Ok(false);
     };
 
@@ -2493,6 +2512,21 @@ pub(crate) async fn focus_existing_plugin_window(
         let existing = app.get_webview_window(&label).ok_or("插件窗口已关闭。")?;
         if let Some(activation) = activation_event {
             let _ = existing.emit("plugin-reactivated", activation);
+        }
+        // A pending target shows itself only after its handshake has succeeded.
+        if state
+            .plugin_sessions
+            .lock()
+            .map_err(error)?
+            .get(&session_id)
+            .is_some_and(|session| {
+                session
+                    .pending_transfer
+                    .as_ref()
+                    .is_some_and(|target| target.target_label == label)
+            })
+        {
+            return Ok(true);
         }
         existing.show().map_err(error)?;
         let _ = existing.unminimize();
@@ -2657,6 +2691,7 @@ async fn open_plugin_window(
         // decodable raster artwork when available and otherwise keep Qtools' icon.
         let _ = plugin_window.set_icon(icon);
     }
+    desktop::initialize(&plugin_window, &launch.runtime.manifest);
     expire_plugin_transfer(app, session_id, generation);
     Ok(())
 }
@@ -2791,6 +2826,7 @@ fn plugin_session_ready(
     let app = window.app_handle();
     state.plugin_host.resume_session(&session_id);
     dev::view_ready(app, &session_id, window.label());
+    desktop::ready(&window, &session_id);
     if previous_owner.as_deref() == Some("main") && window.label() != "main" {
         let _ = app.emit_to("main", "plugin-detached", &session_id);
         let handle = app.clone();
@@ -3492,6 +3528,7 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             #[cfg(debug_assertions)]
             eprintln!("Qtools startup: registering application state");
+            app.manage(desktop::Desktop::default());
             app.manage(AppState {
                 database: Mutex::new(database),
                 entries: RwLock::new(entries.into_iter().map(IndexedEntry::new).collect()),
@@ -3581,7 +3618,9 @@ pub fn run() {
             let settings = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
             let refresh = MenuItem::with_id(app, "refresh", "刷新应用列表", true, None::<&str>)?;
             let exit = MenuItem::with_id(app, "quit", "退出 Qtools", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &settings, &refresh, &exit])?;
+            desktop::load(app.handle());
+            let restore=desktop::running_menu(app.handle())?;
+            let menu = Menu::with_items(app, &[&open, &settings, &refresh,&restore, &exit])?;
             let mut tray = TrayIconBuilder::new()
                 .tooltip("Qtools · Alt + Space")
                 .menu(&menu)
@@ -3616,7 +3655,7 @@ pub fn run() {
                             let _ = app.emit("quit-cancelled", message);
                         }
                     }
-                    _ => {}
+                    key => desktop::menu(app,key)
                 });
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
@@ -3644,6 +3683,7 @@ pub fn run() {
             if let tauri::WindowEvent::Destroyed = event {
                 if let Some(state) = window.app_handle().try_state::<AppState>() {
                     if let Ok(mut drops) = state.plugin_file_drops.lock() { drops.clear_window(window.label()); }
+                    desktop::destroyed(window);
                     if let Ok(mut frames) = state.plugin_window_frames.lock() { frames.remove(window.label()); }
                 }
             }
@@ -3657,10 +3697,12 @@ pub fn run() {
                     plugin_window::remember_geometry(window);
                 }
                 if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) | tauri::WindowEvent::ScaleFactorChanged { .. }) {
+                    if !matches!(event,tauri::WindowEvent::Moved(_)){desktop::resize(window);}
                     plugin_window::emit_state_changed(window);
                 }
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
+                    if desktop::intercept(window){return;}
                     if let Some(state) = window.app_handle().try_state::<AppState>() {
                         if let Ok(mut closing) = state.plugin_closing_windows.lock() {
                             closing.insert(window.label().to_owned());
@@ -3794,6 +3836,7 @@ pub fn run() {
             plugin_commands::execute_plugin_command,
             match_plugin_context,
             start_plugin_session,
+            desktop::desktop_control,
             focus_plugin_window,
             open_plugin_window,
             cancel_plugin_transfer,

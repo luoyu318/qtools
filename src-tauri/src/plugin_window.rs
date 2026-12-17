@@ -13,6 +13,37 @@ pub struct PluginWindowOptions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "non_null_option"
     )]
+    pub open_mode: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_option"
+    )]
+    pub opacity: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_option"
+    )]
+    pub shape: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_option"
+    )]
+    pub backdrop: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_option"
+    )]
+    pub close_behavior: Option<String>,
+
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_option"
+    )]
     pub frame: Option<Frame>,
     #[serde(
         default,
@@ -191,6 +222,16 @@ impl PluginWindowOptions {
 
 pub const METHODS: &[&str] = &[
     "window.getState",
+    "window.show",
+    "window.hide",
+    "window.focus",
+    "window.setOpacity",
+    "window.setShape",
+    "window.setBackdrop",
+    "window.setHitTest",
+    "window.detach",
+    "window.watchClose",
+    "window.resolveClose",
     "window.startDragging",
     "window.startResize",
     "window.minimize",
@@ -285,7 +326,7 @@ pub fn state_for_window(
     if !scale.is_finite() || scale <= 0.0 {
         return Err(internal("窗口缩放比例无效。"));
     }
-    Ok(json!({
+    let mut result = json!({
         "mode": if embedded { "embedded" } else { "detached" }, "frame": frame,
         "width": size.width as f64 / scale, "height": size.height as f64 / scale,
         "x": position.x as f64 / scale, "y": position.y as f64 / scale, "scaleFactor": scale,
@@ -293,7 +334,9 @@ pub fn state_for_window(
         "alwaysOnTop": window.is_always_on_top().map_err(internal)?,
         "resizable": options.resizable, "maximizable": options.maximizable,
         "transparent": options.transparent, "shadow": options.shadow,
-    }))
+    });
+    crate::desktop::describe(window, &mut result);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -400,6 +443,7 @@ pub fn set_plugin_window_frame(
                 .remove(window.label());
         }
     }
+    crate::desktop::frame_changed(&window, frame);
     window
         .emit(
             "plugin-window-frame-changed",
@@ -538,9 +582,12 @@ pub fn dispatch(
                 .get("alwaysOnTop")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| invalid("置顶参数须为布尔值。"))?;
+            if value && crate::desktop::safe(window) {
+                return Err(PluginError::new("E_UNSUPPORTED", "安全布局已锁定"));
+            }
             window.set_always_on_top(value).map_err(internal)?;
         }
-        _ => return Err(PluginError::new("E_UNSUPPORTED", "窗口方法未实现。")),
+        _ => crate::desktop::operate(window, method, &params, options.frame == Frame::Custom)?,
     }
     window
         .emit(
@@ -670,18 +717,22 @@ mod tests {
             ..Default::default()
         };
         assert!(!custom.resolve().shadow);
-        assert!(!PluginWindowOptions {
-            shadow: Some(false),
-            ..Default::default()
-        }
-        .resolve()
-        .shadow);
-        assert!(PluginWindowOptions {
-            shadow: Some(true),
-            ..custom
-        }
-        .resolve()
-        .shadow);
+        assert!(
+            !PluginWindowOptions {
+                shadow: Some(false),
+                ..Default::default()
+            }
+            .resolve()
+            .shadow
+        );
+        assert!(
+            PluginWindowOptions {
+                shadow: Some(true),
+                ..custom
+            }
+            .resolve()
+            .shadow
+        );
     }
 
     #[test]

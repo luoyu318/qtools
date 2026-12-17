@@ -211,6 +211,9 @@ test('window methods bind to the authenticated UI request channel and preserve p
   try {
     const calls = [
       ['getState', undefined, state], ['startDragging'], ['startResize', { direction: 'SouthEast' }],
+      ['show'], ['hide'], ['focus'], ['detach'], ['setOpacity', { opacity: 0.45 }],
+      ['setBackdrop', { backdrop: 'mica' }], ['setShape', { shape: {type: 'ellipse'} }],
+      ['setHitTest', { mode: 'passthrough' }],
       ['minimize'], ['maximize'], ['restore'], ['close'], ['setSize', { width: 640, height: 480 }],
       ['setPosition', { x: -500, y: 30 }], ['setTitle', { title: 'Custom panel' }], ['setAlwaysOnTop', { alwaysOnTop: true }],
     ];
@@ -751,4 +754,34 @@ test('disposal aborts an incomplete write even while its input producer is waiti
   assert.deepEqual(f.sent.at(-1).params, { transferId: 'write-paused' });
   resume(); await rejected;
   assert.equal(f.sent.some(message => message.method === 'fs.writeCommit'), false);
+});
+
+test('tray subscription, revision and async close replies stay scoped to the client', async () => {
+  const f = fixture(); f.offer(); f.activate();
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const answer = () => f.receive({ id: f.sent.at(-1).id, ok: true, result: null });
+  try {
+    const events = [];
+    const off = f.qtools.tray.onEvent(e => events.push(e.id));
+    f.receive({ event: 'tray.event', payload: { id: 'open' } });
+    off();
+    f.receive({ event: 'tray.event', payload: { id: 'late' } });
+    assert.deepEqual(events, ['open']);
+    for (const name of ['create','update','getState','remove']) {
+      const promise = f.qtools.tray[name]({ revision: 7 });
+      await flush();
+      assert.equal(f.sent.at(-1).method, 'tray.' + name);
+      if (name === 'update') assert.equal(f.sent.at(-1).params.revision, 7);
+      answer(); await promise;
+    }
+    const stop = f.qtools.window.onCloseRequested(async () => 'cancel');
+    assert.throws(() => f.qtools.window.onCloseRequested(() => 'hide'));
+    await flush(); assert.equal(f.sent.at(-1).method, 'window.watchClose'); answer();
+    f.receive({ event: 'host.closeRequested', payload: { requestId: 42 } });
+    await flush();
+    assert.equal(f.sent.at(-1).method, 'window.resolveClose');
+    assert.deepEqual(f.sent.at(-1).params, { requestId: 42, action: 'cancel' });
+    answer(); stop(); await flush();
+    assert.equal(f.sent.at(-1).params.enabled, false); answer();
+  } finally { f.qtools.dispose(); }
 });

@@ -1,0 +1,28 @@
+{
+  "manifestVersion": 3,
+  "id": "dev.qtools.example.desktop-clock",
+  "version": "0.1.0",
+  "name": "桌面时钟",
+  "description": "可拖动的圆形时钟，支持调节透明度和隐藏到托盘。",
+  "engines": { "qtools": ">=0.9.0, <1.0.0" },
+  "entry": "dist/index.html",
+  "development": { "entry": "src/index.html" },
+  "window": {
+    "frame": "custom", "openMode": "detached", "closeBehavior": "hideToTray",
+    "width": 288, "height": 288, "resizable": false, "maximizable": false,
+    "transparent": true, "shadow": false, "position": "remember",
+    "opacity": 0.94, "shape": { "type": "ellipse" }
+  },
+  "tray": {
+    "tooltip": "桌面时钟",
+    "click": { "type": "show", "commandId": "main" },
+    "menu": [
+      { "id": "show", "label": "显示时钟", "type": "show", "commandId": "main" },
+      { "id": "opaque", "label": "恢复不透明", "type": "event" }
+    ]
+  },
+  "capabilities": [{ "id": "window", "reason": "控制时钟窗口的拖动、透明度与显示状态" }],
+  "contributes": {
+    "commands": [{ "id": "main", "title": "桌面时钟", "keywords": ["桌面时钟", "clock"] }]
+  }
+}

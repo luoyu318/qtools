@@ -1,0 +1,8 @@
+body { margin: 0; user-select: none; font: 14px system-ui; color: #eff4ff }
+main { height: 100vh; display: grid; place-content: center; justify-items: center; gap: 12px;
+  border-radius: 50%; background: radial-gradient(circle at 35% 20%, #34496b, #101626 85%); cursor: grab }
+time { font: 600 44px "Segoe UI", sans-serif; font-variant-numeric: tabular-nums }
+button, input { cursor: pointer; accent-color: #91e8d1 }
+button { border: 0; border-radius: 16px; padding: 6px 14px; color: #102f36; background: #91e8d1 }
+output { max-width: 190px; font-size: 12px; text-align: center }
+output:empty { display: none }

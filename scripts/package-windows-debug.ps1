@@ -92,6 +92,7 @@ if (-not (Test-Path -LiteralPath $platformArchive -PathType Leaf)) {
 New-Item -ItemType Directory -Path (Join-Path $portable 'examples') | Out-Null
 Copy-Item -LiteralPath $windowExample -Destination (Join-Path $portable 'examples/window-drop-panel') -Recurse
 Copy-Item -LiteralPath $platformExample -Destination (Join-Path $portable 'examples/platform-api-lab') -Recurse
+Copy-Item -LiteralPath (Join-Path $root 'plugins/desktop-clock') -Destination (Join-Path $portable 'examples/desktop-clock') -Recurse
 [IO.File]::WriteAllText((Join-Path $portable '.qtools-portable'), "Qtools portable debug mode`n", $utf8)
 
 $readme = @"
@@ -124,7 +125,10 @@ Qtools $version 插件开发与窗口调试测试版
 3. 点击右上角“独立窗口”，查看示例的自绘标题栏、透明圆角、八向缩放和窗口控制。
 4. 在独立窗内按 Ctrl+Alt+Shift+F12 恢复宿主标题栏，再点“使用自绘标题栏”切回。
 5. 插件 manifest.json 的 window.frame 可选择 host 或 custom；省略配置默认使用宿主标题栏。
-透明圆角是视觉效果；原生窗口命中区域仍为矩形。本期不支持整窗透明度、鼠标穿透或原生命中异形。
+桌面时钟与托盘测试
+1. 在“设置 → 插件”安装 examples/desktop-clock/desktop-clock.qplugin，启用后搜索“桌面时钟”。
+2. 时钟直接在圆形独立窗口中打开。拖动表盘移动窗口，用滑块调整整窗不透明度，检查四角能否点击下方应用。
+3. 点击“隐藏到托盘”，再点击时钟托盘图标或重新搜索。需要恢复窗口操作时，在 Qtools 托盘的“运行中的插件”中选择“恢复可操作窗口”。
 
 插件平台 API 测试：
 1. 在“设置 → 插件”导入 examples/platform-api-lab/platform-api-lab.qplugin，启用后搜索“platform-api-lab”并打开。

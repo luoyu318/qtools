@@ -345,6 +345,27 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
     channel.postMessage({ protocol, id, ok: false, error: pluginFailure(error) });
   }, [protocol]);
 
+  const detach = useCallback(async () => {
+    if (!canDetach || !ready.current || closed.current || moving.current || hostDialogOpen.current) return;
+    dropController.current?.reset('moving');
+    moving.current = true; setBusy(true);
+    try {
+      const viewState = await stateRequest('snapshot');
+      if (closed.current) return;
+      await request('open_plugin_window', { sessionId: launch.activation.sessionId, viewState });
+    } catch (error) {
+      moving.current = false; setBusy(false);
+      callbacks.current.onError(errorText(error));
+    }
+  }, [canDetach, launch.activation.sessionId, stateRequest]);
+
+  useEvent('plugin-tray-event', value => emit('tray.event', value));
+  useEvent('plugin-close-request', value => emit('host.closeRequested', value));
+  useEvent('plugin-close-timeout', () => {
+    if (detached && window.confirm('插件未及时响应，是否强制关闭窗口？')) {
+      void request('desktop_control', { pluginId: launch.runtime.manifest.id, actionName: 'forceCurrent', value: null });
+    }
+  });
   const handleRequest = useCallback(async (channel: MessagePort, message: WireMessage) => {
     if (!message || message.protocol !== protocol || typeof message.id !== 'string' || message.id.length > 64) return;
     const id = message.id;
@@ -397,7 +418,7 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
       if (new TextEncoder().encode(JSON.stringify(params)).byteLength > 256 * 1024) throw { code: 'E_TOO_LARGE', message: '插件请求超过 256 KB。' };
     } catch (error) { respondError(channel, id, error); return; }
     try {
-      const result = await request<unknown>('plugin_request', {
+      const result = method === 'window.detach' ? await detach() : await request<unknown>('plugin_request', {
         sessionId: launch.activation.sessionId,
         requestId: id,
         method,
@@ -409,21 +430,7 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
     } catch (error) {
       respondError(channel, id, error);
     }
-  }, [close, emit, launch, protocol, refreshWindowState, respondError, stateRequest]);
-
-  const detach = useCallback(async () => {
-    if (!canDetach || !ready.current || closed.current || moving.current || hostDialogOpen.current) return;
-    dropController.current?.reset('moving');
-    moving.current = true; setBusy(true);
-    try {
-      const viewState = await stateRequest('snapshot');
-      if (closed.current) return;
-      await request('open_plugin_window', { sessionId: launch.activation.sessionId, viewState });
-    } catch (error) {
-      moving.current = false; setBusy(false);
-      callbacks.current.onError(errorText(error));
-    }
-  }, [canDetach, launch.activation.sessionId, stateRequest]);
+  }, [close, detach, emit, launch, protocol, refreshWindowState, respondError, stateRequest]);
 
   useEffect(() => {
     if (!canDetach) return;

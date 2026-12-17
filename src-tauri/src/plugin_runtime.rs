@@ -235,6 +235,13 @@ impl PluginRuntimeManager {
         }
     }
 
+    pub fn tray_event(&self, id: &str, event: Value) -> bool {
+        self.entries
+            .lock()
+            .ok()
+            .and_then(|e| e.get(id).cloned())
+            .is_some_and(|e| e.try_send(json!({"kind":"tray","event":event})))
+    }
     pub fn statuses(&self) -> Vec<PluginRuntimeStatus> {
         let mut result: Vec<_> = self
             .entries
@@ -408,6 +415,9 @@ impl PluginRuntimeManager {
         if self.shutdown.load(Ordering::SeqCst) {
             self.stop_entry(app, &entry).await;
             return Err("Qtools 正在退出。".into());
+        }
+        if let Some(t) = &entry.manifest.tray {
+            let _ = crate::desktop::register(app, &entry.manifest, t.clone(), false);
         }
         startup.armed = false;
         Ok(entry)
@@ -802,7 +812,6 @@ impl PluginRuntimeManager {
 }
 
 impl RuntimeEntry {
-    #[cfg(test)]
     fn try_send(&self, frame: Value) -> bool {
         let Ok(frame) = encode_frame(&self.auth_token, frame) else {
             return false;
@@ -1093,6 +1102,7 @@ fn finish_entry(app: &tauri::AppHandle, entry: &RuntimeEntry, error: Option<Stri
         return;
     }
     entry.stopping.store(true, Ordering::SeqCst);
+    crate::desktop::stopped(app, &entry.plugin_id);
     plugin_platform::cleanup_session(&app.state::<AppState>(), &entry.identity.session_id);
     if let Ok(mut sender) = entry.sender.lock() {
         sender.take();

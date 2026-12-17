@@ -2,7 +2,7 @@
  * can load scripts without requiring module CORS or allowing same-origin access. */
 (function installQtoolsSdk(root) {
   'use strict';
-  const SDK_VERSION = '0.8.3';
+  const SDK_VERSION = '0.9.0';
   const LIMIT = 256 * 1024;
   const CHUNK = 64 * 1024;
   const MAX_TRANSFER = 256 * 1024 * 1024;
@@ -151,6 +151,7 @@
         catch { item.reject(error('E_CONTEXT_EXPIRED', 'The Qtools channel is closed.')); }
       });
     }
+    let closeSubscriber;
     function on(name, listener) {
       if (typeof name !== 'string' || typeof listener !== 'function') throw error('E_INVALID_PARAMS', 'An event name and listener are required.');
       if (disposed) return () => {};
@@ -470,7 +471,31 @@
       },
       clipboard: { readText: opts => request('clipboard.readText', {}, opts), writeText: (text, opts) => request('clipboard.writeText', { text }, opts), readImage: opts => request('clipboard.readImage', {}, opts), writeImage: (image, opts) => request('clipboard.writeImage', image, opts) },
       ui: { notify: (message, title, opts) => request('ui.notify', { message, ...(title ? { title } : {}) }, opts), resize: call('ui.resize'), onFileDragDrop: listener => on('host.fileDragDrop', listener) },
+      tray: {
+        create: call('tray.create'), update: call('tray.update'),
+        remove: opts => request('tray.remove', {}, opts), getState: opts => request('tray.getState', {}, opts),
+        onEvent: listener => on('tray.event', listener),
+      },
       window: {
+        detach: opts => request('window.detach', {}, opts),
+        show: opts => request('window.show', {}, opts), hide: opts => request('window.hide', {}, opts),
+        focus: opts => request('window.focus', {}, opts), setOpacity: call('window.setOpacity'),
+        setShape: call('window.setShape'), setHitTest: call('window.setHitTest'), setBackdrop: call('window.setBackdrop'),
+        onCloseRequested(handler) {
+          if (typeof handler !== 'function' || closeSubscriber) throw new TypeError('Expected one close handler');
+          closeSubscriber = handler;
+          const off = on('host.closeRequested', async event => {
+            let action;
+            try { action = await handler(event) ?? 'default'; } catch { action = 'cancel'; }
+            await request('window.resolveClose', { requestId: event.requestId, action }).catch(() => {});
+          });
+          void request('window.watchClose', { enabled: true }).catch(() => {});
+          return () => {
+            if (closeSubscriber !== handler) return;
+            off(); closeSubscriber = undefined;
+            void request('window.watchClose', { enabled: false }).catch(() => {});
+          };
+        },
         getState: opts => request('window.getState', {}, opts),
         startDragging: opts => request('window.startDragging', {}, opts), startResize: call('window.startResize'),
         minimize: opts => request('window.minimize', {}, opts), maximize: opts => request('window.maximize', {}, opts),

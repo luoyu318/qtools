@@ -26,6 +26,9 @@ pub const MAX_MESSAGE_BYTES: usize = 256 * 1024;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManifestV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray: Option<serde_json::Value>,
+
     pub manifest_version: u8,
     pub id: String,
     pub version: String,
@@ -159,6 +162,9 @@ fn command_mode<'de, D: serde::Deserializer<'de>>(
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginCommand {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_mode: Option<String>,
+
     pub id: String,
     pub title: String,
     #[serde(
@@ -749,6 +755,32 @@ pub(crate) fn validate_manifest(
             return Err("窗口配置需要 manifestVersion 2 或 3 的界面插件。".into());
         }
         window.validate()?;
+        if manifest.manifest_version != 3
+            && (window.open_mode.is_some()
+                || window.close_behavior.is_some()
+                || window.shape.is_some()
+                || window.opacity.is_some()
+                || window.backdrop.is_some())
+        {
+            return Err("Desktop window options require manifest v3".into());
+        }
+        crate::desktop::validate_options(window)?;
+        if window.close_behavior.as_deref() == Some("hideToTray") && manifest.tray.is_none() {
+            return Err("hideToTray requires tray".into());
+        }
+    }
+    if let Some(tray) = &manifest.tray {
+        crate::desktop::validate_tray(tray, manifest)?;
+    }
+    for c in &manifest.contributes.commands {
+        if let Some(mode) = &c.open_mode {
+            if manifest.manifest_version != 3
+                || !matches!(mode.as_str(), "embedded" | "detached")
+                || !matches!(c.mode.unwrap_or_default(), CommandMode::View)
+            {
+                return Err("invalid command openMode".into());
+            }
+        }
     }
     if !valid_plugin_id(&manifest.id) {
         return Err("插件 ID 必须为小写反向域名格式。".into());
@@ -1729,6 +1761,11 @@ mod tests {
             assert_eq!(serialized["window"], manifest["window"]);
         }
 
+        manifest["window"]["opacity"] = serde_json::json!(0.5);
+        manifest["manifestVersion"] = serde_json::json!(2);
+        assert!(validate(&manifest).unwrap_err().contains("manifest v3"));
+        manifest["manifestVersion"] = serde_json::json!(3);
+        assert!(validate(&manifest).is_ok());
         manifest["entry"] = serde_json::json!("");
         manifest["backend"] = serde_json::json!("backend.mjs");
         assert!(validate(&manifest).unwrap_err().contains("界面插件"));
@@ -1742,7 +1779,7 @@ mod tests {
         manifest["manifestVersion"] = serde_json::json!(2);
         for window in [
             serde_json::Value::Null,
-            serde_json::json!({"frame": "custom", "opacity": 0.5}),
+            serde_json::json!({"frame": "custom", "unknownOpacity": 0.5}),
             serde_json::json!({"frame": null}),
         ] {
             manifest["window"] = window;

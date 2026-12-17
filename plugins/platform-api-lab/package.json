@@ -5,14 +5,14 @@
   "type": "module",
   "scripts": {
     "build": "qtools-plugin build .",
-    "validate": "qtools-plugin validate . --host-version 0.8.3",
-    "pack": "qtools-plugin pack . --out platform-api-lab.qplugin --host-version 0.8.3",
+    "validate": "qtools-plugin validate . --host-version 0.9.0",
+    "pack": "qtools-plugin pack . --out platform-api-lab.qplugin --host-version 0.9.0",
     "test": "node --test"
   },
   "dependencies": {
-    "@qtools/plugin-sdk": "0.8.3"
+    "@qtools/plugin-sdk": "0.9.0"
   },
   "devDependencies": {
-    "qtools-plugin": "0.8.3"
+    "qtools-plugin": "0.9.0"
   }
 }
