@@ -73,13 +73,6 @@ async function check() {
   const versions = await loadVersions();
   assertVersions(versions);
   const runtime = await fs.readFile(path.join(root, 'packages/plugin-sdk/runtime.js'), 'utf8');
-  const lab = await readJson('plugins/platform-api-lab/package.json');
-  const labRuntime = await fs.readFile(path.join(root, 'plugins/platform-api-lab/src/qtools-sdk.js'), 'utf8');
-  if (lab.dependencies?.['@qtools/plugin-sdk'] !== versions.sdk
-      || lab.devDependencies?.['qtools-plugin'] !== versions.cli
-      || labRuntime.replaceAll('\r\n', '\n') !== runtime.replaceAll('\r\n', '\n')) {
-    throw new Error('Platform API lab tooling or SDK runtime is out of sync.');
-  }
   const nodeRuntime = await fs.readFile(path.join(root, 'packages/plugin-sdk/node.cjs'), 'utf8');
   if (!runtime.includes(`const SDK_VERSION = '${versions.host}'`)
       || !nodeRuntime.includes(`SDK_VERSION: '${versions.host}'`)) {
@@ -149,12 +142,6 @@ async function setVersion(nextVersion) {
   await replaceText('packages/plugin-sdk/node.cjs', [[`SDK_VERSION: '${old.sdk}'`, `SDK_VERSION: '${nextVersion}'`]]);
 
   const currentLabels = [
-    ['plugins/platform-api-lab/package.json', [
-      [`"@qtools/plugin-sdk": "${old.sdk}"`, `"@qtools/plugin-sdk": "${nextVersion}"`],
-      [`"qtools-plugin": "${old.cli}"`, `"qtools-plugin": "${nextVersion}"`],
-      [`--host-version ${old.host}`, `--host-version ${nextVersion}`],
-    ]],
-    ['plugins/platform-api-lab/README.md', [[`--host-version ${old.host}`, `--host-version ${nextVersion}`]]],
     ['packages/plugin-sdk/README.md', [[`SDK ${old.sdk}`, `SDK ${nextVersion}`]]],
     ['tools/qtools-plugin/README.md', [
       [`qtools-plugin-sdk-${old.sdk}.tgz`, `qtools-plugin-sdk-${nextVersion}.tgz`],

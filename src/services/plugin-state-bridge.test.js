@@ -29,14 +29,14 @@ function fakePort() {
   };
 }
 
-function bridge(html = '', connect = true, escapeToHost = false, developmentConsole = false, restoreWindowFrame = false, detachToHost = false) {
+function bridge(html = '', connect = true, escapeToHost = false, developmentConsole = false, restoreWindowFrame = false) {
   const window = new Window();
   windows.push(window);
   const document = window.document;
   document.body.innerHTML = html;
   vm.runInNewContext(source, { window, document, TextEncoder, queueMicrotask, setTimeout, clearTimeout });
   const sendInit = (type, port, sourceWindow = window.parent) => {
-    window.dispatchEvent(new window.MessageEvent('message', { source: sourceWindow, data: { type, escapeToHost, developmentConsole, restoreWindowFrame, detachToHost }, ports: [port] }));
+    window.dispatchEvent(new window.MessageEvent('message', { source: sourceWindow, data: { type, escapeToHost, developmentConsole, restoreWindowFrame }, ports: [port] }));
   };
   const statePort = fakePort();
   if (connect) sendInit('qtools:state-init', statePort);
@@ -62,59 +62,6 @@ afterEach(() => {
 });
 
 describe('sandboxed plugin form-state bridge', () => {
-  it('relays the embedded-window shortcut only when the host enables it', () => {
-    const context = bridge('', true, false, false, false, true);
-    for (const modifiers of [{ ctrlKey: true }, { metaKey: true }]) {
-      const event = new context.window.KeyboardEvent('keydown', { key: 'D', bubbles: true, cancelable: true, ...modifiers });
-      context.document.body.dispatchEvent(event);
-      expect(event.defaultPrevented).toBe(true);
-    }
-    expect(context.statePort.replies).toEqual([{ event: 'runtime.detach' }, { event: 'runtime.detach' }]);
-
-    const disabled = bridge();
-    const disabledEvent = new disabled.window.KeyboardEvent('keydown', { key: 'd', ctrlKey: true, bubbles: true, cancelable: true });
-    disabled.document.body.dispatchEvent(disabledEvent);
-    expect(disabledEvent.defaultPrevented).toBe(false);
-    expect(disabled.statePort.replies).toEqual([]);
-  });
-
-  it('relays Ctrl+D from plugin editors before plugin handlers and ignores key repeats', () => {
-    const editing = bridge('<input><textarea></textarea><select><option>one</option></select><div contenteditable="true"><span id="editable-child">text</span></div><div role="textbox" tabindex="0"></div>', true, false, false, false, true);
-    const targets = editing.document.querySelectorAll('input, textarea, select, #editable-child, [role="textbox"]');
-    let pluginKeys = 0;
-    for (const target of targets) {
-      target.addEventListener('keydown', () => { pluginKeys++; });
-      for (const repeat of [false, true]) {
-        const event = new editing.window.KeyboardEvent('keydown', { key: 'd', ctrlKey: true, repeat, bubbles: true, cancelable: true });
-        target.dispatchEvent(event);
-        expect(event.defaultPrevented).toBe(true);
-      }
-    }
-    expect(pluginKeys).toBe(0);
-    expect(editing.statePort.replies).toEqual(Array.from(targets, () => ({ event: 'runtime.detach' })));
-  });
-
-  it('leaves composition and other combinations alone when the detach shortcut is enabled', () => {
-    const editing = bridge('<textarea></textarea>', true, false, false, false, true);
-    const editor = editing.document.querySelector('textarea');
-    for (const options of [
-      { altKey: true }, { shiftKey: true }, { ctrlKey: false }, { ctrlKey: true, metaKey: true },
-      { isComposing: true }, { keyCode: 229 }, { key: 'f' },
-    ]) {
-      const event = new editing.window.KeyboardEvent('keydown', { key: 'd', ctrlKey: true, bubbles: true, cancelable: true, ...options });
-      editor.dispatchEvent(event);
-      expect(event.defaultPrevented).toBe(false);
-    }
-    editor.dispatchEvent(new editing.window.CompositionEvent('compositionstart', { bubbles: true }));
-    const composingEvent = new editing.window.KeyboardEvent('keydown', { key: 'd', code: 'KeyD', ctrlKey: true, bubbles: true, cancelable: true });
-    editor.dispatchEvent(composingEvent);
-    expect(composingEvent.defaultPrevented).toBe(false);
-    expect(editing.statePort.replies).toEqual([]);
-    editor.dispatchEvent(new editing.window.CompositionEvent('compositionend', { bubbles: true }));
-    editor.dispatchEvent(new editing.window.KeyboardEvent('keydown', { key: 'Unidentified', code: 'KeyD', ctrlKey: true, bubbles: true, cancelable: true }));
-    expect(editing.statePort.replies).toEqual([{ event: 'runtime.detach' }]);
-  });
-
   it('relays the frame recovery shortcut only when the detached host enables it', () => {
     for (const enabled of [false, true]) {
       const context = bridge('<input>', true, false, false, enabled);

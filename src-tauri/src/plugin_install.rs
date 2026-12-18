@@ -69,6 +69,53 @@ fn rename_with_retry(source: &Path, destination: &Path) -> Result<(), String> {
     ))
 }
 
+fn copy_staged_tree(stage: &Path, destination: &Path, package_hash: &str) -> Result<(), String> {
+    fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
+        for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            if entry.file_name() == ".qtools-package-sha256" {
+                continue;
+            }
+            let source_path = entry.path();
+            let target_path = target.join(entry.file_name());
+            let metadata = fs::symlink_metadata(&source_path).map_err(|error| error.to_string())?;
+            if metadata.file_type().is_symlink() {
+                return Err("插件暂存区出现了符号链接。".into());
+            }
+            if metadata.is_dir() {
+                fs::create_dir(&target_path).map_err(|error| error.to_string())?;
+                copy_tree(&source_path, &target_path)?;
+            } else if metadata.is_file() {
+                let mut source_file =
+                    fs::File::open(&source_path).map_err(|error| error.to_string())?;
+                let mut target_file = fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&target_path)
+                    .map_err(|error| error.to_string())?;
+                std::io::copy(&mut source_file, &mut target_file)
+                    .map_err(|error| error.to_string())?;
+                target_file.sync_all().map_err(|error| error.to_string())?;
+            } else {
+                return Err("插件暂存区包含不支持的文件类型。".into());
+            }
+        }
+        Ok(())
+    }
+    fs::create_dir(destination).map_err(|error| error.to_string())?;
+    let mut marker = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(destination.join(".qtools-package-sha256"))
+        .map_err(|error| error.to_string())?;
+    marker
+        .write_all(package_hash.as_bytes())
+        .and_then(|_| marker.sync_all())
+        .map_err(|error| error.to_string())?;
+    drop(marker);
+    copy_tree(stage, destination)
+}
+
 impl Install {
     pub fn prepare(
         package: &plugin::ValidatedPackage,
@@ -98,7 +145,7 @@ impl Install {
             return Err("此插件存在待恢复的安装记录，请重启 Qtools 完成恢复后重试。".into());
         }
         let stage = root.join(&transaction.journal.stage);
-        let package_directory = package.directory.path().to_owned();
+        fs::create_dir(&stage).map_err(|e| e.to_string())?;
         let written = (|| {
             for (relative, source) in &package.files {
                 plugin::validate_package_path(relative)?;
@@ -108,53 +155,30 @@ impl Install {
                 {
                     return Err("插件资源路径无效。".to_string());
                 }
+                let target = stage.join(relative);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
                 let metadata = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
                 if !metadata.is_file() || metadata.file_type().is_symlink() {
                     return Err("插件解压资源不是普通文件。".to_string());
                 }
-            }
-            // Validation already extracted the archive into a private directory. Keep that
-            // directory as the transaction stage when both locations share a volume. This
-            // turns the install hand-off into one directory rename instead of copying every
-            // extracted file again. A copy fallback preserves installs whose temp directory is
-            // on a different volume than the configured plugin directory.
-            if let Err(rename_error) = fs::rename(&package_directory, &stage) {
-                fs::create_dir(&stage).map_err(|error| {
-                    format!("无法创建插件暂存目录（移动解压目录失败：{rename_error}）：{error}")
-                })?;
-                for (relative, source) in &package.files {
-                    let target = stage.join(relative);
-                    if let Some(parent) = target.parent() {
-                        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                    }
-                    let metadata = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
-                    if !metadata.is_file() || metadata.file_type().is_symlink() {
-                        return Err("插件解压资源不是普通文件。".to_string());
-                    }
-                    let mut source_file = fs::File::open(source).map_err(|e| e.to_string())?;
-                    let mut file = fs::OpenOptions::new()
-                        .create_new(true)
-                        .write(true)
-                        .open(target)
-                        .map_err(|e| e.to_string())?;
-                    let copied =
-                        std::io::copy(&mut source_file, &mut file).map_err(|e| e.to_string())?;
-                    if copied != metadata.len() || copied > plugin::MAX_FILE_BYTES {
-                        return Err("插件解压资源大小异常。".to_string());
-                    }
+                let mut source_file = fs::File::open(source).map_err(|e| e.to_string())?;
+                let mut file = fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(target)
+                    .map_err(|e| e.to_string())?;
+                let copied =
+                    std::io::copy(&mut source_file, &mut file).map_err(|e| e.to_string())?;
+                if copied != metadata.len() || copied > plugin::MAX_FILE_BYTES {
+                    return Err("插件解压资源大小异常。".to_string());
                 }
+                file.sync_all().map_err(|e| e.to_string())?;
+                drop(file);
             }
-            let mut marker = fs::OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(stage.join(".qtools-package-sha256"))
+            fs::write(stage.join(".qtools-package-sha256"), &package.package_hash)
                 .map_err(|e| e.to_string())?;
-            marker
-                .write_all(package.package_hash.as_bytes())
-                .and_then(|_| marker.sync_all())
-                .map_err(|e| e.to_string())?;
-            drop(marker);
             let mut journal_file = fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)
@@ -169,9 +193,9 @@ impl Install {
                 rename_with_retry(&destination, &root.join(&transaction.journal.backup))
                     .map_err(|e| format!("无法暂存旧插件：{e}"))?;
             }
-            rename_with_retry(&stage, &destination).map_err(|e| {
+            copy_staged_tree(&stage, &destination, &package.package_hash).map_err(|e| {
                 format!(
-                    "无法提交插件版本（{} → {}）：{e}",
+                    "无法写入插件版本（{} → {}）：{e}",
                     stage.display(),
                     destination.display()
                 )

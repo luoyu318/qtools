@@ -3,7 +3,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use image::ImageFormat;
 use std::{
     fs,
-    io::{Cursor, Read},
+    io::Read,
     path::{Component, Path},
 };
 
@@ -40,34 +40,6 @@ fn mime_type(path: &Path, bytes: &[u8]) -> Option<&'static str> {
         }
         _ => None,
     }
-}
-
-fn data_url(path: &Path, bytes: &[u8]) -> Option<String> {
-    if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
-        return None;
-    }
-    let mime = mime_type(path, bytes)?;
-    Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
-}
-
-/// Read only the declared artwork from an already validated or hash-verified
-/// package. Repository artwork does not require installing or running a plugin.
-pub(crate) fn load_archive(manifest: &ManifestV1, bytes: &[u8]) -> Option<String> {
-    if !valid_plugin_id(&manifest.id) {
-        return None;
-    }
-    let relative = manifest.icon.as_deref()?;
-    validate_package_path(relative).ok()?;
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
-    let file = archive.by_name(relative).ok()?;
-    if file.is_dir() || file.is_symlink() || file.size() > MAX_ICON_BYTES as u64 {
-        return None;
-    }
-    let mut artwork = Vec::new();
-    file.take(MAX_ICON_BYTES as u64 + 1)
-        .read_to_end(&mut artwork)
-        .ok()?;
-    data_url(Path::new(relative), &artwork)
 }
 
 /// Load only the declared artwork inside this plugin's installation. Artwork is
@@ -116,7 +88,11 @@ pub(crate) fn load(manifest: &ManifestV1, plugin_directory: &Path) -> Option<Str
     file.take(MAX_ICON_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    data_url(&path, &bytes)
+    if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
+        return None;
+    }
+    let mime = mime_type(&path, &bytes)?;
+    Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
 #[cfg(test)]
@@ -157,49 +133,6 @@ mod tests {
         })).unwrap()
     }
     const SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="red"/></svg>"#;
-
-    fn archive(path: &str, artwork: &[u8]) -> Vec<u8> {
-        use std::io::Write;
-        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        writer
-            .start_file(path, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(artwork).unwrap();
-        writer.finish().unwrap().into_inner()
-    }
-
-    #[test]
-    fn archive_artwork_matches_the_installed_icon_without_installation() {
-        let fixture = Fixture::new();
-        let manifest = manifest(Some("dist/icon.svg"));
-        fs::write(fixture.path("dist/icon.svg"), SVG).unwrap();
-        let bytes = archive("dist/icon.svg", SVG);
-        assert_eq!(load_archive(&manifest, &bytes), load(&manifest, &fixture.0));
-        assert!(load_archive(&manifest, b"not a zip").is_none());
-        assert!(load_archive(&manifest, &archive("other.svg", SVG)).is_none());
-    }
-
-    #[test]
-    fn archive_artwork_keeps_the_same_optional_size_and_path_limits() {
-        let bytes = archive("icon.svg", SVG);
-        for path in [
-            None,
-            Some("../icon.svg"),
-            Some("https://example.com/icon.svg"),
-        ] {
-            assert!(load_archive(&manifest(path), &bytes).is_none());
-        }
-        for artwork in [Vec::new(), vec![0xff], vec![b' '; MAX_ICON_BYTES + 1]] {
-            assert!(
-                load_archive(&manifest(Some("icon.svg")), &archive("icon.svg", &artwork)).is_none()
-            );
-        }
-        assert!(load_archive(
-            &manifest(Some("icon.txt")),
-            &archive("icon.txt", b"not an image")
-        )
-        .is_none());
-    }
 
     #[test]
     fn loaded_artwork_survives_descriptors_search_context_and_runtime() {
@@ -267,10 +200,6 @@ mod tests {
             fs::write(fixture.path("icon.bin"), signature).unwrap();
             let icon = load(&manifest(Some("icon.bin")), &fixture.0).unwrap();
             assert!(icon.starts_with(&format!("data:{expected};base64,")));
-            assert_eq!(
-                load_archive(&manifest(Some("icon.bin")), &archive("icon.bin", signature)),
-                Some(icon)
-            );
         }
     }
 

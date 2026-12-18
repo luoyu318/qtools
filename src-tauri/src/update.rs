@@ -9,11 +9,8 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
@@ -143,7 +140,7 @@ pub struct UpdateService {
     snapshot: Mutex<UpdateSnapshot>,
     available: Mutex<Option<UpdateInfo>>,
     downloaded: Mutex<Option<DownloadedUpdate>>,
-    cancel: Mutex<Arc<AtomicBool>>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl UpdateService {
@@ -166,7 +163,7 @@ impl UpdateService {
             }),
             available: Mutex::new(None),
             downloaded: Mutex::new(None),
-            cancel: Mutex::default(),
+            cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -179,47 +176,6 @@ impl UpdateService {
         snapshot.state = state;
         snapshot.error = error;
         snapshot.clone()
-    }
-
-    fn begin_download(&self) -> Result<Arc<AtomicBool>, String> {
-        let mut snapshot = self.snapshot.lock().expect("update state poisoned");
-        if matches!(
-            snapshot.state,
-            UpdateStatus::Downloading | UpdateStatus::Verifying
-        ) {
-            return Err("更新包正在下载或校验中".into());
-        }
-        // A cancelled read can still be awaiting its next chunk when a retry starts.
-        let cancel = Arc::new(AtomicBool::new(false));
-        *self.cancel.lock().expect("update state poisoned") = cancel.clone();
-        snapshot.state = UpdateStatus::Downloading;
-        snapshot.downloaded_bytes = Some(0);
-        snapshot.error = None;
-        Ok(cancel)
-    }
-
-    fn cancel_download(&self) -> UpdateSnapshot {
-        let mut snapshot = self.snapshot.lock().expect("update state poisoned");
-        if matches!(snapshot.state, UpdateStatus::Downloading) {
-            self.cancel
-                .lock()
-                .expect("update state poisoned")
-                .store(true, Ordering::SeqCst);
-            snapshot.state = UpdateStatus::Cancelled;
-        }
-        snapshot.clone()
-    }
-
-    fn record_download(&self, cancel: &AtomicBool, received: u64, complete: bool) -> bool {
-        let mut snapshot = self.snapshot.lock().expect("update state poisoned");
-        if cancel.load(Ordering::SeqCst) || !matches!(snapshot.state, UpdateStatus::Downloading) {
-            return false;
-        }
-        snapshot.downloaded_bytes = Some(received);
-        if complete {
-            snapshot.state = UpdateStatus::Verifying;
-        }
-        true
     }
 
     fn emit<R: tauri::Runtime>(&self, app: &AppHandle<R>) {
@@ -465,17 +421,20 @@ pub async fn download_update<R: tauri::Runtime>(
         .map_err(|_| "更新状态已损坏".to_string())?
         .clone()
         .ok_or_else(|| "当前没有可下载的更新".to_string())?;
-    let cancel = service.begin_download()?;
+    service
+        .cancel
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    service.set_snapshot(UpdateStatus::Downloading, None);
     service.emit(&app);
-    let result = download(
+    match download(
         &app,
         service.config.distribution,
         &info,
         &service.config.cache_directory,
-        &cancel,
+        &service.cancel,
     )
-    .await;
-    match result {
+    .await
+    {
         Ok(downloaded) => {
             let mut snapshot = service
                 .snapshot
@@ -493,16 +452,15 @@ pub async fn download_update<R: tauri::Runtime>(
             service.emit(&app);
             Ok(output)
         }
-        Err(error) => {
-            let mut snapshot = service.snapshot.lock().expect("update state poisoned");
-            if cancel.load(Ordering::SeqCst) {
-                return Ok(snapshot.clone());
-            }
-            snapshot.state = UpdateStatus::Failed;
-            snapshot.error = Some(error.to_string());
-            drop(snapshot);
+        Err(UpdateError::Cancelled) => {
+            let snapshot = service.set_snapshot(UpdateStatus::Cancelled, None);
             service.emit(&app);
-            Ok(service.snapshot())
+            Ok(snapshot)
+        }
+        Err(error) => {
+            let snapshot = service.set_snapshot(UpdateStatus::Failed, Some(error.to_string()));
+            service.emit(&app);
+            Ok(snapshot)
         }
     }
 }
@@ -510,7 +468,10 @@ pub async fn download_update<R: tauri::Runtime>(
 #[tauri::command]
 pub fn cancel_update<R: tauri::Runtime>(app: AppHandle<R>) -> Result<UpdateSnapshot, String> {
     let service = app.state::<UpdateService>();
-    let snapshot = service.cancel_download();
+    service
+        .cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let snapshot = service.set_snapshot(UpdateStatus::Cancelled, None);
     service.emit(&app);
     Ok(snapshot)
 }
@@ -757,14 +718,6 @@ pub fn updater<R: tauri::Runtime>(
     app: &AppHandle<R>,
     distribution: DistributionKind,
 ) -> Result<tauri_plugin_updater::Updater, UpdateError> {
-    build_updater(app, distribution, false)
-}
-
-fn build_updater<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-    distribution: DistributionKind,
-    verify_current: bool,
-) -> Result<tauri_plugin_updater::Updater, UpdateError> {
     let key = PUBLIC_KEY.trim();
     if key.is_empty() {
         return Err(UpdateError::MissingPublicKey);
@@ -783,13 +736,6 @@ fn build_updater<R: tauri::Runtime>(
         .target(target)
         .endpoints(vec![endpoint])
         .map_err(|error| UpdateError::Updater(error.to_string()))?;
-    // Equality is enabled only for verifying the legacy installed package.
-    // Discovery, download and installation retain the default newer-only rule.
-    let builder = if verify_current {
-        builder.version_comparator(|current, release| release.version == current)
-    } else {
-        builder
-    };
     builder
         .build()
         .map_err(|error| UpdateError::Updater(error.to_string()))
@@ -814,60 +760,6 @@ pub async fn check<R: tauri::Runtime>(
         .map_err(|error| UpdateError::InvalidManifest(error.to_string()))?;
     let version = semver::Version::parse(&manifest.version)
         .map_err(|error| UpdateError::InvalidManifest(error.to_string()))?;
-    if manifest.qtools.sequence == last_sequence {
-        let service = app.state::<UpdateService>();
-        let fingerprint = repeated_manifest_fingerprint(
-            &raw_json,
-            target,
-            last_sequence,
-            &current.to_string(),
-            &service.config.profile_directory,
-        )?;
-        if let Some(fingerprint) = fingerprint {
-            let platform = &manifest.platforms[target];
-            let path = service.config.cache_directory.join(format!(
-                "qtools-update-{}.pkg",
-                safe_version(&manifest.version)
-            ));
-            let bytes = match fs::metadata(&path) {
-                Ok(metadata) if metadata.len() == platform.bytes => fs::read(&path)?,
-                Ok(_) => return Err(UpdateError::HashMismatch),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    download_package(
-                        &platform.url,
-                        Some(platform.bytes),
-                        &AtomicBool::new(false),
-                        |_| {},
-                    )
-                    .await?
-                }
-                Err(error) => return Err(error.into()),
-            };
-            let update = build_updater(app, distribution, true)?
-                .restore_update(raw_json.clone())
-                .map_err(|error| UpdateError::Updater(error.to_string()))?
-                .ok_or_else(|| UpdateError::InvalidManifest("旧更新记录与当前版本不一致".into()))?;
-            accept_legacy_manifest(
-                &service.config.profile_directory,
-                last_sequence,
-                &fingerprint,
-                || {
-                    if bytes.len() as u64 != platform.bytes || sha256_hex(&bytes) != platform.sha256
-                    {
-                        return Err(UpdateError::HashMismatch);
-                    }
-                    update
-                        .verify(&bytes)
-                        .map_err(|error| UpdateError::Updater(error.to_string()))?;
-                    if distribution == DistributionKind::Portable {
-                        verify_installed_portable(&bytes, &service.config.executable)?;
-                    }
-                    Ok(())
-                },
-            )?;
-        }
-        return Ok(None);
-    }
     if version.pre.is_empty() && version.build.is_empty() && version > current {
         let platform = manifest
             .platforms
@@ -902,7 +794,7 @@ pub async fn download<R: tauri::Runtime>(
     distribution: DistributionKind,
     info: &UpdateInfo,
     cache_directory: &Path,
-    cancelled: &AtomicBool,
+    cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<DownloadedUpdate, UpdateError> {
     if distribution.target() != Some(info.target.as_str()) {
         return Err(UpdateError::UnsupportedDistribution);
@@ -913,27 +805,7 @@ pub async fn download<R: tauri::Runtime>(
         .map_err(|error| UpdateError::Updater(error.to_string()))?
         .ok_or_else(|| UpdateError::InvalidManifest("更新版本不高于当前版本".into()))?;
     validate_release_url(&update.download_url, &info.version, distribution)?;
-    let service = app.try_state::<UpdateService>();
-    let mut last_report: Option<Instant> = None;
-    let bytes = download_package(&update.download_url, info.bytes, cancelled, |received| {
-        let Some(service) = &service else { return };
-        if last_report.is_some_and(|time| time.elapsed() < Duration::from_millis(200))
-            && Some(received) != info.bytes
-        {
-            return;
-        }
-        if service.record_download(cancelled, received, false) {
-            last_report = Some(Instant::now());
-            service.emit(app);
-        }
-    })
-    .await?;
-    if let Some(service) = service {
-        if !service.record_download(cancelled, bytes.len() as u64, true) {
-            return Err(UpdateError::Cancelled);
-        }
-        service.emit(app);
-    }
+    let bytes = download_package(&update.download_url, info.bytes, cancelled).await?;
     let hash = sha256_hex(&bytes);
     if hash != info.sha256 {
         return Err(UpdateError::HashMismatch);
@@ -941,14 +813,6 @@ pub async fn download<R: tauri::Runtime>(
     update
         .verify(&bytes)
         .map_err(|error| UpdateError::Updater(error.to_string()))?;
-    // Evidence of a verified download, not acceptance: only the existing
-    // successful-install flow advances update-sequence. Keep evidence per
-    // sequence so downloading another candidate cannot erase installed proof.
-    save_manifest_fingerprint(
-        &app.state::<UpdateService>().config.profile_directory,
-        info.sequence,
-        &manifest_fingerprint(&info.raw_json)?,
-    )?;
     fs::create_dir_all(cache_directory)?;
     let name = format!("qtools-update-{}.pkg", safe_version(&update.version));
     let partial = cache_directory.join(format!("{name}.part"));
@@ -1190,25 +1054,13 @@ async fn fetch_stable_manifest() -> Result<Value, UpdateError> {
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
-    if !is_manifest_json_content_type(content_type) {
+    if !content_type.to_ascii_lowercase().contains("json") {
         return Err(UpdateError::InvalidManifest(
             "更新源未返回 JSON，可能是错误页面或登录页".into(),
         ));
     }
-    let bytes = read_response_limited(response, MAX_MANIFEST_BYTES as u64, None, |_| {}).await?;
+    let bytes = read_response_limited(response, MAX_MANIFEST_BYTES as u64, None).await?;
     serde_json::from_slice(&bytes).map_err(UpdateError::Json)
-}
-
-fn is_manifest_json_content_type(content_type: &str) -> bool {
-    let media_type = content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    media_type == "application/json"
-        || media_type == "text/plain"
-        || (media_type.starts_with("application/") && media_type.ends_with("+json"))
 }
 
 fn secure_http_client() -> Result<reqwest::Client, UpdateError> {
@@ -1259,9 +1111,9 @@ fn validate_manifest(
             "只接受 schema v1 的 stable 通道清单".into(),
         ));
     }
-    if manifest.qtools.sequence == 0 || manifest.qtools.sequence < last_sequence {
+    if manifest.qtools.sequence <= last_sequence {
         return Err(UpdateError::InvalidManifest(
-            "更新清单序号低于已接受序号或无效".into(),
+            "更新清单序号没有高于已接受序号".into(),
         ));
     }
     let version = semver::Version::parse(&manifest.version)
@@ -1297,108 +1149,6 @@ fn validate_manifest(
         &manifest.version,
         target_distribution(target)?,
     )?;
-    Ok(())
-}
-
-fn manifest_fingerprint(raw_json: &Value) -> Result<String, UpdateError> {
-    let mut canonical = raw_json.clone();
-    canonical.sort_all_objects();
-    Ok(sha256_hex(&serde_json::to_vec(&canonical)?))
-}
-
-fn manifest_fingerprint_path(profile: &Path, sequence: u64) -> PathBuf {
-    profile
-        .join("update-manifests")
-        .join(format!("{sequence}.sha256"))
-}
-
-fn save_manifest_fingerprint(
-    profile: &Path,
-    sequence: u64,
-    fingerprint: &str,
-) -> Result<(), UpdateError> {
-    let path = manifest_fingerprint_path(profile, sequence);
-    match fs::read_to_string(&path) {
-        Ok(saved) if saved == fingerprint => return Ok(()),
-        Ok(_) => {
-            return Err(UpdateError::InvalidManifest(
-                "同序号更新清单内容冲突".into(),
-            ))
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    write_atomic(&path.with_extension("tmp"), &path, fingerprint.as_bytes())
-}
-
-/// A matching receipt is usable only after that sequence was committed by
-/// installation AND the manifest version equals the running version. Legacy
-/// integer-only state needs independently verified package evidence first.
-fn repeated_manifest_fingerprint(
-    raw_json: &Value,
-    target: &str,
-    last_sequence: u64,
-    current_version: &str,
-    profile: &Path,
-) -> Result<Option<String>, UpdateError> {
-    let manifest: StableManifest = serde_json::from_value(raw_json.clone())?;
-    validate_manifest(&manifest, target, last_sequence)?;
-    if manifest.qtools.sequence != last_sequence || manifest.version != current_version {
-        return Err(UpdateError::InvalidManifest(
-            "同序号清单与已安装版本不一致".into(),
-        ));
-    }
-    let fingerprint = manifest_fingerprint(raw_json)?;
-    match fs::read_to_string(manifest_fingerprint_path(profile, last_sequence)) {
-        Ok(saved) if saved == fingerprint => Ok(None),
-        Ok(_) => Err(UpdateError::InvalidManifest(
-            "同序号更新清单内容冲突".into(),
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(fingerprint)),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn accept_legacy_manifest(
-    profile: &Path,
-    sequence: u64,
-    fingerprint: &str,
-    verify_package: impl FnOnce() -> Result<(), UpdateError>,
-) -> Result<(), UpdateError> {
-    verify_package()?;
-    save_manifest_fingerprint(profile, sequence, fingerprint)
-}
-
-fn verify_installed_portable(package: &[u8], executable: &Path) -> Result<(), UpdateError> {
-    let mut archive = ZipArchive::new(io::Cursor::new(package))?;
-    if archive.len() > MAX_ARCHIVE_ENTRIES {
-        return Err(UpdateError::PackageTooLarge);
-    }
-    let mut found = false;
-    for index in 0..archive.len() {
-        let mut item = archive.by_index(index)?;
-        let name = item.name().replace('\\', "/");
-        let path = Path::new(&name);
-        validate_relative(path)?;
-        if path.file_name() != Some(std::ffi::OsStr::new("qtools.exe")) {
-            continue;
-        }
-        if found || item.is_dir() || item.size() > MAX_PACKAGE_BYTES {
-            return Err(UpdateError::InvalidManifest("便携包程序条目无效".into()));
-        }
-        found = true;
-        let installed = fs::read(executable)?;
-        let mut candidate = Vec::new();
-        (&mut item)
-            .take(MAX_PACKAGE_BYTES + 1)
-            .read_to_end(&mut candidate)?;
-        if candidate.len() as u64 > MAX_PACKAGE_BYTES || candidate != installed {
-            return Err(UpdateError::HashMismatch);
-        }
-    }
-    if !found {
-        return Err(UpdateError::InvalidManifest("便携包缺少 qtools.exe".into()));
-    }
     Ok(())
 }
 
@@ -1442,8 +1192,7 @@ fn validate_release_url(
 async fn read_response_limited(
     mut response: reqwest::Response,
     limit: u64,
-    cancelled: Option<&AtomicBool>,
-    mut on_progress: impl FnMut(u64),
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Vec<u8>, UpdateError> {
     if response
         .content_length()
@@ -1458,7 +1207,7 @@ async fn read_response_limited(
         .min(usize::MAX as u64) as usize;
     let mut output = Vec::with_capacity(capacity);
     loop {
-        if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
             return Err(UpdateError::Cancelled);
         }
         let Some(chunk) = response
@@ -1472,7 +1221,6 @@ async fn read_response_limited(
             return Err(UpdateError::PackageTooLarge);
         }
         output.extend_from_slice(&chunk);
-        on_progress(output.len() as u64);
     }
     Ok(output)
 }
@@ -1480,8 +1228,7 @@ async fn read_response_limited(
 async fn download_package(
     url: &url::Url,
     expected_bytes: Option<u64>,
-    cancelled: &AtomicBool,
-    on_progress: impl FnMut(u64),
+    cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<u8>, UpdateError> {
     if !allowed_https_url(url) {
         return Err(UpdateError::InsecureEndpoint);
@@ -1508,8 +1255,7 @@ async fn download_package(
     {
         return Err(UpdateError::PackageTooLarge);
     }
-    let bytes =
-        read_response_limited(response, MAX_PACKAGE_BYTES, Some(cancelled), on_progress).await?;
+    let bytes = read_response_limited(response, MAX_PACKAGE_BYTES, Some(cancelled)).await?;
     if expected_bytes.is_some_and(|expected| expected != bytes.len() as u64) {
         return Err(UpdateError::InvalidManifest(
             "更新附件大小与清单不一致".into(),
@@ -2342,65 +2088,6 @@ fn wait_for_process(pid: u32, timeout: std::time::Duration) -> Result<(), String
 mod tests {
     use super::*;
 
-    #[test]
-    fn retry_discards_stale_progress_and_verification_ends_cancellation() {
-        let service = UpdateService::new(UpdateConfig {
-            current_version: "0.7.4".into(),
-            distribution: DistributionKind::Portable,
-            profile_directory: PathBuf::new(),
-            cache_directory: PathBuf::new(),
-            executable: PathBuf::new(),
-            development: false,
-        });
-        service.set_snapshot(UpdateStatus::Available, None);
-        let first = service.begin_download().unwrap();
-        assert!(service.record_download(&first, 10, false));
-        assert!(matches!(
-            service.cancel_download().state,
-            UpdateStatus::Cancelled
-        ));
-        let retry = service.begin_download().unwrap();
-        assert!(!service.record_download(&first, 20, false));
-        assert!(!service.record_download(&first, 30, true));
-        assert_eq!(service.snapshot().downloaded_bytes, Some(0));
-        assert!(service.record_download(&retry, 30, true));
-        assert_eq!(service.snapshot().downloaded_bytes, Some(30));
-        assert!(matches!(
-            service.cancel_download().state,
-            UpdateStatus::Verifying
-        ));
-        assert!(!retry.load(Ordering::SeqCst));
-    }
-
-    #[test]
-    fn reports_only_accepted_update_bytes() {
-        let response = || reqwest::Response::from(tauri::http::Response::new(vec![1_u8, 2, 3]));
-        let mut progress = Vec::new();
-        tauri::async_runtime::block_on(async {
-            let result = read_response_limited(response(), 3, None, |n| progress.push(n)).await;
-            assert_eq!(result.unwrap(), vec![1, 2, 3]);
-            assert_eq!(progress.last(), Some(&3));
-            progress.clear();
-            let result = read_response_limited(response(), 2, None, |n| progress.push(n)).await;
-            assert!(matches!(result, Err(UpdateError::PackageTooLarge)));
-            let cancelled = AtomicBool::new(true);
-            let result =
-                read_response_limited(response(), 3, Some(&cancelled), |n| progress.push(n)).await;
-            assert!(matches!(result, Err(UpdateError::Cancelled)));
-            assert!(progress.is_empty());
-        });
-    }
-
-    #[test]
-    fn accepts_gitee_raw_plain_text_manifest_content_type() {
-        assert!(is_manifest_json_content_type("text/plain; charset=utf-8"));
-        assert!(is_manifest_json_content_type("application/json"));
-        assert!(is_manifest_json_content_type("application/vnd.qtools+json"));
-        assert!(!is_manifest_json_content_type("text/html; charset=utf-8"));
-        assert!(!is_manifest_json_content_type("application/octet-stream"));
-        assert!(!is_manifest_json_content_type(""));
-    }
-
     fn fixture_journal(
         root: &Path,
         transaction: &Path,
@@ -2459,280 +2146,6 @@ mod tests {
         // A check does not persist its sequence: until install commit, the
         // next check sees the same previously accepted local sequence.
         validate_manifest(&manifest, "windows-x86_64-nsis", 0).unwrap();
-    }
-
-    fn installed_manifest(target: &str) -> Value {
-        let distribution = target_distribution(target).unwrap();
-        let file = match distribution {
-            DistributionKind::Portable => "Qtools-0.8.1-portable-win-x64.zip",
-            _ => "Qtools_0.8.1_x64-setup.exe",
-        };
-        serde_json::json!({
-            "version": "0.8.1", "notes": "release notes",
-            "qtools": {"schemaVersion": 1, "channel": "stable", "sequence": 7},
-            "platforms": {target: {
-                "url": format!("https://gitee.com/luoyu318/qtools/releases/download/v0.8.1/{file}"),
-                "signature": "package signature", "bytes": 1024,
-                "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-            }}
-        })
-    }
-
-    #[test]
-    fn installed_manifest_is_repeatable_after_restart_without_consuming_sequence() {
-        for target in ["windows-x86_64-portable", "windows-x86_64-nsis"] {
-            let profile = tempfile::tempdir().unwrap();
-            let raw = installed_manifest(target);
-            // Verified download alone must not advance the acceptance floor.
-            save_manifest_fingerprint(profile.path(), 7, &manifest_fingerprint(&raw).unwrap())
-                .unwrap();
-            assert_eq!(read_sequence(profile.path()).unwrap(), 0);
-            write_sequence(profile.path(), 7).unwrap();
-            for _ in 0..3 {
-                assert_eq!(
-                    repeated_manifest_fingerprint(&raw, target, 7, "0.8.1", profile.path())
-                        .unwrap(),
-                    None
-                );
-                assert_eq!(
-                    fs::read_to_string(profile.path().join("update-sequence")).unwrap(),
-                    "7\n"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn integer_only_081_state_requires_verified_legacy_evidence() {
-        let profile = tempfile::tempdir().unwrap();
-        let target = "windows-x86_64-portable";
-        let raw = installed_manifest(target);
-        fs::write(profile.path().join("update-sequence"), b"7\r\n").unwrap();
-        let fingerprint = repeated_manifest_fingerprint(
-            &raw,
-            target,
-            read_sequence(profile.path()).unwrap(),
-            "0.8.1",
-            profile.path(),
-        )
-        .unwrap()
-        .unwrap();
-        // Signature/verification failure must never bootstrap a trusted receipt.
-        let result = accept_legacy_manifest(profile.path(), 7, &fingerprint, || {
-            Err(UpdateError::Updater("invalid signature".into()))
-        });
-        assert!(matches!(result, Err(UpdateError::Updater(_))));
-        assert!(!manifest_fingerprint_path(profile.path(), 7).exists());
-        accept_legacy_manifest(profile.path(), 7, &fingerprint, || Ok(())).unwrap();
-        assert_eq!(
-            repeated_manifest_fingerprint(&raw, target, 7, "0.8.1", profile.path()).unwrap(),
-            None
-        );
-        assert_eq!(
-            fs::read(profile.path().join("update-sequence")).unwrap(),
-            b"7\r\n"
-        );
-    }
-
-    #[test]
-    fn legacy_bootstrap_checks_real_signature_payload_and_signed_version() {
-        // An independent disposable test key signed the four bytes `test`
-        // with --app-version 0.8.1. Its private key was discarded.
-        let fixture: Value =
-            serde_json::from_str(include_str!("../test-fixtures/update-signature.json")).unwrap();
-        for case in [
-            "valid",
-            "bad signature",
-            "bad payload",
-            "wrong signed version",
-        ] {
-            let profile = tempfile::tempdir().unwrap();
-            let target = "windows-x86_64-nsis";
-            let mut raw = installed_manifest(target);
-            raw["platforms"][target]["signature"] = fixture["signature"].clone();
-            let version = if case == "wrong signed version" {
-                "0.8.2"
-            } else {
-                "0.8.1"
-            };
-            raw["version"] = serde_json::json!(version);
-            raw["platforms"][target]["url"] = serde_json::json!(format!(
-                "https://gitee.com/luoyu318/qtools/releases/download/v{version}/Qtools_{version}_x64-setup.exe"
-            ));
-            if case == "bad signature" {
-                raw["platforms"][target]["signature"] = serde_json::json!("invalid signature");
-            }
-            let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-            context.package_info_mut().version = version.parse().unwrap();
-            context.config_mut().plugins.0.insert(
-                "updater".into(),
-                serde_json::json!({"endpoints": [STABLE_ENDPOINT], "pubkey": fixture["publicKey"]}),
-            );
-            let app = tauri::test::mock_builder()
-                .plugin(
-                    tauri_plugin_updater::Builder::new()
-                        .pubkey(fixture["publicKey"].as_str().unwrap())
-                        .build(),
-                )
-                .build(context)
-                .unwrap();
-            let updater = app
-                .updater_builder()
-                .pubkey(fixture["publicKey"].as_str().unwrap())
-                .target(target)
-                .version_comparator(|current, release| current == release.version)
-                .build()
-                .unwrap();
-            let fingerprint =
-                repeated_manifest_fingerprint(&raw, target, 7, version, profile.path())
-                    .unwrap()
-                    .unwrap();
-            let result = accept_legacy_manifest(profile.path(), 7, &fingerprint, || {
-                let update = updater
-                    .restore_update(raw.clone())
-                    .map_err(|error| UpdateError::Updater(error.to_string()))?
-                    .unwrap();
-                let payload: &[u8] = if case == "bad payload" {
-                    b"tampered"
-                } else {
-                    b"test"
-                };
-                update
-                    .verify(payload)
-                    .map_err(|error| UpdateError::Updater(error.to_string()))
-            });
-            assert_eq!(result.is_ok(), case == "valid", "{case}: {result:?}");
-            assert_eq!(
-                manifest_fingerprint_path(profile.path(), 7).exists(),
-                case == "valid"
-            );
-            assert_eq!(read_sequence(profile.path()).unwrap(), 0);
-        }
-    }
-
-    #[test]
-    fn same_sequence_rejects_changed_content_and_wrong_installed_version() {
-        let profile = tempfile::tempdir().unwrap();
-        let target = "windows-x86_64-portable";
-        let raw = installed_manifest(target);
-        save_manifest_fingerprint(profile.path(), 7, &manifest_fingerprint(&raw).unwrap()).unwrap();
-        for field in ["url", "signature", "sha256", "bytes"] {
-            let mut changed = raw.clone();
-            changed["platforms"][target][field] = match field {
-                "bytes" => serde_json::json!(2048),
-                "sha256" => serde_json::json!("f".repeat(64)),
-                "url" => serde_json::json!(format!(
-                    "{}?changed=1",
-                    raw["platforms"][target][field].as_str().unwrap()
-                )),
-                _ => serde_json::json!("different signature"),
-            };
-            assert!(
-                repeated_manifest_fingerprint(&changed, target, 7, "0.8.1", profile.path())
-                    .is_err(),
-                "{field}"
-            );
-        }
-        let mut changed = raw.clone();
-        changed["notes"] = serde_json::json!("changed notes");
-        assert!(
-            repeated_manifest_fingerprint(&changed, target, 7, "0.8.1", profile.path()).is_err()
-        );
-        assert!(save_manifest_fingerprint(
-            profile.path(),
-            7,
-            &manifest_fingerprint(&changed).unwrap()
-        )
-        .is_err());
-        for current in ["0.8.0", "0.8.2"] {
-            assert!(
-                repeated_manifest_fingerprint(&raw, target, 7, current, profile.path()).is_err()
-            );
-        }
-        let legacy = tempfile::tempdir().unwrap();
-        assert!(repeated_manifest_fingerprint(&raw, target, 7, "0.8.0", legacy.path()).is_err());
-    }
-
-    #[test]
-    fn manifest_validation_keeps_rollback_zero_and_signature_guards() {
-        let target = "windows-x86_64-portable";
-        let mut raw = installed_manifest(target);
-        for sequence in [0, 6, 8] {
-            raw["qtools"]["sequence"] = serde_json::json!(sequence);
-            let manifest = serde_json::from_value(raw.clone()).unwrap();
-            assert_eq!(
-                validate_manifest(&manifest, target, 7).is_ok(),
-                sequence == 8
-            );
-        }
-        raw["platforms"][target]["signature"] = serde_json::json!("");
-        assert!(validate_manifest(&serde_json::from_value(raw).unwrap(), target, 7).is_err());
-    }
-
-    #[test]
-    fn fingerprints_ignore_json_key_order_but_include_other_platforms() {
-        let raw = installed_manifest("windows-x86_64-portable");
-        let reordered: Value =
-            serde_json::from_str(&serde_json::to_string_pretty(&raw).unwrap()).unwrap();
-        assert_eq!(
-            manifest_fingerprint(&raw).unwrap(),
-            manifest_fingerprint(&reordered).unwrap()
-        );
-        let mut changed = raw.clone();
-        changed["platforms"]["windows-x86_64-nsis"] = serde_json::json!({"signature": "changed"});
-        assert_ne!(
-            manifest_fingerprint(&raw).unwrap(),
-            manifest_fingerprint(&changed).unwrap()
-        );
-    }
-
-    #[test]
-    fn corrupt_receipt_fails_closed_and_other_download_preserves_installed_receipt() {
-        let profile = tempfile::tempdir().unwrap();
-        let target = "windows-x86_64-portable";
-        let raw = installed_manifest(target);
-        let fingerprint = manifest_fingerprint(&raw).unwrap();
-        save_manifest_fingerprint(profile.path(), 7, &fingerprint).unwrap();
-        save_manifest_fingerprint(profile.path(), 8, "another candidate").unwrap();
-        assert_eq!(
-            repeated_manifest_fingerprint(&raw, target, 7, "0.8.1", profile.path()).unwrap(),
-            None
-        );
-        fs::write(manifest_fingerprint_path(profile.path(), 7), b"corrupt").unwrap();
-        assert!(repeated_manifest_fingerprint(&raw, target, 7, "0.8.1", profile.path()).is_err());
-    }
-
-    #[test]
-    fn legacy_portable_evidence_must_match_installed_executable() {
-        fn package(files: &[(&str, &[u8])]) -> Vec<u8> {
-            let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
-            for (name, bytes) in files {
-                writer
-                    .start_file(*name, zip::write::SimpleFileOptions::default())
-                    .unwrap();
-                writer.write_all(bytes).unwrap();
-            }
-            writer.finish().unwrap().into_inner()
-        }
-        let profile = tempfile::tempdir().unwrap();
-        let executable = profile.path().join("qtools.exe");
-        fs::write(&executable, b"installed program").unwrap();
-        let valid = package(&[("Qtools/qtools.exe", b"installed program")]);
-        verify_installed_portable(&valid, &executable).unwrap();
-        let different = package(&[("qtools.exe", b"different program")]);
-        assert!(matches!(
-            verify_installed_portable(&different, &executable),
-            Err(UpdateError::HashMismatch)
-        ));
-        let duplicate = package(&[
-            ("one/qtools.exe", b"installed program"),
-            ("two/qtools.exe", b"installed program"),
-        ]);
-        assert!(verify_installed_portable(&duplicate, &executable).is_err());
-        assert!(
-            verify_installed_portable(&package(&[("other.exe", b"program")]), &executable).is_err()
-        );
-        assert!(verify_installed_portable(b"not a zip", &executable).is_err());
     }
 
     #[test]

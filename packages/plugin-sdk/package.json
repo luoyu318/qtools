@@ -1,6 +1,6 @@
 {
   "name": "@qtools/plugin-sdk",
-  "version": "0.9.2",
+  "version": "0.7.0",
   "type": "module",
   "description": "Qtools plugin SDK for browser views and Node backends",
   "main": "index.js",

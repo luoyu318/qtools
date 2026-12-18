@@ -8,7 +8,6 @@
   const excludedInputTypes = new Set(['password', 'file']);
   let statePort;
   let escapeToHost = false;
-  let detachToHost = false;
   let developmentConsole = false;
   let restoreWindowFrame = false;
   let composing = false;
@@ -39,14 +38,6 @@
         statePort.postMessage({ event: key === 'r' ? 'runtime.development-reload' : 'runtime.development-debug' });
         return;
       }
-    }
-    if (detachToHost && statePort && event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey
-      && (event.code === 'KeyD' || event.key.toLowerCase() === 'd')
-      && !event.isComposing && !composing && event.keyCode !== 229) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!event.repeat) statePort.postMessage({ event: 'runtime.detach' });
-      return;
     }
     if (!escapeToHost || !statePort || event.key !== 'Escape' || event.isComposing || composing || event.keyCode === 229) return;
     event.preventDefault();
@@ -375,7 +366,6 @@
     if (event.data.type !== 'qtools:state-init' || statePort) return;
     statePort = event.ports[0];
     escapeToHost = event.data.escapeToHost === true;
-    detachToHost = event.data.detachToHost === true;
     developmentConsole = event.data.developmentConsole === true;
     restoreWindowFrame = event.data.restoreWindowFrame === true;
     for (const payload of reports.splice(0)) statePort.postMessage({ event: 'runtime.report', payload });

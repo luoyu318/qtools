@@ -260,40 +260,26 @@ impl PluginHost {
         files::selected_file(&self.core, path)
     }
 
-    pub(crate) fn open_dropped_path(
-        &self,
-        path: &std::path::Path,
-    ) -> Result<(String, String, Option<u64>, fs::File)> {
+    pub(crate) fn describe_dropped_path(&self, path: &std::path::Path) -> Result<Value> {
         path.to_str()
             .ok_or_else(|| PluginError::invalid("拖放路径无法无损转换为文本。"))?;
         let raw = files::display_path(path);
         let checked = files::checked_path(&self.core, &raw, false)?;
-        let file = checked
-            .file
-            .ok_or_else(|| PluginError::new("E_NOT_FOUND", "拖放项目不存在。"))?;
-        let metadata = file.metadata().map_err(PluginError::io)?;
+        let metadata = checked.file.as_ref()
+            .ok_or_else(|| PluginError::new("E_NOT_FOUND", "拖放项目不存在。"))?
+            .metadata().map_err(PluginError::io)?;
         if !metadata.is_file() && !metadata.is_dir() {
             return Err(PluginError::new("E_UNSUPPORTED", "只支持普通文件和目录。"));
         }
-        let name = checked
-            .path
-            .file_name()
+        let name = checked.path.file_name()
             .and_then(|name| name.to_str())
             .map(str::to_owned)
             .unwrap_or_else(|| files::display_path(&checked.path));
-        Ok((
-            files::display_path(&checked.path),
-            name,
-            metadata.is_file().then_some(metadata.len()),
-            file,
-        ))
-    }
-
-    pub(crate) fn describe_dropped_path(&self, path: &std::path::Path) -> Result<Value> {
-        let (path, name, size, _) = self.open_dropped_path(path)?;
-        Ok(
-            json!({ "path":path, "name":name, "kind":if size.is_none() { "directory" } else { "file" }, "size":size }),
-        )
+        Ok(json!({
+            "path":files::display_path(&checked.path), "name":name,
+            "kind":if metadata.is_dir() { "directory" } else { "file" },
+            "size":if metadata.is_file() { Some(metadata.len()) } else { None },
+        }))
     }
 
     pub fn new(data_directory: PathBuf, reserved_roots: Vec<PathBuf>) -> Result<Self> {
@@ -819,11 +805,7 @@ impl PluginHost {
 
 pub(crate) fn capability_for_method(method: &str) -> Option<&'static str> {
     Some(match method {
-        "storage.get" | "storage.set" | "storage.delete" | "storage.keys" | "storage.has"
-        | "storage.getMany" | "storage.getUsage" => "storage",
-        "system.getTheme" => "system.theme",
-        "system.getPaths" => "system.paths",
-        "system.getInstalledApps" => "system.apps",
+        "storage.get" | "storage.set" | "storage.delete" => "storage",
         "notifications.show" => "notifications.system",
         "dialog.confirm" | "dialog.select" | "dialog.prompt" | "dialog.abort" => "ui.dialog",
         "context.saveFile"

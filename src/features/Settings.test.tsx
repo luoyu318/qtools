@@ -7,7 +7,6 @@ import { SettingsView } from './Settings';
 import type { Bootstrap, Entry, InspectedPlugin, PluginDescriptor, ShortcutDropItem, ShortcutDropResult } from '../types';
 
 const api = vi.hoisted(() => ({
-  label: '',
   desktop: true,
   request: vi.fn(),
   subscribe: vi.fn(),
@@ -29,7 +28,7 @@ vi.mock('../services/api', () => ({
 }));
 vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ onDragDropEvent: api.listen }) }));
 vi.mock('@tauri-apps/api/window', () => ({
-  getCurrentWindow: () => ({ label: api.label, close: api.close, startDragging: api.startDragging, isMaximized: api.isMaximized, toggleMaximize: api.toggleMaximize, onResized: api.onResized }),
+  getCurrentWindow: () => ({ close: api.close, startDragging: api.startDragging, isMaximized: api.isMaximized, toggleMaximize: api.toggleMaximize, onResized: api.onResized }),
 }));
 
 const bootstrap: Bootstrap = {
@@ -60,7 +59,6 @@ describe('Settings shortcut drag integration', () => {
   let inspected: ShortcutDropItem[];
   let saved: ShortcutDropResult[];
   let stylesheet: HTMLStyleElement | undefined;
-  const updateStatusHandlers: ((payload: unknown) => void)[] = [];
   const notify = vi.fn();
   const onBack = vi.fn();
   const button = (text: string, scope: ParentNode = container) =>
@@ -111,106 +109,6 @@ describe('Settings shortcut drag integration', () => {
     expect(container.querySelector('.about-repository-link svg')).not.toBeNull();
     await click(button('在 Gitee 查看'));
     expect(api.request).toHaveBeenCalledWith('open_project_repository');
-  });
-
-  it('shows real download progress and lets the user cancel while download_update is pending', async () => {
-    const available = { state: 'available', currentVersion: '0.7.4', distribution: 'portable', availableVersion: '0.8.0', bytes: 40 * 1024 ** 2 };
-    const cancelled = { ...available, state: 'cancelled' };
-    let finish!: (status: typeof cancelled) => void;
-    const download = new Promise<typeof cancelled>(resolve => { finish = resolve; });
-    api.request.mockImplementation(async (command: string) => {
-      if (command === 'list_entries') return [];
-      if (command === 'get_update_status' || command === 'check_for_updates') return available;
-      if (command === 'download_update') return download;
-      if (command === 'cancel_update') return cancelled;
-      throw new Error(`Unexpected command: ${command}`);
-    });
-    await render();
-    await click(button('数据与关于'));
-    const panel = container.querySelector('.update-panel')!;
-    expect(panel.textContent).toContain('0.7.4 · 便携版');
-    await click(button('下载更新'));
-    const progress = async (downloadedBytes: number) => {
-      await act(async () => { updateStatusHandlers.forEach(handler => handler({ ...available, state: 'downloading', downloadedBytes })); });
-    };
-    await progress(0);
-    expect(panel.querySelector('progress')?.getAttribute('value')).toBe('0');
-    expect(panel.textContent).toContain('0%');
-    await progress(10 * 1024 ** 2);
-    expect(panel.textContent).toContain('10.0 MB / 40.0 MB');
-    expect(panel.textContent).toContain('25%');
-    expect(panel.textContent).not.toContain('downloading');
-    expect(button('取消下载').disabled).toBe(false);
-    await click(button('取消下载'));
-    expect(api.request).toHaveBeenCalledWith('cancel_update', {});
-    expect(panel.querySelector('progress')).toBeNull();
-    expect(panel.textContent).toContain('已取消更新');
-    expect(button('检查更新').disabled).toBe(false);
-    await click(button('检查更新'));
-    await act(async () => { finish(cancelled); await download; });
-    expect(panel.textContent).toContain('发现新版本 Qtools 0.8.0');
-    expect(button('下载更新').disabled).toBe(false);
-  });
-
-  it('uses indeterminate progress without a total and shows verification without offering cancellation', async () => {
-    const status = { state: 'downloading', distribution: 'nsis', currentVersion: '0.8.0', downloadedBytes: 2048 };
-    api.request.mockImplementation(async (command: string) => command === 'get_update_status' ? status : []);
-    await render();
-    await click(button('数据与关于'));
-    const panel = container.querySelector('.update-panel')!;
-    expect(panel.textContent).toContain('安装版');
-    expect(panel.textContent).toContain('2 KB');
-    expect(panel.textContent).not.toContain('%');
-    expect(panel.querySelector('progress')?.hasAttribute('value')).toBe(false);
-    await act(async () => { updateStatusHandlers.forEach(handler => handler({ ...status, state: 'verifying' })); });
-    expect(panel.textContent).toContain('正在验证更新包');
-    expect(panel.querySelector('button')).toBeNull();
-  });
-
-  it('shows restart progress and keeps update state when install_update resolves without a status', async () => {
-    let resolveInstall!: () => void;
-    const install = new Promise<void>(resolve => { resolveInstall = resolve; });
-    api.request.mockImplementation(async (command: string) => {
-      if (command === 'list_entries') return [];
-      if (command === 'get_update_status') return { state: 'ready', currentVersion: '0.7.1', availableVersion: '0.7.2', checkedAt: null, error: null };
-      if (command === 'install_update') return install;
-      throw new Error(`Unexpected command: ${command}`);
-    });
-    await render();
-    await click(button('数据与关于'));
-    await click(button('重启并更新'));
-    expect(api.request).toHaveBeenCalledWith('install_update', {});
-    expect(button('正在启动…')).not.toBeNull();
-
-    const preparing = { state: 'preparing', currentVersion: '0.7.1', availableVersion: '0.7.2', checkedAt: null, error: null };
-    const applying = { ...preparing, state: 'applying' };
-    await act(async () => { updateStatusHandlers.forEach(handler => handler(preparing)); });
-    expect(container.querySelector('[role="status"]')?.textContent).toContain('正在准备更新');
-    await act(async () => { updateStatusHandlers.forEach(handler => handler(applying)); });
-    expect(container.querySelector('[role="status"]')?.textContent).toContain('正在应用更新');
-
-    await act(async () => { resolveInstall(); await install; });
-    expect(container.querySelector('.update-panel')?.textContent).not.toContain('applying');
-    expect(container.querySelector('[role="status"]')?.textContent).toContain('更新已启动');
-    expect(container.querySelector('.notice.error')).toBeNull();
-  });
-
-  it('shows install errors in the update panel and allows checking again', async () => {
-    api.request.mockImplementation(async (command: string) => {
-      if (command === 'list_entries') return [];
-      if (command === 'get_update_status') return { state: 'ready', currentVersion: '0.7.1', availableVersion: '0.7.2', checkedAt: null, error: null };
-      if (command === 'install_update') throw new Error('更新程序启动失败');
-      if (command === 'check_for_updates') return { state: 'available', currentVersion: '0.7.1', availableVersion: '0.7.2', checkedAt: null, error: null };
-      throw new Error(`Unexpected command: ${command}`);
-    });
-    await render();
-    await click(button('数据与关于'));
-    await click(button('重启并更新'));
-
-    expect(container.querySelector('.update-panel [role="alert"]')?.textContent).toContain('更新程序启动失败');
-    expect(container.querySelector('.update-panel')?.textContent).toContain('更新失败');
-    await click(button('检查更新'));
-    expect(api.request).toHaveBeenCalledWith('check_for_updates', {});
   });
 
   it('keeps file name search off by default and saves the setting when enabled', async () => {
@@ -351,7 +249,6 @@ describe('Settings shortcut drag integration', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('devicePixelRatio', 2);
     api.desktop = true;
-    api.label = '';
     stylesheet = undefined;
     api.request.mockReset(); api.subscribe.mockReset(); api.listen.mockReset();
     api.close.mockReset().mockResolvedValue(undefined);
@@ -360,11 +257,6 @@ describe('Settings shortcut drag integration', () => {
     api.toggleMaximize.mockReset().mockResolvedValue(undefined);
     api.onResized.mockReset().mockResolvedValue(vi.fn());
     api.subscribe.mockResolvedValue(vi.fn());
-    updateStatusHandlers.length = 0;
-    api.subscribe.mockImplementation(async (event: string, callback: (payload: unknown) => void) => {
-      if (event === 'update-status') updateStatusHandlers.push(callback);
-      return vi.fn();
-    });
     api.handlers.length = 0; api.stops.length = 0;
     api.listen.mockImplementation(async (handler: (event: { payload: unknown }) => void) => {
       const stop = vi.fn(); api.handlers.push(handler); api.stops.push(stop); return stop;
@@ -477,40 +369,6 @@ describe('Settings shortcut drag integration', () => {
     expect(api.close).not.toHaveBeenCalled();
     await escape();
     expect(api.close).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(['startup', 'open'])('reviews a panel drop once with settings %s and waits for confirmation', async timing => {
-    api.label = 'settings';
-    const path = 'C:\\Tools\\clock.qplugin';
-    let pending: string | null = timing === 'startup' ? path : null;
-    api.request.mockImplementation(async (command: string) => {
-      if (command === 'take_install_drop') {
-        const current = pending;
-        pending = null;
-        return current;
-      }
-      if (command === 'list_plugin_sources') return {};
-      if (command === 'inspect_plugin') return {
-        manifest: { manifestVersion: 3, id: 'dev.clock', name: 'Clock', version: '1.0.0', engines: { qtools: '*' },
-          entry: 'index.html', contributes: { commands: [] }, permissions: [], capabilities: [] },
-        packageHash: 'preview-package', compressedBytes: 7, unpackedBytes: 7,
-      };
-      return [];
-    });
-    await render();
-    const ready = api.subscribe.mock.calls.find(([event]) => event === 'install-drop-ready')![1];
-    if (timing === 'open') {
-      expect(container.querySelector('.plugin-review')).toBeNull();
-      pending = path;
-    }
-    await act(async () => { await ready(); await ready(); });
-    expect(container.querySelector('.plugin-review')?.textContent).toContain('Clock');
-    expect(api.request).toHaveBeenCalledWith('inspect_plugin', { packagePath: path });
-    pending = 'C:\\Tools\\other.qplugin';
-    await act(async () => { await ready(); });
-    expect(api.request.mock.calls.filter(([cmd]) => cmd === 'inspect_plugin')).toHaveLength(1);
-    await escape();
-    expect(api.request.mock.calls.some(([cmd]) => cmd === 'install_plugin')).toBe(false);
   });
 
   it('uses Escape to close the plugin preview and preserves the repository page before closing Settings', async () => {

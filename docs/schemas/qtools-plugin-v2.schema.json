@@ -276,61 +276,13 @@
           "items": {
             "type": "string",
             "maxLength": 16,
-            "pattern": "^\\*$|^\\.[a-zA-Z0-9][a-zA-Z0-9._+-]*$"
+            "pattern": "^\\.[a-zA-Z0-9][a-zA-Z0-9._+-]*$"
           }
         },
         "image": {
           "type": "boolean"
-        },
-        "directory": {
-          "type": "boolean"
-        },
-        "multiple": {
-          "type": "boolean"
-        },
-        "maxItems": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 64
-        },
-        "patterns": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 8,
-          "uniqueItems": true,
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256,
-            "pattern": "^(?![\\s\\S]*\\(\\?)(?![\\s\\S]*\\\\[0-9k])[\\s\\S]+$",
-            "description": "At most 256 UTF-8 bytes, with no special groups, look-around or backreferences. JSON Schema counts Unicode characters, not bytes. The CLI preflights a JavaScript Unicode RegExp-compatible subset, also accepting Rust \\A, \\z and \\x{...} escapes; the Rust host remains authoritative for regex syntax and compilation limits."
-          }
         }
-      },
-      "allOf": [
-        {
-          "if": {
-            "required": [
-              "maxItems"
-            ],
-            "properties": {
-              "maxItems": {
-                "minimum": 2
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "multiple"
-            ],
-            "properties": {
-              "multiple": {
-                "const": true
-              }
-            }
-          }
-        }
-      ]
+      }
     },
     "permission": {
       "type": "object",
@@ -366,10 +318,7 @@
             "fs.delete",
             "fs.watch",
             "fs.network",
-            "process.execute",
-            "system.theme",
-            "system.paths",
-            "system.apps"
+            "process.execute"
           ]
         },
         "reason": {

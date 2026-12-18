@@ -7,7 +7,7 @@ import { PluginRuntimePanel } from './PluginRuntimePanel';
 import { desktop, errorText, request } from '../services/api';
 import { createPluginFileDrop, frameDragGeometry, type NativePluginFileDrag, type PluginDropResult } from '../services/plugin-file-drop';
 import { useEvent } from '../hooks';
-import type { PluginActivation, PluginLaunch, PluginWindowFrame, PluginWindowState, Preferences } from '../types';
+import type { PluginLaunch, PluginWindowFrame, PluginWindowState, Preferences } from '../types';
 
 type WireMessage = { protocol?: string; id?: unknown; method?: string; params?: unknown };
 type DevBinding = { generation: number; viewId: string; pluginSessionId: string };
@@ -40,24 +40,6 @@ export function PluginView(props: PluginViewProps) {
   const mounted = useRef(false);
   const currentRef = useRef(current);
   currentRef.current = current;
-  const applyActivation = useCallback((activation: PluginActivation) => {
-    const latest = currentRef.current;
-    if (activation.sessionId !== latest.activation.sessionId || !activation.activationId
-      || activation.activationId === latest.activation.activationId) return;
-    const next = { ...latest, activation };
-    currentRef.current = next;
-    setCurrent(next);
-  }, []);
-  useEvent<PluginActivation>('plugin-reactivated', applyActivation);
-  useEvent('tauri://focus', () => {
-    if (!desktop) return;
-    const latest = currentRef.current;
-    void request<PluginLaunch>('get_plugin_session_launch', { sessionId: latest.activation.sessionId })
-      .then(launch => {
-        if (mounted.current && currentRef.current.activation === latest.activation) applyActivation(launch.activation);
-      })
-      .catch(() => {});
-  });
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; queuedRefresh.current = false; };
@@ -124,9 +106,6 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const port = useRef<MessagePort | null>(null);
-  const activationRef = useRef(launch.activation);
-  activationRef.current = launch.activation;
-  const sentActivationId = useRef<string | undefined>(undefined);
   const ready = useRef(false);
   const closed = useRef(false);
   const statePort = useRef<MessagePort | null>(null);
@@ -155,29 +134,14 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
   const title = detached
     ? launch.runtime.manifest.contributes.commands.find(command => command.id === launch.activation.commandId)?.title || name
     : name;
-  const detachShortcut = /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? '⌘D' : 'Ctrl+D';
   const protocol = `qtools.plugin/${launch.runtime.manifest.manifestVersion}`;
   const headless = !launch.runtime.manifest.entry;
-  const canDetach = !detached && !headless;
   const customFrame = detached && (windowFrame ?? localFrame) === 'custom';
 
   const emit = useCallback((event: string, payload: unknown) => {
     if (closed.current) return;
     try { port.current?.postMessage({ protocol, event, payload }); } catch { /* Closed transport. */ }
   }, [protocol]);
-
-  useEvent<{ sessionId: string; event: string; payload: unknown }>('plugin-runtime-event', message => {
-    if (message.sessionId !== launch.activation.sessionId || !ready.current || moving.current || suspension.current || headless) return;
-    if (message.event === 'backend.event' || message.event.startsWith('host.')) emit(message.event, message.payload);
-  });
-  useEvent<PluginActivation>('plugin-reactivated', activation => {
-    if (activation.sessionId !== launch.activation.sessionId || !activation.activationId) return;
-    activationRef.current = activation;
-    if (ready.current && sentActivationId.current !== activation.activationId) {
-      emit('host.activate', { ...activation, theme: resolvedTheme(preferences.current.theme), accentColor: preferences.current.accentColor });
-      sentActivationId.current = activation.activationId;
-    }
-  });
 
   const dropController = useRef<ReturnType<typeof createPluginFileDrop> | null>(null);
   const dropAvailable = useCallback(() => ready.current && !closed.current && !moving.current && !suspension.current
@@ -345,27 +309,6 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
     channel.postMessage({ protocol, id, ok: false, error: pluginFailure(error) });
   }, [protocol]);
 
-  const detach = useCallback(async () => {
-    if (!canDetach || !ready.current || closed.current || moving.current || hostDialogOpen.current) return;
-    dropController.current?.reset('moving');
-    moving.current = true; setBusy(true);
-    try {
-      const viewState = await stateRequest('snapshot');
-      if (closed.current) return;
-      await request('open_plugin_window', { sessionId: launch.activation.sessionId, viewState });
-    } catch (error) {
-      moving.current = false; setBusy(false);
-      callbacks.current.onError(errorText(error));
-    }
-  }, [canDetach, launch.activation.sessionId, stateRequest]);
-
-  useEvent('plugin-tray-event', value => emit('tray.event', value));
-  useEvent('plugin-close-request', value => emit('host.closeRequested', value));
-  useEvent('plugin-close-timeout', () => {
-    if (detached && window.confirm('插件未及时响应，是否强制关闭窗口？')) {
-      void request('desktop_control', { pluginId: launch.runtime.manifest.id, actionName: 'forceCurrent', value: null });
-    }
-  });
   const handleRequest = useCallback(async (channel: MessagePort, message: WireMessage) => {
     if (!message || message.protocol !== protocol || typeof message.id !== 'string' || message.id.length > 64) return;
     const id = message.id;
@@ -375,24 +318,12 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
       if (ready.current || startup.current || closed.current) return;
       startup.current = (async () => {
         try {
-          try {
-            const requestedActivation = activationRef.current;
-            const latest = await request<PluginLaunch>('get_plugin_session_launch', { sessionId: launch.activation.sessionId });
-            if (activationRef.current === requestedActivation && latest?.activation?.sessionId === launch.activation.sessionId) activationRef.current = latest.activation;
-          } catch { /* The activation already included with this launch remains valid. */ }
-          const initialActivation = activationRef.current;
-          channel.postMessage({ protocol, event: 'host.activate', payload: { ...initialActivation, theme: resolvedTheme(preferences.current.theme), accentColor: preferences.current.accentColor } });
-          sentActivationId.current = initialActivation.activationId;
+          channel.postMessage({ protocol, event: 'host.activate', payload: { ...launch.activation, theme: resolvedTheme(preferences.current.theme), accentColor: preferences.current.accentColor } });
           await stateRequest(launch.viewState == null ? 'ready' : 'restore', launch.viewState ?? undefined);
           if (closed.current) return;
           await request('plugin_session_ready', { sessionId: launch.activation.sessionId });
           if (closed.current) return;
           ready.current = true;
-          const latestActivation = activationRef.current;
-          if (latestActivation.activationId && sentActivationId.current !== latestActivation.activationId) {
-            emit('host.activate', { ...latestActivation, theme: resolvedTheme(preferences.current.theme), accentColor: preferences.current.accentColor });
-            sentActivationId.current = latestActivation.activationId;
-          }
           clearTimeout(startupTimer.current);
           setConnecting(false);
         } catch (error) {
@@ -418,7 +349,7 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
       if (new TextEncoder().encode(JSON.stringify(params)).byteLength > 256 * 1024) throw { code: 'E_TOO_LARGE', message: '插件请求超过 256 KB。' };
     } catch (error) { respondError(channel, id, error); return; }
     try {
-      const result = method === 'window.detach' ? await detach() : await request<unknown>('plugin_request', {
+      const result = await request<unknown>('plugin_request', {
         sessionId: launch.activation.sessionId,
         requestId: id,
         method,
@@ -430,20 +361,7 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
     } catch (error) {
       respondError(channel, id, error);
     }
-  }, [close, detach, emit, launch, protocol, refreshWindowState, respondError, stateRequest]);
-
-  useEffect(() => {
-    if (!canDetach) return;
-    const keydown = (event: KeyboardEvent) => {
-      if (event.ctrlKey === event.metaKey || event.altKey || event.shiftKey || event.isComposing || event.keyCode === 229
-        || (event.code !== 'KeyD' && event.key.toLowerCase() !== 'd') || hostDialogOpen.current || !ready.current || closed.current) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (!event.repeat) void detach();
-    };
-    window.addEventListener('keydown', keydown, true);
-    return () => window.removeEventListener('keydown', keydown, true);
-  }, [canDetach, detach]);
+  }, [close, emit, launch, protocol, refreshWindowState, respondError, stateRequest]);
 
   const onFrameLoad = useCallback(() => {
     if (!closed.current && port.current && developmentReload) { void developmentReload(); return; }
@@ -458,10 +376,6 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
     channel.port1.start();
     stateChannel.port1.onmessage = event => {
       const message = event.data;
-      if (message?.event === 'runtime.detach') {
-        void detach();
-        return;
-      }
       if (message?.event === 'runtime.escape') {
         if (!detached && !moving.current && !hostDialogOpen.current) close();
         return;
@@ -484,20 +398,28 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
       else pending.reject(new Error(typeof message.error === 'string' ? message.error : '插件界面迁移失败。'));
     };
     stateChannel.port1.start();
-    frame.current?.contentWindow?.postMessage({ type: 'qtools:state-init', escapeToHost: !detached, detachToHost: canDetach, restoreWindowFrame: detached, developmentConsole: Boolean(launch.development) }, '*', [stateChannel.port2]);
+    frame.current?.contentWindow?.postMessage({ type: 'qtools:state-init', escapeToHost: !detached, restoreWindowFrame: detached, developmentConsole: Boolean(launch.development) }, '*', [stateChannel.port2]);
     frame.current?.contentWindow?.postMessage({ type: 'qtools:init', protocol }, '*', [channel.port2]);
     startupTimer.current = setTimeout(() => {
       if (!ready.current && !closed.current) close('插件启动超时，入口脚本没有完成与 Qtools 的连接。');
     }, 10_000);
-  }, [canDetach, close, detach, detached, developmentReload, developmentDebug, handleRequest, launch.activation.sessionId, launch.development, protocol, restoreWindowFrame]);
+  }, [close, detached, developmentReload, developmentDebug, handleRequest, launch.activation.sessionId, launch.development, protocol, restoreWindowFrame]);
 
-  useEffect(() => {
-    const activation = launch.activation;
-    if (!ready.current || !activation.activationId || sentActivationId.current === activation.activationId) return;
-    activationRef.current = activation;
-    emit('host.activate', { ...activation, theme: resolvedTheme(preferences.current.theme), accentColor: preferences.current.accentColor });
-    sentActivationId.current = activation.activationId;
-  }, [emit, launch.activation]);
+  const detach = async () => {
+    if (!ready.current || closed.current || moving.current) return;
+    dropController.current?.reset('moving');
+    moving.current = true; setBusy(true);
+    try {
+      const viewState = await stateRequest('snapshot');
+      if (closed.current) return;
+      await request('open_plugin_window', { sessionId: launch.activation.sessionId, viewState });
+      // The backend commits only after the target has restored its view and
+      // reported ready. Cancellation leaves this iframe and its inputs intact.
+    } catch (error) {
+      moving.current = false; setBusy(false);
+      callbacks.current.onError(errorText(error));
+    }
+  };
 
   useEvent<Preferences>('preferences-changed', next => {
     preferences.current = { theme: next.theme, accentColor: next.accentColor };
@@ -626,7 +548,7 @@ function PluginViewContent({ launch, detached = false, windowFrame, onWindowFram
       <div className="plugin-header-actions">
         {detached && !failed && launch.runtime.manifest.window?.frame === 'custom' && <button className="icon-button" aria-label="使用自绘标题栏" title="使用自绘标题栏" onClick={() => void changeWindowFrame('custom')}><PanelTop size={15} /></button>}
         {launch.development && <><button className="icon-button" aria-label="重载开发插件" title="重载开发插件（Ctrl+R）" disabled={developmentRefreshing} onClick={() => void developmentReload?.()}><RefreshCw size={15} className={developmentRefreshing ? 'spin' : ''} /></button><button className="icon-button" aria-label="调试开发插件" title="调试开发插件（Ctrl+Shift+I）" onClick={developmentDebug}><Bug size={15} /></button></>}
-        {canDetach && <button type="button" className="icon-button detach-button" aria-label="独立窗口" title={busy ? '正在迁移到独立窗口…' : `独立窗口（${detachShortcut}）`} aria-busy={busy}
+        {!detached && !headless && <button type="button" className="icon-button detach-button" aria-label="独立窗口" title={busy ? '正在迁移到独立窗口…' : '独立窗口'} aria-busy={busy}
           onClick={() => void detach()} disabled={connecting || busy || Boolean(failed)}>
           <ArrowUpRight size={15} />
         </button>}

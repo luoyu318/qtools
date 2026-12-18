@@ -31,156 +31,6 @@ fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| invalid("请求参数缺少必需的文本字段。"))
 }
 
-fn readonly_fields<'a>(
-    params: &'a Value,
-    fields: &[&str],
-) -> Result<&'a serde_json::Map<String, Value>> {
-    let object = params
-        .as_object()
-        .ok_or_else(|| invalid("请求参数必须是对象。"))?;
-    if object.keys().any(|key| !fields.contains(&key.as_str())) {
-        return Err(invalid("请求包含不支持的字段。"));
-    }
-    Ok(object)
-}
-
-fn readonly_page(params: &Value) -> Result<(usize, usize)> {
-    let object = readonly_fields(params, &["offset", "limit"])?;
-    let offset = match object.get("offset") {
-        None => 0,
-        Some(value) => value
-            .as_u64()
-            .filter(|offset| *offset <= u32::MAX as u64)
-            .ok_or_else(|| invalid("分页偏移须为 0–4294967295 的整数。"))?,
-    };
-    let limit = match object.get("limit") {
-        None => 100,
-        Some(value) => value
-            .as_u64()
-            .filter(|limit| (1..=100).contains(limit))
-            .ok_or_else(|| invalid("每页数量须为 1–100 的整数。"))?,
-    };
-    Ok((offset as usize, limit as usize))
-}
-
-fn readonly_storage_key(value: &Value) -> Result<&str> {
-    value
-        .as_str()
-        .filter(|key| !key.is_empty() && key.len() <= 256)
-        .ok_or_else(|| invalid("存储键须为 1–256 字节。"))
-}
-
-fn readonly_storage(
-    database: &crate::storage::Database,
-    plugin_id: &str,
-    method: &str,
-    params: &Value,
-) -> Result<Value> {
-    match method {
-        "storage.keys" => {
-            let (offset, limit) = readonly_page(params)?;
-            let (keys, total) = database
-                .plugin_storage_keys(plugin_id, offset, limit)
-                .map_err(internal)?;
-            let next = offset as u64 + keys.len() as u64;
-            Ok(
-                json!({"keys":keys,"total":total,"nextOffset":if next < total {Some(next)} else {None}}),
-            )
-        }
-        "storage.has" => {
-            readonly_fields(params, &["key"])?;
-            let key = readonly_storage_key(params.get("key").unwrap_or(&Value::Null))?;
-            Ok(json!(database
-                .plugin_storage_has(plugin_id, key)
-                .map_err(internal)?))
-        }
-        "storage.getMany" => {
-            readonly_fields(params, &["keys"])?;
-            let keys = params
-                .get("keys")
-                .and_then(Value::as_array)
-                .filter(|keys| keys.len() <= 100)
-                .ok_or_else(|| invalid("批量读取须提供最多 100 个存储键。"))?;
-            let mut unique = std::collections::HashSet::new();
-            let mut requested = Vec::with_capacity(keys.len());
-            for key in keys {
-                let key = readonly_storage_key(key)?;
-                if !unique.insert(key) {
-                    return Err(invalid("批量读取的存储键不能重复。"));
-                }
-                requested.push(key.to_owned());
-            }
-            let mut values = serde_json::Map::new();
-            for (key, value) in database
-                .plugin_storage_get_many(plugin_id, &requested)
-                .map_err(internal)?
-            {
-                values.insert(key, serde_json::from_str(&value).map_err(internal)?);
-            }
-            let result = Value::Object(values);
-            if serde_json::to_vec(&result).map_err(internal)?.len() > plugin::MAX_MESSAGE_BYTES {
-                return Err(PluginError::new(
-                    "E_TOO_LARGE",
-                    "批量存储响应超过256 KiB，请减少请求键数量。",
-                ));
-            }
-            Ok(result)
-        }
-        "storage.getUsage" => {
-            readonly_fields(params, &[])?;
-            let (used, count) = database.plugin_storage_usage(plugin_id).map_err(internal)?;
-            Ok(json!({"usedBytes":used,"quotaBytes":plugin::MAX_STORAGE_BYTES,"keyCount":count}))
-        }
-        _ => Err(PluginError::new("E_UNSUPPORTED", "未支持的只读存储接口。")),
-    }
-}
-
-fn standard_directory(path: Option<PathBuf>) -> Value {
-    path.filter(|path| path.is_absolute() && path.is_dir())
-        .and_then(|path| path.to_str().map(str::to_owned))
-        .map_or(Value::Null, Value::String)
-}
-
-fn installed_apps_page(entries: &[crate::search::IndexedEntry], params: &Value) -> Result<Value> {
-    let (offset, limit) = readonly_page(params)?;
-    let mut apps: Vec<_> = entries
-        .iter()
-        .filter_map(|indexed| {
-            let entry = &indexed.entry;
-            if entry.hidden
-                || entry.kind != "app"
-                || !matches!(entry.source.as_str(), "start-menu" | "apps-folder")
-            {
-                return None;
-            }
-            let crate::model::LaunchTarget::Shell { path } = &entry.target else {
-                return None;
-            };
-            if path.trim().is_empty() {
-                return None;
-            }
-            Some((entry.title.to_lowercase(), entry, path))
-        })
-        .collect();
-    apps.sort_unstable_by(|first, second| {
-        first
-            .0
-            .cmp(&second.0)
-            .then_with(|| first.1.id.cmp(&second.1.id))
-    });
-    let total = apps.len();
-    let items: Vec<_> = apps
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .map(|(_, entry, path)| json!({"id":entry.id,"name":entry.title,"path":path}))
-        .collect();
-    let next = offset as u64 + items.len() as u64;
-    Ok(
-        json!({"items":items,"total":total,"nextOffset":if next < total as u64 {Some(next)} else {None}}),
-    )
-}
-
 fn system_notification_text<'a>(params: &'a Value) -> Result<(&'a str, &'a str)> {
     let object = params
         .as_object()
@@ -211,47 +61,13 @@ fn system_notification_text<'a>(params: &'a Value) -> Result<(&'a str, &'a str)>
 
 pub struct SelectedFile {
     session_id: String,
-    activation_owner: Option<(String, String)>,
     lease: Option<crate::plugin_host::Authorization>,
     file: File,
     size: u64,
 }
 
-impl SelectedFile {
-    pub(crate) fn activation(
-        session_id: &str,
-        plugin_id: &str,
-        package_hash: &str,
-        file: File,
-        size: u64,
-    ) -> Self {
-        Self {
-            session_id: session_id.into(),
-            activation_owner: Some((plugin_id.into(), package_hash.into())),
-            lease: None,
-            file,
-            size,
-        }
-    }
-
-    pub(crate) fn belongs_to(&self, session_id: &str) -> bool {
-        self.session_id == session_id
-    }
-
-    fn accessible(&self, identity: &Identity) -> bool {
-        self.belongs_to(&identity.session_id)
-            || (identity.session_id.starts_with("node-")
-                && self
-                    .activation_owner
-                    .as_ref()
-                    .is_some_and(|(plugin_id, hash)| {
-                        *plugin_id == identity.plugin_id && *hash == identity.package_hash
-                    }))
-    }
-}
-
 fn check_selected(_state: &AppState, identity: &Identity, selected: &SelectedFile) -> Result<()> {
-    if !selected.accessible(identity) {
+    if selected.session_id != identity.session_id {
         return Err(permission("文件引用不属于此会话。"));
     }
     if let Some(lease) = &selected.lease {
@@ -262,7 +78,6 @@ fn check_selected(_state: &AppState, identity: &Identity, selected: &SelectedFil
 
 pub fn cleanup_session(state: &AppState, session_id: &str) {
     state.plugin_host.end_session(session_id);
-    state.plugin_runtime.cancel_session(session_id);
     if let Ok(mut contexts) = state.plugin_context.lock() {
         contexts.retain(|_, file| file.session_id != session_id);
     }
@@ -313,9 +128,6 @@ fn basic(permission: &str) -> bool {
             | "context.files.selected"
             | "context.paths.selected"
             | "storage"
-            | "system.theme"
-            | "system.paths"
-            | "system.apps"
             | "clipboard.readText"
             | "clipboard.writeText"
             | "clipboard.readImage"
@@ -765,7 +577,6 @@ fn select_context(app: &tauri::AppHandle, identity: &Identity, kind: &str) -> Re
             reference,
             SelectedFile {
                 session_id: identity.session_id.clone(),
-                activation_owner: None,
                 lease: None,
                 file,
                 size,
@@ -900,272 +711,6 @@ fn validate_dialog_request(method: &str, params: &Value) -> Result<()> {
 }
 
 #[cfg(test)]
-mod readonly_api_tests {
-    use super::{
-        installed_apps_page, method_permission, readonly_fields, readonly_page, readonly_storage,
-        standard_directory,
-    };
-    use crate::{
-        model::{Entry, LaunchTarget},
-        search::IndexedEntry,
-        storage::Database,
-    };
-    use serde_json::{json, Value};
-    use std::path::Path;
-
-    #[test]
-    fn readonly_pages_reject_unknown_fields_and_non_integer_or_out_of_range_values() {
-        assert_eq!(readonly_page(&json!({})).unwrap(), (0, 100));
-        assert_eq!(
-            readonly_page(&json!({"offset": 12, "limit": 1})).unwrap(),
-            (12, 1)
-        );
-        assert_eq!(
-            readonly_page(&json!({"offset": u32::MAX, "limit": 100})).unwrap(),
-            (u32::MAX as usize, 100)
-        );
-        for params in [
-            json!(null),
-            json!([]),
-            json!({"offset": -1}),
-            json!({"offset": 1.5}),
-            json!({"offset": u32::MAX as u64 + 1}),
-            json!({"offset": null}),
-            json!({"limit": 0}),
-            json!({"limit": 101}),
-            json!({"limit": "10"}),
-            json!({"limit": null}),
-            json!({"pluginId": "dev.example.other"}),
-        ] {
-            assert_eq!(
-                readonly_page(&params).unwrap_err().code,
-                "E_INVALID_PARAMS",
-                "accepted: {params}"
-            );
-        }
-        assert!(readonly_fields(&json!({}), &[]).is_ok());
-        assert!(readonly_fields(&json!({"path":"C:\\private"}), &[]).is_err());
-    }
-
-    #[test]
-    fn readonly_storage_distinguishes_null_from_missing_and_does_not_accept_other_namespaces() {
-        let database = Database::open(Path::new(":memory:")).unwrap();
-        let owner = "dev.example.owner";
-        database.plugin_storage_set(owner, "a", "null").unwrap();
-        database
-            .plugin_storage_set(owner, "__proto__", "{\"safe\":true}")
-            .unwrap();
-        database
-            .plugin_storage_set("dev.example.other", "private", "true")
-            .unwrap();
-        assert_eq!(
-            readonly_storage(&database, owner, "storage.has", &json!({"key":"a"})).unwrap(),
-            json!(true)
-        );
-        assert_eq!(
-            readonly_storage(&database, owner, "storage.has", &json!({"key":"private"})).unwrap(),
-            json!(false)
-        );
-        assert_eq!(
-            readonly_storage(
-                &database,
-                owner,
-                "storage.getMany",
-                &json!({"keys":["a","missing","private","__proto__"]})
-            )
-            .unwrap(),
-            json!({"a":null,"__proto__":{"safe":true}})
-        );
-        assert_eq!(
-            readonly_storage(&database, owner, "storage.getMany", &json!({"keys":[]})).unwrap(),
-            json!({})
-        );
-        assert_eq!(
-            readonly_storage(&database, owner, "storage.keys", &json!({"limit":1})).unwrap(),
-            json!({"keys":["__proto__"],"total":2,"nextOffset":1})
-        );
-        assert_eq!(
-            readonly_storage(
-                &database,
-                owner,
-                "storage.keys",
-                &json!({"offset":1,"limit":1})
-            )
-            .unwrap(),
-            json!({"keys":["a"],"total":2,"nextOffset":null})
-        );
-        assert_eq!(
-            readonly_storage(&database, owner, "storage.keys", &json!({"offset":10})).unwrap(),
-            json!({"keys":[],"total":2,"nextOffset":null})
-        );
-        let (used, count) = database.plugin_storage_usage(owner).unwrap();
-        assert_eq!(
-            readonly_storage(&database, owner, "storage.getUsage", &json!({})).unwrap(),
-            json!({"usedBytes":used,"quotaBytes":crate::plugin::MAX_STORAGE_BYTES,"keyCount":count})
-        );
-        for method in [
-            "storage.keys",
-            "storage.has",
-            "storage.getMany",
-            "storage.getUsage",
-        ] {
-            assert_eq!(method_permission(method), Some("storage"));
-            assert_eq!(
-                readonly_storage(
-                    &database,
-                    owner,
-                    method,
-                    &json!({"pluginId":"dev.example.other"})
-                )
-                .unwrap_err()
-                .code,
-                "E_INVALID_PARAMS"
-            );
-        }
-    }
-
-    #[test]
-    fn readonly_storage_rejects_invalid_keys_and_caps_the_batch_response() {
-        let database = Database::open(Path::new(":memory:")).unwrap();
-        let owner = "dev.example.owner";
-        for params in [
-            json!({}),
-            json!({"key":""}),
-            json!({"key":42}),
-            json!({"key":"界".repeat(86)}),
-        ] {
-            assert_eq!(
-                readonly_storage(&database, owner, "storage.has", &params)
-                    .unwrap_err()
-                    .code,
-                "E_INVALID_PARAMS"
-            );
-        }
-        for params in [
-            json!({}),
-            json!({"keys":"a"}),
-            json!({"keys":["a","a"]}),
-            json!({"keys":[""]}),
-            json!({"keys":[null]}),
-            json!({"keys":(0..101).map(|index| format!("k-{index}")).collect::<Vec<_>>()}),
-        ] {
-            assert_eq!(
-                readonly_storage(&database, owner, "storage.getMany", &params)
-                    .unwrap_err()
-                    .code,
-                "E_INVALID_PARAMS"
-            );
-        }
-        let value =
-            serde_json::to_string(&"x".repeat(crate::plugin::MAX_STORAGE_VALUE_BYTES - 2)).unwrap();
-        let keys: Vec<_> = (0..4).map(|index| format!("key-{index}")).collect();
-        for key in &keys {
-            database.plugin_storage_set(owner, key, &value).unwrap();
-        }
-        assert_eq!(
-            readonly_storage(&database, owner, "storage.getMany", &json!({"keys":keys}))
-                .unwrap_err()
-                .code,
-            "E_TOO_LARGE"
-        );
-        assert!(readonly_storage(
-            &database,
-            owner,
-            "storage.getMany",
-            &json!({"keys":["key-0"]})
-        )
-        .is_ok());
-    }
-
-    fn app_entry(id: &str, title: &str, source: &str, path: &str) -> Entry {
-        Entry {
-            id: id.into(),
-            title: title.into(),
-            subtitle: "not returned".into(),
-            kind: "app".into(),
-            source: source.into(),
-            target: LaunchTarget::Shell { path: path.into() },
-            icon: Some("private-icon-cache.png".into()),
-            aliases: vec!["private alias".into()],
-            hidden: false,
-        }
-    }
-
-    #[test]
-    fn installed_apps_are_filtered_sorted_paginated_and_exclude_private_metadata() {
-        let mut entries = vec![
-            app_entry("app:z", "Alpha", "start-menu", "C:\\Apps\\alpha.lnk"),
-            app_entry(
-                "app:beta",
-                "beta",
-                "apps-folder",
-                "shell:AppsFolder\\Example!App",
-            ),
-            app_entry("app:a", "alpha", "start-menu", "C:\\Apps\\alpha2.lnk"),
-            app_entry("custom:entry", "Custom", "custom", "C:\\custom.exe"),
-            app_entry("app:empty", "Empty", "start-menu", " "),
-        ];
-        let mut hidden = app_entry("app:hidden", "Hidden", "start-menu", "C:\\hidden.exe");
-        hidden.hidden = true;
-        entries.push(hidden);
-        let mut file = app_entry("file:entry", "File", "start-menu", "C:\\file.txt");
-        file.kind = "file".into();
-        entries.push(file);
-        let mut url = app_entry("url:entry", "URL", "start-menu", "unused");
-        url.target = LaunchTarget::Url {
-            url: "https://example.com".into(),
-        };
-        entries.push(url);
-        let mut plugin = app_entry("plugin:entry", "Plugin", "start-menu", "unused");
-        plugin.target = LaunchTarget::Plugin {
-            plugin_id: "dev.example.plugin".into(),
-            command_id: "main".into(),
-            mode: None,
-        };
-        entries.push(plugin);
-        let index: Vec<_> = entries.into_iter().map(IndexedEntry::new).collect();
-        assert_eq!(
-            installed_apps_page(&index, &json!({"limit":2})).unwrap(),
-            json!({"items":[{"id":"app:a","name":"alpha","path":"C:\\Apps\\alpha2.lnk"},{"id":"app:z","name":"Alpha","path":"C:\\Apps\\alpha.lnk"}],"total":3,"nextOffset":2})
-        );
-        assert_eq!(
-            installed_apps_page(&index, &json!({"offset":2,"limit":2})).unwrap(),
-            json!({"items":[{"id":"app:beta","name":"beta","path":"shell:AppsFolder\\Example!App"}],"total":3,"nextOffset":null})
-        );
-        assert_eq!(
-            installed_apps_page(&index, &json!({"offset":20})).unwrap(),
-            json!({"items":[],"total":3,"nextOffset":null})
-        );
-        assert!(installed_apps_page(&index, &json!({"source":"custom"})).is_err());
-        assert_eq!(
-            method_permission("system.getInstalledApps"),
-            Some("system.apps")
-        );
-        assert_eq!(method_permission("system.getPaths"), Some("system.paths"));
-        assert_eq!(method_permission("system.getTheme"), Some("system.theme"));
-    }
-
-    #[test]
-    fn standard_directories_are_existing_absolute_directories_or_null() {
-        let directory = tempfile::tempdir().unwrap();
-        let file = directory.path().join("file.txt");
-        std::fs::write(&file, "file").unwrap();
-        assert_eq!(
-            standard_directory(Some(directory.path().to_owned())),
-            json!(directory.path().to_str().unwrap())
-        );
-        for path in [
-            None,
-            Some(file),
-            Some(directory.path().join("missing")),
-            Some("relative".into()),
-        ] {
-            assert_eq!(standard_directory(path), Value::Null);
-        }
-    }
-}
-
-#[cfg(test)]
 mod system_notification_tests {
     use super::{method_permission, system_notification_text};
     use serde_json::json;
@@ -1249,9 +794,10 @@ pub async fn plugin_request(
         if !session.owns_window(window.label()) {
             return Err(permission("窗口身份已变化。"));
         }
-        if !session.request_sequence.accept(numeric) {
-            return Err(invalid("重复或过期的请求序号。"));
+        if numeric <= session.last_request_id {
+            return Err(invalid("重复或倒序的请求序号。"));
         }
+        session.last_request_id = numeric;
         let now = crate::model::now_millis();
         while session
             .requests
@@ -1341,15 +887,34 @@ async fn host_request_inner(
             .plugin_host
             .dispatch_unobserved(&identity, &method, params);
     }
-    if method.starts_with("backend.") {
-        if manifest.manifest_version < 3 || manifest.backend.is_none() {
+    if method == "backend.invoke" {
+        if manifest.manifest_version < 3 {
+            return Err(PluginError::new("E_UNSUPPORTED", "此接口需要协议 v3。"));
+        }
+        if source == "node" {
             return Err(PluginError::new(
                 "E_UNSUPPORTED",
-                "此接口需要 v3 插件和 Node 后台。",
+                "后台运行时不能递归调用 backend.invoke。",
             ));
         }
-        return crate::plugin_runtime::dispatch_backend(&app, &identity, &method, params, source)
-            .await;
+        let activation = app
+            .state::<AppState>()
+            .plugin_launches
+            .lock()
+            .map_err(internal)?
+            .get(&identity.session_id)
+            .map(|launch| launch.activation.clone())
+            .ok_or_else(|| PluginError::new("E_CONTEXT_EXPIRED", "插件启动上下文已结束。"))?;
+        let target_method = text(&params, "method")?.to_owned();
+        let payload = params.get("params").cloned().unwrap_or_else(|| json!({}));
+        return crate::plugin_runtime::invoke(
+            &app,
+            &identity.plugin_id,
+            Some(activation),
+            &target_method,
+            payload,
+        )
+        .await;
     }
     if method == "plugin.capabilities" {
         let mut methods = vec![
@@ -1357,13 +922,6 @@ async fn host_request_inner(
             "storage.get",
             "storage.set",
             "storage.delete",
-            "storage.keys",
-            "storage.has",
-            "storage.getMany",
-            "storage.getUsage",
-            "system.getTheme",
-            "system.getPaths",
-            "system.getInstalledApps",
             "permissions.query",
             "permissions.request",
             "network.request",
@@ -1419,16 +977,8 @@ async fn host_request_inner(
         if manifest.manifest_version >= 2 && source == "ui" && !manifest.entry.is_empty() {
             methods.extend_from_slice(crate::plugin_window::METHODS);
         }
-        if manifest.manifest_version >= 3 && manifest.backend.is_some() {
-            methods.extend(["backend.emit", "backend.broadcast", "backend.getStatus"]);
-            if source == "ui" {
-                methods.extend([
-                    "backend.invoke",
-                    "backend.stream",
-                    "backend.next",
-                    "backend.cancel",
-                ]);
-            }
+        if manifest.manifest_version >= 3 && manifest.backend.is_some() && source != "node" {
+            methods.push("backend.invoke");
         }
         if manifest.manifest_version == 1 {
             methods.retain(|method| {
@@ -1446,35 +996,20 @@ async fn host_request_inner(
                 )
             });
         }
-        if manifest.manifest_version >= 3 {
-            methods.extend(["tray.create", "tray.update", "tray.remove", "tray.getState"]);
-            if source != "ui" && !manifest.entry.is_empty() {
-                methods.push("window.show");
-            }
-        }
         let protocol = format!("qtools.plugin/{}", manifest.manifest_version);
-        let mut events: Vec<&str> =
+        let events: Vec<&str> =
             if manifest.manifest_version >= 2 && source == "ui" && !manifest.entry.is_empty() {
                 vec!["host.fileDragDrop", "host.windowStateChanged"]
             } else {
                 vec![]
             };
-        if manifest.manifest_version >= 3 && manifest.backend.is_some() {
-            events.push("backend.event");
-        }
-        if manifest.manifest_version >= 3 {
-            events.push("tray.event");
-            if source == "ui" {
-                events.push("host.closeRequested");
-            }
-        }
-        let development_project =
-            crate::dev::projects::project_for_plugin(&app, &identity.plugin_id);
+        let development_project = crate::dev::projects::project_for_plugin(&app, &identity.plugin_id);
         let source_plugin_id = development_project
             .as_ref()
             .map(|project| project.source_plugin_id())
             .unwrap_or(&identity.plugin_id);
-        let mut capabilities = json!({"protocol":protocol,"hostVersion":env!("CARGO_PKG_VERSION"),
+        let mut capabilities =
+            json!({"protocol":protocol,"hostVersion":env!("CARGO_PKG_VERSION"),
             "pluginId":identity.plugin_id,"sourcePluginId":source_plugin_id,
             "development":development_project.is_some(),
             "maxMessageBytes":plugin::MAX_MESSAGE_BYTES,"chunkBytes":crate::plugin_host::CHUNK_BYTES,
@@ -1485,15 +1020,6 @@ async fn host_request_inner(
             capabilities["projectId"] = Value::String(project.id);
         }
         return Ok(capabilities);
-    }
-    if manifest.manifest_version >= 3
-        && (method.starts_with("tray.") || source != "ui" && method == "window.show")
-    {
-        return tauri::async_runtime::spawn_blocking(move || {
-            crate::desktop::request(&app, &manifest, &method, params).map_err(|e| invalid(&e))
-        })
-        .await
-        .map_err(internal)?;
     }
     let node_dialog = method.starts_with("dialog.");
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -1580,7 +1106,7 @@ fn dispatch(
         let mut files = state.plugin_context.lock().map_err(internal)?;
         if files
             .get(reference)
-            .is_some_and(|file| !file.accessible(identity))
+            .is_some_and(|file| file.session_id != identity.session_id)
         {
             return Err(permission("文件引用属于其他会话。"));
         }
@@ -1605,38 +1131,6 @@ fn dispatch(
     };
     check()?;
     let result = match method {
-        "storage.keys" | "storage.has" | "storage.getMany" | "storage.getUsage" => {
-            let database = state.database.lock().map_err(internal)?;
-            readonly_storage(&database, &identity.plugin_id, method, &params)
-        }
-        "system.getTheme" => {
-            readonly_fields(&params, &[])?;
-            let main = app
-                .get_webview_window("main")
-                .ok_or_else(|| PluginError::new("E_NO_VIEW", "宿主主窗口不可用。"))?;
-            match main.theme().map_err(internal)? {
-                tauri::Theme::Light => Ok(json!("light")),
-                tauri::Theme::Dark => Ok(json!("dark")),
-                _ => Err(PluginError::new("E_UNSUPPORTED", "宿主主题暂不可用。")),
-            }
-        }
-        "system.getPaths" => {
-            readonly_fields(&params, &[])?;
-            let paths = app.path();
-            Ok(json!({
-                "home":standard_directory(paths.home_dir().ok()),
-                "desktop":standard_directory(paths.desktop_dir().ok()),
-                "documents":standard_directory(paths.document_dir().ok()),
-                "downloads":standard_directory(paths.download_dir().ok()),
-                "pictures":standard_directory(paths.picture_dir().ok()),
-                "music":standard_directory(paths.audio_dir().ok()),
-                "videos":standard_directory(paths.video_dir().ok())
-            }))
-        }
-        "system.getInstalledApps" => {
-            let entries = state.entries.read().map_err(internal)?;
-            installed_apps_page(&entries, &params)
-        }
         "storage.get" | "storage.set" | "storage.delete" => {
             let key = text(&params, "key")?;
             if key.is_empty() || key.len() > 256 {
@@ -1751,7 +1245,6 @@ fn dispatch(
                 reference.clone(),
                 SelectedFile {
                     session_id: identity.session_id.clone(),
-                    activation_owner: None,
                     lease: authorization.clone(),
                     file,
                     size,

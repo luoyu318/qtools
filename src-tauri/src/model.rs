@@ -16,8 +16,6 @@ pub enum LaunchTarget {
     Plugin {
         plugin_id: String,
         command_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        mode: Option<crate::plugin::CommandMode>,
     },
 }
 
@@ -84,7 +82,6 @@ mod tests {
         let target = LaunchTarget::Plugin {
             plugin_id: "com.example.base64".into(),
             command_id: "encode".into(),
-            mode: None,
         };
         let value = serde_json::to_value(target).unwrap();
 
@@ -143,25 +140,6 @@ pub struct SearchResponse {
     pub status: IndexStatus,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginSearchResult {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub entry_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub completion: Option<String>,
-    pub title: String,
-    pub subtitle: String,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginSearchResponse {
-    pub session_id: u64,
-    pub request_id: u64,
-    pub results: Vec<PluginSearchResult>,
-}
-
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileSearchResponse {
@@ -177,8 +155,6 @@ pub struct Bootstrap {
     pub preferences: Preferences,
     pub status: IndexStatus,
     pub version: String,
-    #[serde(default)]
-    pub native_window_shadow: bool,
     #[serde(default)]
     pub main_window_size_saved: bool,
 }

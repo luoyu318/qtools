@@ -147,10 +147,6 @@ mod tests {
             width: 720.0,
             height: 480.0,
         };
-        let legacy = WindowSize {
-            width: 800.0,
-            height: 312.0,
-        };
         let settings = WindowSize {
             width: 1120.0,
             height: 760.0,
@@ -161,8 +157,6 @@ mod tests {
         };
         {
             let db = Database::open(&path).unwrap();
-            db.save_window_size_key("window-size:main", legacy).unwrap();
-            assert_eq!(db.window_size("main"), None);
             db.save_window_size("main", main).unwrap();
             db.save_window_size("settings", settings).unwrap();
             db.save_plugin_window_size("dev.qtools.example", plugin)
@@ -184,7 +178,6 @@ mod tests {
         {
             let db = Database::open(&path).unwrap();
             assert_eq!(db.window_size("main"), Some(main));
-            assert_eq!(db.legacy_launcher_size(), Some(legacy));
             assert_eq!(db.window_size("settings"), Some(settings));
             assert_eq!(db.plugin_window_size("dev.qtools.example"), Some(plugin));
             assert_eq!(db.plugin_window_size("dev.qtools.other"), None);
@@ -310,84 +303,6 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some(value.as_str())
-        );
-    }
-
-    #[test]
-    fn readonly_plugin_storage_is_namespaced_paginated_and_counts_utf8_bytes() {
-        let db = Database::open(Path::new(":memory:")).unwrap();
-        assert_eq!(db.plugin_storage_usage("dev.example.one").unwrap(), (0, 0));
-        assert_eq!(
-            db.plugin_storage_keys("dev.example.one", 0, 10).unwrap(),
-            (vec![], 0)
-        );
-        db.plugin_storage_set("dev.example.one", "a", "null")
-            .unwrap();
-        db.plugin_storage_set("dev.example.one", "主题", r#""深色""#)
-            .unwrap();
-        db.plugin_storage_set("dev.example.two", "other", "true")
-            .unwrap();
-        assert!(db.plugin_storage_has("dev.example.one", "a").unwrap());
-        assert!(!db.plugin_storage_has("dev.example.one", "other").unwrap());
-        assert_eq!(
-            db.plugin_storage_keys("dev.example.one", 0, 1).unwrap(),
-            (vec!["a".into()], 2)
-        );
-        assert_eq!(
-            db.plugin_storage_keys("dev.example.one", 1, 1).unwrap(),
-            (vec!["主题".into()], 2)
-        );
-        assert_eq!(
-            db.plugin_storage_keys("dev.example.one", 20, 1).unwrap(),
-            (vec![], 2)
-        );
-        assert_eq!(
-            db.plugin_storage_get_many(
-                "dev.example.one",
-                &["主题".into(), "missing".into(), "a".into(), "other".into()]
-            )
-            .unwrap(),
-            vec![
-                ("主题".into(), r#""深色""#.into()),
-                ("a".into(), "null".into())
-            ]
-        );
-        let used = "a".len() + "null".len() + "主题".len() + r#""深色""#.len();
-        assert_eq!(
-            db.plugin_storage_usage("dev.example.one").unwrap(),
-            (used as u64, 2)
-        );
-        db.plugin_storage_set("dev.example.one", "a", "false")
-            .unwrap();
-        assert_eq!(
-            db.plugin_storage_usage("dev.example.one").unwrap(),
-            (used as u64 + 1, 2)
-        );
-        db.plugin_storage_delete("dev.example.one", "主题").unwrap();
-        assert_eq!(db.plugin_storage_usage("dev.example.one").unwrap(), (6, 1));
-        assert_eq!(db.plugin_storage_usage("dev.example.two").unwrap(), (9, 1));
-    }
-
-    #[test]
-    fn readonly_plugin_storage_usage_preserves_the_existing_quota() {
-        let db = Database::open(Path::new(":memory:")).unwrap();
-        db.plugin_storage_set(
-            "dev.example.one",
-            "k",
-            &"x".repeat(crate::plugin::MAX_STORAGE_BYTES - 1),
-        )
-        .unwrap();
-        assert_eq!(
-            db.plugin_storage_usage("dev.example.one").unwrap(),
-            (crate::plugin::MAX_STORAGE_BYTES as u64, 1)
-        );
-        assert!(db
-            .plugin_storage_set("dev.example.one", "next", "null")
-            .is_err());
-        assert!(!db.plugin_storage_has("dev.example.one", "next").unwrap());
-        assert_eq!(
-            db.plugin_storage_usage("dev.example.one").unwrap(),
-            (crate::plugin::MAX_STORAGE_BYTES as u64, 1)
         );
     }
 
@@ -1443,40 +1358,6 @@ impl Database {
             .map_err(|e| e.to_string())
     }
 
-    pub fn plugin_shortcuts(&self) -> Result<Vec<crate::plugin_shortcuts::Binding>, String> {
-        use rusqlite::OptionalExtension;
-        self.connection
-            .query_row(
-                "SELECT value FROM preferences WHERE key='plugin-command-shortcuts'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?
-            .map(|value| serde_json::from_str(&value).map_err(|error| error.to_string()))
-            .unwrap_or_else(|| Ok(Vec::new()))
-    }
-
-    pub fn save_plugin_shortcuts(
-        &self,
-        shortcuts: &[crate::plugin_shortcuts::Binding],
-    ) -> Result<(), String> {
-        if shortcuts.len() > crate::plugin_shortcuts::MAX_BINDINGS {
-            return Err("插件快捷键数量超出上限。".into());
-        }
-        let value = serde_json::to_string(shortcuts).map_err(|error| error.to_string())?;
-        if value.len() > 64 * 1024 {
-            return Err("插件快捷键配置超过 64 KiB。".into());
-        }
-        self.connection
-            .execute(
-                "INSERT OR REPLACE INTO preferences (key, value) VALUES ('plugin-command-shortcuts', ?1)",
-                [value],
-            )
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    }
-
     /// Merge data from the pre-portable user profile without replacing values
     /// already created in the portable profile. The marker and all imported
     /// rows are committed together so a failed migration can be retried.
@@ -1731,15 +1612,10 @@ impl Database {
     }
 
     pub fn window_size(&self, label: &str) -> Option<WindowSize> {
-        match label {
-            "main" => self.read_window_size("window-size:main:manual"),
-            "settings" => self.read_window_size("window-size:settings"),
-            _ => None,
+        if !matches!(label, "main" | "settings") {
+            return None;
         }
-    }
-
-    pub fn legacy_launcher_size(&self) -> Option<WindowSize> {
-        self.read_window_size("window-size:main")
+        self.read_window_size(&format!("window-size:{label}"))
     }
 
     pub fn plugin_window_size(&self, plugin_id: &str) -> Option<WindowSize> {
@@ -1803,11 +1679,10 @@ impl Database {
     }
 
     pub fn save_window_size(&self, label: &str, size: WindowSize) -> Result<(), String> {
-        match label {
-            "main" => self.save_window_size_key("window-size:main:manual", size),
-            "settings" => self.save_window_size_key("window-size:settings", size),
-            _ => Err("窗口类型无效".into()),
+        if !matches!(label, "main" | "settings") {
+            return Err("窗口类型无效".into());
         }
+        self.save_window_size_key(&format!("window-size:{label}"), size)
     }
 
     pub fn save_plugin_window_size(&self, plugin_id: &str, size: WindowSize) -> Result<(), String> {
@@ -2449,9 +2324,6 @@ impl Database {
     }
 
     pub fn remove_plugin(&self, id: &str) -> Result<(), String> {
-        let mut shortcuts = self.plugin_shortcuts()?;
-        shortcuts.retain(|binding| binding.plugin_id != id);
-        let shortcuts = serde_json::to_string(&shortcuts).map_err(|error| error.to_string())?;
         let transaction = self
             .connection
             .unchecked_transaction()
@@ -2464,12 +2336,6 @@ impl Database {
             .map_err(|e| e.to_string())?;
         transaction
             .execute("DELETE FROM plugin_sources WHERE plugin_id=?1", [id])
-            .map_err(|error| error.to_string())?;
-        transaction
-            .execute(
-                "INSERT OR REPLACE INTO preferences (key, value) VALUES ('plugin-command-shortcuts', ?1)",
-                [shortcuts],
-            )
             .map_err(|error| error.to_string())?;
         let changed = transaction
             .execute("DELETE FROM plugins WHERE id=?1", [id])
@@ -2490,79 +2356,6 @@ impl Database {
             )
             .optional()
             .map_err(|e| e.to_string())
-    }
-
-    pub fn plugin_storage_keys(
-        &self,
-        plugin_id: &str,
-        offset: usize,
-        limit: usize,
-    ) -> Result<(Vec<String>, u64), String> {
-        let total = self
-            .connection
-            .query_row(
-                "SELECT COUNT(*) FROM plugin_storage WHERE plugin_id=?1",
-                [plugin_id],
-                |row| row.get(0),
-            )
-            .map_err(|error| error.to_string())?;
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT key FROM plugin_storage WHERE plugin_id=?1 ORDER BY key LIMIT ?2 OFFSET ?3",
-            )
-            .map_err(|error| error.to_string())?;
-        let keys = statement
-            .query_map(params![plugin_id, limit as u64, offset as u64], |row| {
-                row.get(0)
-            })
-            .map_err(|error| error.to_string())?
-            .collect::<Result<Vec<String>, _>>()
-            .map_err(|error| error.to_string())?;
-        Ok((keys, total))
-    }
-
-    pub fn plugin_storage_has(&self, plugin_id: &str, key: &str) -> Result<bool, String> {
-        self.connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM plugin_storage WHERE plugin_id=?1 AND key=?2)",
-                params![plugin_id, key],
-                |row| row.get(0),
-            )
-            .map_err(|error| error.to_string())
-    }
-
-    pub fn plugin_storage_get_many(
-        &self,
-        plugin_id: &str,
-        keys: &[String],
-    ) -> Result<Vec<(String, String)>, String> {
-        use rusqlite::OptionalExtension;
-        let mut statement = self
-            .connection
-            .prepare("SELECT value FROM plugin_storage WHERE plugin_id=?1 AND key=?2")
-            .map_err(|error| error.to_string())?;
-        let mut values = Vec::new();
-        for key in keys {
-            let value: Option<String> = statement
-                .query_row(params![plugin_id, key], |row| row.get(0))
-                .optional()
-                .map_err(|error| error.to_string())?;
-            if let Some(value) = value {
-                values.push((key.clone(), value));
-            }
-        }
-        Ok(values)
-    }
-
-    pub fn plugin_storage_usage(&self, plugin_id: &str) -> Result<(u64, u64), String> {
-        self.connection
-            .query_row(
-                "SELECT COALESCE(SUM(length(CAST(key AS BLOB)) + length(CAST(value AS BLOB))), 0), COUNT(*) FROM plugin_storage WHERE plugin_id=?1",
-                [plugin_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(|error| error.to_string())
     }
 
     pub fn plugin_storage_set(

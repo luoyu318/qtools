@@ -88,34 +88,6 @@ it('adds a pasted repository, identifies a package and only opens the inspection
   expect(api.request.mock.calls.some(([command]) => command === 'install_repository_plugin')).toBe(false);
 });
 
-it.each([false, true])('shows the remote package icon with installed=%s', async isInstalled => {
-  const icon = 'data:image/svg+xml;base64,PHN2Zy8+';
-  saved = [{ ...snapshot, checkedAt: Date.now(), plugins: [{ ...candidate, icon }] }];
-  await renderRepositories(true, isInstalled ? [{ ...installed, icon: 'data:image/png;base64,b2xk' }] : []);
-  expect(container.querySelector('.plugin-repository-candidate .plugin-card-icon img')?.getAttribute('src')).toBe(icon);
-  expect(api.request.mock.calls.some(([command]) => command === 'install_repository_plugin')).toBe(false);
-});
-
-it.each([undefined, null])('uses the default icon when a cached candidate icon is %s', async icon => {
-  saved = [{ ...snapshot, checkedAt: Date.now(), plugins: [{ ...candidate, icon }] }];
-  await renderRepositories();
-  expect(container.querySelector('.plugin-repository-candidate .plugin-card-icon img')).toBeNull();
-  expect(container.querySelector('.plugin-repository-candidate .plugin-card-icon svg')).not.toBeNull();
-});
-
-it('falls back after an icon fails and displays the refreshed package icon', async () => {
-  const icon = 'data:image/png;base64,YnJva2Vu';
-  const replacement = 'data:image/svg+xml;base64,PHN2Zy8+';
-  saved = [{ ...snapshot, checkedAt: Date.now(), plugins: [{ ...candidate, icon }] }];
-  await renderRepositories();
-  await act(async () => { container.querySelector('.plugin-repository-candidate .plugin-card-icon img')!.dispatchEvent(new Event('error')); });
-  expect(container.querySelector('.plugin-repository-candidate .plugin-card-icon img')).toBeNull();
-  expect(container.querySelector('.plugin-repository-candidate .plugin-card-icon svg')).not.toBeNull();
-  api.request.mockResolvedValueOnce({ ...snapshot, plugins: [{ ...candidate, icon: replacement, packageHash: 'refreshed-package' }] });
-  await click(button('检查更新'));
-  expect(container.querySelector('.plugin-repository-candidate .plugin-card-icon img')?.getAttribute('src')).toBe(replacement);
-});
-
 it('retains the cached list and throttles repeated automatic checks after failure', async () => {
   saved = [snapshot];
   api.request.mockImplementation(async (command: string) => {
@@ -526,17 +498,6 @@ it('filters updates to plugins tracking that repository and handles prerelease S
   expect(pluginVersionOrder('1.10.0', '1.9.0')).toBeGreaterThan(0);
   expect(pluginVersionOrder('1.0.0-beta.10', '1.0.0-beta.2')).toBeGreaterThan(0);
   expect(pluginVersionOrder('1.0.0', '1.0.0-beta.10')).toBeGreaterThan(0);
-});
-
-it('limits the empty update message to the scanned list after a partial check', async () => {
-  const warning = '部分附件未检查。';
-  saved = [{ ...snapshot, checkedAt: Date.now(), warnings: [warning] }];
-  const current = { ...installed, version: candidate.manifest.version, packageHash: candidate.packageHash };
-  await renderRepositories(true, [current], { [current.id]: snapshot.repository.url });
-  expect(container.querySelector('.plugin-repository-status')?.textContent).toContain('仅检查最近 20 条发行记录中的正式版');
-  await click(button('只看更新0'));
-  expect(container.querySelector('.plugin-repository-warnings')?.textContent).toContain(warning);
-  expect(container.querySelector('.plugin-repository-no-results')?.textContent).toBe('当前列表中没有可更新的已关联插件。');
 });
 
 it('does not offer silent downgrades or same-version replacement and requires association for local installs', () => {

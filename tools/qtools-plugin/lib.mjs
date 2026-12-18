@@ -9,7 +9,7 @@ export const HOST_VERSION = '0.4.2';
 export const NODE_VERSION = '24.13.0';
 export const LIMITS = Object.freeze({ package: 256 * 1024 * 1024, unpacked: 1024 * 1024 * 1024, file: 256 * 1024 * 1024, files: 32768, manifest: 128 * 1024 });
 export const V1_PERMISSIONS = Object.freeze(['context.text', 'clipboard.readText', 'storage', 'ui.notify', 'shell.openUrl']);
-export const V2_PERMISSIONS = Object.freeze([...V1_PERMISSIONS, 'context.image', 'context.files.selected', 'context.paths.selected', 'clipboard.readImage', 'clipboard.writeText', 'clipboard.writeImage', 'ui.dialog', 'context.files.save', 'notifications.system', 'ui.resize', 'network.request', 'network.private', 'credentials.use', 'fs.read', 'fs.write', 'fs.delete', 'fs.watch', 'fs.network', 'process.execute', 'system.theme', 'system.paths', 'system.apps']);
+export const V2_PERMISSIONS = Object.freeze([...V1_PERMISSIONS, 'context.image', 'context.files.selected', 'context.paths.selected', 'clipboard.readImage', 'clipboard.writeText', 'clipboard.writeImage', 'ui.dialog', 'context.files.save', 'notifications.system', 'ui.resize', 'network.request', 'network.private', 'credentials.use', 'fs.read', 'fs.write', 'fs.delete', 'fs.watch', 'fs.network', 'process.execute']);
 const reserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const fail = message => { throw new Error(message); };
 const length = value => [...value].length;
@@ -22,32 +22,6 @@ const text = (value, max, label, min = 0) => {
   if (typeof value !== 'string' || length(value.trim()) < min || length(value) > max) fail(`${label} must contain ${min}–${max} characters.`);
 };
 const unique = (values, label) => { if (new Set(values).size !== values.length) fail(`${label} contains duplicates.`); };
-const validatePatterns = (patterns, label) => {
-  if (!Array.isArray(patterns) || !patterns.length || patterns.length > 8) fail(`${label} must contain 1–8 regular expressions.`);
-  patterns.forEach(pattern => {
-    if (typeof pattern !== 'string' || !pattern || Buffer.byteLength(pattern, 'utf8') > 256) fail(`${label} entries must contain 1–256 UTF-8 bytes.`);
-    if (pattern.includes('(?') || /\\(?:[0-9]|k)/.test(pattern)) fail(`${label} cannot use special groups, look-around or backreferences.`);
-    if (/\p{Surrogate}/u.test(pattern)) fail(`${label} cannot contain unpaired Unicode surrogates.`);
-    for (let index = 0; index < pattern.length; index += 1) {
-      if (pattern[index] !== '\\') continue;
-      const escape = pattern[++index];
-      if (escape === 'c') fail(`${label} cannot use JavaScript-only control escapes.`);
-      if (escape === 'u' || escape === 'x') {
-        const unicode = pattern.slice(index + 1).match(escape === 'u' ? /^(?:\{([0-9a-fA-F]+)\}|([0-9a-fA-F]{4}))/ : /^\{([0-9a-fA-F]+)\}/);
-        if (unicode) {
-          const codepoint = Number.parseInt(unicode[1] ?? unicode[2], 16);
-          if (codepoint >= 0xd800 && codepoint <= 0xdfff) fail(`${label} Unicode escapes must reference Unicode scalar values.`);
-        }
-      }
-    }
-    const javascriptPattern = pattern
-      .replace(/\\x\{([0-9a-fA-F]+)\}/g, '\\u{$1}')
-      .replace(/\\A/g, '^')
-      .replace(/\\z/g, '$(?![\\s\\S])');
-    try { new RegExp(javascriptPattern, 'u'); } catch { fail(`Invalid ${label} regular expression: ${pattern}.`); }
-  });
-  unique(patterns, label);
-};
 
 export function packagePath(value) {
   if (typeof value !== 'string' || !value || value.length > 240 || !/^[A-Za-z0-9_@.+~!$&'(),;=\[\]{}% -]+(?:\/[A-Za-z0-9_@.+~!$&'(),;=\[\]{}% -]+)*$/.test(value) || value.startsWith('/') || value.split('/').some(part => !part || part === '.' || part === '..' || /[. ]$/.test(part) || reserved.test(part))) fail(`Unsafe package path: ${String(value)}.`);
@@ -77,22 +51,7 @@ function validateWindow(manifest) {
   if (!Object.hasOwn(manifest, 'window')) return;
   if (manifest.manifestVersion === 1 || !manifest.entry) fail('window requires a v2/v3 UI entry.');
   const options = manifest.window;
-  fields(options, ['frame', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight', 'resizable', 'maximizable', 'transparent', 'shadow', 'position',
-    ...(manifest.manifestVersion === 3 ? ['openMode', 'closeBehavior', 'backdrop', 'shape', 'opacity'] : [])], 'window');
-  for (const [key, values] of Object.entries({openMode:['embedded','detached'],closeBehavior:['hideToTray','close'],backdrop:['none','mica','acrylic','blur']})) {
-    if (options[key] !== undefined && !values.includes(options[key])) fail('Invalid window.' + key);
-  }
-  if (options.opacity !== undefined && (!Number.isFinite(options.opacity) || options.opacity < 0 || options.opacity > 1)) fail('Invalid window.opacity');
-  if (options.closeBehavior === 'hideToTray' && !manifest.tray) fail('window.closeBehavior requires tray');
-  if (options.shape !== undefined) {
-    const s = options.shape;
-    if (options.frame !== 'custom' || !['rect','ellipse','roundedRect','polygon'].includes(s?.type)
-      || (s.unit !== undefined && !['px','ratio'].includes(s.unit))) fail('Invalid window.shape');
-    const valid = n => Number.isFinite(n) && n >= 0 && (s.unit === 'ratio' ? n <= 1 : n < 100000);
-    if (s.type === 'roundedRect' && !valid(s.radius)) fail('Invalid window.shape radius');
-    if (s.type === 'polygon' && (!Array.isArray(s.points) || s.points.length < 3 || s.points.length > 512 ||
-      s.points.some(p => !valid(p?.x) || !valid(p?.y)))) fail('Invalid window.shape points');
-  }
+  fields(options, ['frame', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight', 'resizable', 'maximizable', 'transparent', 'shadow', 'position'], 'window');
   if (options.frame !== undefined && !['host', 'custom'].includes(options.frame)) fail('window.frame must be host or custom.');
   if (options.position !== undefined && !['center', 'remember'].includes(options.position)) fail('window.position must be center or remember.');
   for (const field of ['resizable', 'maximizable', 'transparent', 'shadow']) {
@@ -113,7 +72,7 @@ function validateWindow(manifest) {
 
 export function validateManifest(manifest, fileNames, hostVersion = HOST_VERSION) {
   const v3 = manifest?.manifestVersion === 3;
-  fields(manifest, ['manifestVersion', 'id', 'version', 'name', 'description', 'publisher', 'engines', 'entry', 'icon', 'contributes', 'permissions', 'data', 'window', ...(v3 ? ['backend', 'lifecycle', 'capabilities', 'resources', 'tray'] : [])], 'manifest');
+  fields(manifest, ['manifestVersion', 'id', 'version', 'name', 'description', 'publisher', 'engines', 'entry', 'icon', 'contributes', 'permissions', 'data', 'window', ...(v3 ? ['backend', 'lifecycle', 'capabilities', 'resources'] : [])], 'manifest');
   if (![1, 2, 3].includes(manifest.manifestVersion)) fail('manifestVersion must be 1, 2 or 3.');
   if (typeof manifest.id !== 'string' || manifest.id.length < 5 || manifest.id.length > 128 || !/^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+$/.test(manifest.id) || reserved.test(manifest.id)) fail('Plugin id must be a lower-case reverse-domain id.');
   if (typeof manifest.version !== 'string' || !semver.valid(manifest.version, { loose: false }) || manifest.version.startsWith('v') || manifest.version.length > 64) fail('version must be strict SemVer.');
@@ -165,7 +124,7 @@ export function validateManifest(manifest, fileNames, hostVersion = HOST_VERSION
   }
   validateWindow(manifest);
   if (manifest.icon !== undefined && !fileNames.has(packagePath(manifest.icon))) fail('icon file is missing.');
-  fields(manifest.contributes, ['commands', ...(v3 ? ['searchProviders'] : [])], 'contributes');
+  fields(manifest.contributes, ['commands'], 'contributes');
   const commands = manifest.contributes.commands;
   if (!Array.isArray(commands) || (!v3 && !commands.length) || commands.length > 32) fail(v3 ? 'Declare 0–32 commands.' : 'Declare 1–32 commands.');
   const permissions = manifest.permissions ?? [];
@@ -187,82 +146,25 @@ export function validateManifest(manifest, fileNames, hostVersion = HOST_VERSION
     if (!Array.isArray(compatible) || compatible.length > 32 || !compatible.every(validVersion)) fail('data.compatibleVersions must contain up to 32 positive 32-bit integers.');
     unique(compatible, 'data.compatibleVersions');
   }
-  if (manifest.tray !== undefined) {
-    const t = manifest.tray;
-    fields(t, ['icon','tooltip','click','doubleClick','menu'], 'tray');
-    if (t.icon !== undefined && !fileNames.has(packagePath(t.icon))) fail('Missing tray icon');
-    if (t.tooltip !== undefined) text(t.tooltip, 128, 'tray tooltip', 1);
-    if (t.menu !== undefined && (!Array.isArray(t.menu) || t.menu.length > 64)) fail('Invalid tray menu');
-    const ids = new Set();
-    const items = (t.menu ?? []).flatMap(item => {
-      if (item?.type !== 'submenu') return [item];
-      if (!Array.isArray(item.items) || !item.items.length || item.items.some(i => i?.type === 'submenu')) fail('Invalid tray submenu');
-      return [item, ...item.items];
-    });
-    if (items.length > 64) fail('Too many tray menu items');
-    for (const item of items) {
-      if (item?.type === 'separator') continue;
-      text(item?.id,64,'tray item id',1); text(item.label,128,'tray label',1);
-      if (ids.has(item.id)) fail('Duplicate tray item id');
-      ids.add(item.id);
-    }
-    for (const a of [t.click,t.doubleClick,...items.filter(i => i?.type !== 'submenu')]) {
-      if (a === undefined || a?.type === 'separator' || a?.type === 'event') continue;
-      if (!['show','command'].includes(a?.type) || !commands.some(c => c.id === a.commandId && (a.type !== 'show' || (c.mode ?? 'view') === 'view'))) fail('Invalid tray command');
-    }
-  }
   unique(commands.map(command => command?.id), 'commands');
   for (const command of commands) {
-    fields(command, ['id', 'title', 'description', 'keywords', 'accepts', ...(v3 ? ['mode', 'openMode'] : [])], 'command');
-    if (command.openMode !== undefined && (!['embedded','detached'].includes(command.openMode) || (command.mode ?? 'view') !== 'view')) fail('Invalid command openMode');
-    if (command.mode !== undefined) {
-      if (!['view', 'action', 'background'].includes(command.mode)) fail('Invalid command mode.');
-      if (command.mode !== 'view' && !manifest.backend) fail('Action and background commands require a Node backend.');
-    }
+    fields(command, ['id', 'title', 'description', 'keywords', 'accepts'], 'command');
     if (typeof command.id !== 'string' || command.id.length > 48 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(command.id)) fail('Invalid command id.');
     text(command.title, 64, 'command title', 1);
     if (command.description !== undefined) text(command.description, 160, 'command description');
     if (!Array.isArray(command.keywords) || !command.keywords.length || command.keywords.length > 24) fail('Declare 1–24 keywords.');
     command.keywords.forEach(keyword => text(keyword, 48, 'keyword', 1));
     if (command.accepts !== undefined) {
-      fields(command.accepts, ['textMimeTypes', 'fileExtensions', 'image', ...(manifest.manifestVersion >= 2 ? ['directory', 'multiple', 'maxItems', 'patterns'] : [])], 'accepts');
+      fields(command.accepts, ['textMimeTypes', 'fileExtensions', 'image'], 'accepts');
       const accepts = command.accepts;
-      const mimes = accepts.textMimeTypes === undefined ? [] : accepts.textMimeTypes;
-      const extensions = accepts.fileExtensions === undefined ? [] : accepts.fileExtensions;
+      const mimes = accepts.textMimeTypes ?? [];
+      const extensions = accepts.fileExtensions ?? [];
       if (!Array.isArray(mimes) || mimes.length > 16 || mimes.some(mime => typeof mime !== 'string' || mime.length > 96 || !/^[a-zA-Z0-9!#$&^_.+-]+\/(?:[a-zA-Z0-9!#$&^_.+-]+|\*)$/.test(mime))) fail('Invalid accepted text MIME types.');
-      if (!Array.isArray(extensions) || extensions.length > 24 || extensions.some(extension => typeof extension !== 'string' || extension.length > 16 || !(extension === '*' && manifest.manifestVersion >= 2) && !/^\.[a-zA-Z0-9][a-zA-Z0-9._+-]*$/.test(extension))) fail('Invalid accepted file extensions.');
+      if (!Array.isArray(extensions) || extensions.length > 24 || extensions.some(extension => typeof extension !== 'string' || extension.length > 16 || !/^\.[a-zA-Z0-9][a-zA-Z0-9._+-]*$/.test(extension))) fail('Invalid accepted file extensions.');
       unique(mimes, 'textMimeTypes'); unique(extensions, 'fileExtensions');
       if (accepts.image !== undefined && typeof accepts.image !== 'boolean') fail('accepts.image must be boolean.');
-      if (manifest.manifestVersion === 1 && (accepts.image || extensions.length || ['directory', 'multiple', 'maxItems', 'patterns'].some(field => Object.hasOwn(accepts, field)))) fail('v1 supports text context only.');
-      if (accepts.directory !== undefined && typeof accepts.directory !== 'boolean') fail('accepts.directory must be boolean.');
-      if (accepts.multiple !== undefined && typeof accepts.multiple !== 'boolean') fail('accepts.multiple must be boolean.');
-      if (accepts.maxItems !== undefined && (!Number.isInteger(accepts.maxItems) || accepts.maxItems < 1 || accepts.maxItems > 64 || accepts.maxItems > 1 && accepts.multiple !== true)) {
-        fail('accepts.maxItems must be 1–64; values above 1 require multiple: true.');
-      }
-      if (accepts.patterns !== undefined) validatePatterns(accepts.patterns, 'accepts.patterns');
+      if (manifest.manifestVersion === 1 && (accepts.image || extensions.length)) fail('v1 supports text context only.');
     }
-  }
-  const searchProviders = manifest.contributes.searchProviders === undefined ? [] : manifest.contributes.searchProviders;
-  if (!Array.isArray(searchProviders) || searchProviders.length > 8) fail('Declare up to 8 dynamic search providers.');
-  if (searchProviders.length && (!v3 || !manifest.backend || manifest.lifecycle !== 'persistent')) {
-    fail('Dynamic search providers require a persistent v3 Node backend.');
-  }
-  unique(searchProviders.map(provider => provider?.id), 'searchProviders');
-  for (const provider of searchProviders) {
-    fields(provider, ['id', 'title', 'keywords', 'patterns'], 'searchProvider');
-    if (typeof provider.id !== 'string' || provider.id.length > 48 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(provider.id)) fail('Invalid search provider id.');
-    text(provider.title, 64, 'search provider title', 1);
-    const keywords = provider.keywords === undefined ? [] : provider.keywords;
-    const patterns = provider.patterns === undefined ? [] : provider.patterns;
-    if (!Array.isArray(keywords) || keywords.length > 8 || !Array.isArray(patterns) || patterns.length > 8 || (!keywords.length && !patterns.length)) {
-      fail('Declare 1–8 search provider keywords or patterns.');
-    }
-    keywords.forEach(keyword => {
-      text(keyword, 32, 'search provider keyword', 1);
-      if (/\s/.test(keyword)) fail('Search provider keywords cannot contain whitespace.');
-    });
-    unique(keywords, `search provider ${provider.id} keywords`);
-    if (patterns.length) validatePatterns(patterns, `search provider ${provider.id} patterns`);
   }
   return manifest;
 }

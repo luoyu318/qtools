@@ -10,29 +10,12 @@ function unavailable() {
 
 /** Wrap the host-injected transport without opening another IPC connection. */
 function createNodeClient(transport) {
-  const searchProviders = new Set();
   const current = () => transport ?? globalThis[TRANSPORT] ?? unavailable();
   const request = (method, params = {}, options) => {
     try { return Promise.resolve(current().request(method, params, options)); }
     catch (error) { return Promise.reject(error); }
   };
   const call = method => (params = {}, options) => request(method, params, options);
-  const backendEvent = name => {
-    if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,79}$/i.test(name) || /^(host|backend)\./.test(name)) {
-      throw Object.assign(new TypeError('Invalid or reserved backend event name.'), { code: 'E_INVALID_PARAMS' });
-    }
-    return name;
-  };
-  const commandId = id => {
-    if (typeof id !== 'string' || id.length > 48 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) {
-      throw Object.assign(new TypeError('Invalid plugin command id.'), { code: 'E_INVALID_PARAMS' });
-    }
-    return id;
-  };
-  const on = (name, listener) => {
-    if (!current().on) throw Object.assign(new Error('Host does not support event subscriptions.'), { code: 'E_UNSUPPORTED' });
-    return current().on(name, listener);
-  };
   const selectPaths = (params = {}, options = {}) => request('context.selectPaths', {
     ...params,
     taskId: params.taskId || globalThis.crypto?.randomUUID?.() || `sdk-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -43,21 +26,8 @@ function createNodeClient(transport) {
     get runtime() { return current().runtime; },
     ready: options => Promise.resolve().then(() => current().ready(options)),
     request,
-    tray: {
-        create: call('tray.create'), update: call('tray.update'),
-        remove: opts => request('tray.remove', {}, opts), getState: opts => request('tray.getState', {}, opts),
-        onEvent: listener => on('tray.event', listener),
-      },
-    window: { show: call('window.show') },
     capabilities: options => request('plugin.capabilities', {}, options),
-    on,
     backend: {
-      on: (name, listener) => on(`backend.${backendEvent(name)}`, listener),
-      emit: (name, data = null, options = {}) => request('backend.emit', {
-        name: backendEvent(name), data, sessionId: options.sessionId ?? current().activation?.sessionId,
-      }, options),
-      broadcast: (name, data = null, options) => request('backend.broadcast', { name: backendEvent(name), data }, options),
-      getStatus: options => request('backend.getStatus', {}, options),
       handle: (method, handler) => {
         if (typeof method !== 'string' || !method || typeof handler !== 'function') {
           const error = new TypeError('backend.handle requires a method name and a function.');
@@ -65,44 +35,6 @@ function createNodeClient(transport) {
           throw error;
         }
         return current().handle(method, handler);
-      },
-    },
-    commands: {
-      register: (id, handler) => {
-        const validId = commandId(id);
-        if (typeof handler !== 'function') {
-          throw Object.assign(new TypeError('commands.register requires a handler function.'), { code: 'E_INVALID_PARAMS' });
-        }
-        return current().handle(`command.${validId}`, handler);
-      },
-    },
-    search: {
-      registerProvider: (id, provider) => {
-        const validId = commandId(id);
-        if (!provider || typeof provider.search !== 'function' || typeof provider.execute !== 'function') {
-          throw Object.assign(new TypeError('search.registerProvider requires search and execute functions.'), { code: 'E_INVALID_PARAMS' });
-        }
-        if (searchProviders.has(validId)) {
-          throw Object.assign(new Error(`Search provider already registered: ${validId}`), { code: 'E_CONFLICT' });
-        }
-        const backend = current();
-        const removeSearch = backend.handle(`search.query.${validId}`, ({ query }, call) => provider.search(query, call));
-        let removeExecute;
-        try {
-          removeExecute = backend.handle(`search.execute.${validId}`, (result, call) => provider.execute(result, call));
-        } catch (error) {
-          removeSearch();
-          throw error;
-        }
-        searchProviders.add(validId);
-        let registered = true;
-        return () => {
-          if (!registered) return;
-          registered = false;
-          removeSearch();
-          removeExecute();
-          searchProviders.delete(validId);
-        };
       },
     },
     lifecycle: {
@@ -114,15 +46,6 @@ function createNodeClient(transport) {
       get: (key, options) => request('storage.get', { key }, options),
       set: (key, value, options) => request('storage.set', { key, value }, options),
       delete: (key, options) => request('storage.delete', { key }, options),
-      keys: (params = {}, options) => request('storage.keys', params, options),
-      has: (key, options) => request('storage.has', { key }, options),
-      getMany: (keys, options) => request('storage.getMany', { keys }, options),
-      getUsage: options => request('storage.getUsage', {}, options),
-    },
-    system: {
-      getTheme: options => request('system.getTheme', {}, options),
-      getPaths: options => request('system.getPaths', {}, options),
-      getInstalledApps: (params = {}, options) => request('system.getInstalledApps', params, options),
     },
     clipboard: {
       readText: options => request('clipboard.readText', {}, options),
@@ -158,4 +81,4 @@ function createNodeClient(transport) {
 }
 
 const qtools = createNodeClient();
-module.exports = { qtools, createNodeClient, SDK_VERSION: '0.9.2' };
+module.exports = { qtools, createNodeClient, SDK_VERSION: '0.7.0' };

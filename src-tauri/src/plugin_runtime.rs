@@ -29,12 +29,8 @@ use tokio::{
     time::{timeout, Duration, Instant},
 };
 
-mod backend;
-pub(crate) use backend::dispatch_backend;
-
 const MAX_FRAME: usize = 1024 * 1024;
 const MAX_PENDING: usize = 128;
-const MAX_UI_SESSIONS: usize = 128;
 const LOG_BYTES: u64 = 2 * 1024 * 1024;
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -184,8 +180,7 @@ struct RuntimeEntry {
     data_path: PathBuf,
     status: Mutex<StatusData>,
     sender: Mutex<Option<mpsc::Sender<String>>>,
-    pending: Mutex<HashMap<String, Option<oneshot::Sender<Result<Value, PluginError>>>>>,
-    ui_sessions: Mutex<UiSessions>,
+    pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, PluginError>>>>,
     sequence: AtomicU64,
     process: Mutex<Option<BackendProcess>>,
     workers: Mutex<Vec<AbortHandle>>,
@@ -193,13 +188,6 @@ struct RuntimeEntry {
     finish_gate: Mutex<()>,
     stopping: AtomicBool,
     finished: AtomicBool,
-}
-
-#[derive(Default)]
-struct UiSessions {
-    active: HashMap<String, u64>,
-    closing: HashMap<String, u64>,
-    next_generation: u64,
 }
 
 /// Fences one plugin's package or enabled-state change without holding the
@@ -235,13 +223,6 @@ impl PluginRuntimeManager {
         }
     }
 
-    pub fn tray_event(&self, id: &str, event: Value) -> bool {
-        self.entries
-            .lock()
-            .ok()
-            .and_then(|e| e.get(id).cloned())
-            .is_some_and(|e| e.try_send(json!({"kind":"tray","event":event})))
-    }
     pub fn statuses(&self) -> Vec<PluginRuntimeStatus> {
         let mut result: Vec<_> = self
             .entries
@@ -354,7 +335,6 @@ impl PluginRuntimeManager {
         let session_id = format!("node-{}", secure_token()?);
         let activation = activation.unwrap_or_else(|| plugin::Activation {
             session_id: session_id.clone(),
-            activation_id: None,
             command_id: String::new(),
             invocation: "background".into(),
             query: String::new(),
@@ -389,7 +369,6 @@ impl PluginRuntimeManager {
             }),
             sender: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
-            ui_sessions: Mutex::new(UiSessions::default()),
             sequence: AtomicU64::new(0),
             process: Mutex::new(None),
             workers: Mutex::new(Vec::new()),
@@ -415,9 +394,6 @@ impl PluginRuntimeManager {
         if self.shutdown.load(Ordering::SeqCst) {
             self.stop_entry(app, &entry).await;
             return Err("Qtools 正在退出。".into());
-        }
-        if let Some(t) = &entry.manifest.tray {
-            let _ = crate::desktop::register(app, &entry.manifest, t.clone(), false);
         }
         startup.armed = false;
         Ok(entry)
@@ -578,10 +554,6 @@ impl PluginRuntimeManager {
         while tasks.join_next().await.is_some() {}
     }
 
-    pub fn resume_after_update_failure(&self) {
-        self.shutdown.store(false, Ordering::SeqCst);
-    }
-
     pub async fn restart(&self, app: &tauri::AppHandle, plugin_id: &str) -> Result<(), String> {
         let _gate = self.start_gate.lock().await;
         self.check_start_allowed(plugin_id)?;
@@ -629,308 +601,30 @@ impl PluginRuntimeManager {
         let entry = self.ensure(app, plugin_id, activation.clone()).await?;
         let gate = entry.dispatch_gate.lock().await;
         update_activation(&entry, activation).await?;
-        entry
-            .call(json!({"kind":"invoke","method":method,"params":params,"sessionId":entry.identity.session_id}), Some(gate), None)
-            .await
-            .map_err(|error| error.message)
-    }
-
-    pub async fn invoke_existing(
-        &self,
-        _app: &tauri::AppHandle,
-        plugin_id: &str,
-        package_hash: &str,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, String> {
-        self.invoke_existing_internal(plugin_id, package_hash, None, method, params)
-            .await
-    }
-
-    pub fn current_instance(&self, plugin_id: &str, package_hash: &str) -> Result<String, String> {
-        if self.shutdown.load(Ordering::SeqCst) || self.mutation_active(plugin_id) {
-            return Err("插件后台正在变更或已停止。".into());
-        }
-        let entry = self
-            .entries
-            .lock()
-            .map_err(|_| "后台状态锁不可用。")?
-            .get(plugin_id)
-            .cloned()
-            .ok_or("Node 后台尚未运行。")?;
-        validate_runtime_instance(&entry, package_hash, None)?;
-        Ok(entry.identity.session_id.clone())
-    }
-
-    pub async fn invoke_existing_instance(
-        &self,
-        _app: &tauri::AppHandle,
-        plugin_id: &str,
-        package_hash: &str,
-        expected_instance: &str,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, String> {
-        self.invoke_existing_internal(
-            plugin_id,
-            package_hash,
-            Some(expected_instance),
-            method,
-            params,
-        )
-        .await
-    }
-
-    async fn invoke_existing_internal(
-        &self,
-        plugin_id: &str,
-        package_hash: &str,
-        expected_instance: Option<&str>,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, String> {
-        if method.is_empty()
-            || method.len() > 80
-            || method.chars().any(char::is_control)
-            || !params.is_object()
-            || serde_json::to_vec(&params)
-                .map_err(|error| error.to_string())?
-                .len()
-                > plugin::MAX_MESSAGE_BYTES
-        {
-            return Err("后台调用参数无效。".into());
-        }
-        let entry = {
-            let _gate = self.start_gate.lock().await;
-            self.check_start_allowed(plugin_id)?;
-            self.entries
-                .lock()
-                .map_err(|_| "后台状态锁不可用。")?
-                .get(plugin_id)
-                .cloned()
-                .ok_or("Node 后台尚未运行。")?
-        };
-        validate_runtime_instance(&entry, package_hash, None)?;
-        self.check_start_allowed(plugin_id)?;
-        let gate = entry.dispatch_gate.lock().await;
-        if self.shutdown.load(Ordering::SeqCst) || self.mutation_active(plugin_id) {
-            return Err("插件后台正在变更或已停止。".into());
-        }
-        validate_runtime_instance(&entry, package_hash, expected_instance)?;
-        let mut frame = json!({"kind":"invoke","method":method,"params":params});
-        frame["sessionId"] = Value::String(entry.identity.session_id.clone());
-        entry
-            .call(frame, Some(gate), None)
-            .await
-            .map_err(|error| error.message)
-    }
-
-    pub async fn invoke_command(
-        &self,
-        app: &tauri::AppHandle,
-        plugin_id: &str,
-        command_id: &str,
-        params: Value,
-    ) -> Result<Value, String> {
-        let (manifest, package_hash, _, _) = plugin_info(app, plugin_id)?;
-        let command = manifest
-            .contributes
-            .commands
-            .iter()
-            .find(|command| command.id == command_id)
-            .ok_or("插件命令不存在。")?;
-        if command.mode.unwrap_or_default() == plugin::CommandMode::View {
-            return Err("界面命令不能通过 Node 命令处理器执行。".into());
-        }
-        if manifest.backend.is_none() {
-            return Err("此插件没有 Node 后台入口。".into());
-        }
-        if command_id.is_empty()
-            || command_id.len() > 48
-            || !command_id
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        {
-            return Err("插件命令 ID 无效。".into());
-        }
-        if !params.is_object()
-            || serde_json::to_vec(&params)
-                .map_err(|error| error.to_string())?
-                .len()
-                > plugin::MAX_MESSAGE_BYTES
-        {
-            return Err("插件命令参数无效。".into());
-        }
-        self.ensure(app, plugin_id, None).await?;
-        self.invoke_existing(
-            app,
-            plugin_id,
-            &package_hash,
-            &format!("command.{command_id}"),
-            params,
-        )
-        .await
-    }
-
-    pub(crate) fn cancel_session(&self, session_id: &str) {
-        if let Ok(entries) = self.entries.lock() {
-            for entry in entries.values() {
-                if entry.stopping.load(Ordering::SeqCst) {
-                    continue;
-                }
-                let generation = entry.ui_sessions.lock().ok().and_then(|mut sessions| {
-                    let generation = sessions.active.remove(session_id)?;
-                    sessions.closing.insert(session_id.into(), generation);
-                    Some(generation)
-                });
-                if let Some(generation) = generation {
-                    let entry = entry.clone();
-                    let session_id = session_id.to_owned();
-                    tauri::async_runtime::spawn(async move {
-                        if enqueue_reliably(
-                            &entry,
-                            json!({
-                                "kind":"cancelSession",
-                                "sessionId":session_id,
-                                "sessionGeneration":generation.to_string(),
-                            }),
-                        )
-                        .await
-                        .is_ok()
-                        {
-                            if let Ok(mut sessions) = entry.ui_sessions.lock() {
-                                if sessions.closing.get(&session_id) == Some(&generation) {
-                                    sessions.closing.remove(&session_id);
-                                }
-                            }
-                        }
-                    });
-                }
-            }
-        }
-    }
-}
-
-impl RuntimeEntry {
-    fn try_send(&self, frame: Value) -> bool {
-        let Ok(frame) = encode_frame(&self.auth_token, frame) else {
-            return false;
-        };
-        self.sender.lock().is_ok_and(|sender| {
-            sender
-                .as_ref()
-                .is_some_and(|channel| channel.try_send(frame).is_ok())
-        })
-    }
-
-    async fn call(
-        self: &Arc<Self>,
-        mut frame: Value,
-        gate: Option<tokio::sync::MutexGuard<'_, ()>>,
-        ui_session: Option<(&crate::plugin_host::PluginHost, &Identity, bool)>,
-    ) -> Result<Value, PluginError> {
-        let id = self.sequence.fetch_add(1, Ordering::Relaxed).to_string();
-        frame["id"] = Value::String(id.clone());
+        let id = entry.sequence.fetch_add(1, Ordering::Relaxed).to_string();
         let (tx, rx) = oneshot::channel();
-        let sender = if ui_session.is_some() {
-            Some(
-                self.sender
-                    .lock()
-                    .map_err(|_| PluginError::new("E_INTERNAL", "后台通道锁不可用。"))?
-                    .clone()
-                    .ok_or_else(|| PluginError::new("E_RUNTIME", "后台通道未就绪。"))?,
-            )
-        } else {
-            None
-        };
-        let permit = if let Some(sender) = sender.as_ref() {
-            Some(
-                timeout(Duration::from_secs(5), sender.reserve())
-                    .await
-                    .map_err(|_| PluginError::new("E_RATE_LIMITED", "后台通道繁忙。"))?
-                    .map_err(|_| PluginError::new("E_RUNTIME", "后台通道已关闭。"))?,
-            )
-        } else {
-            None
-        };
         {
-            let mut ui_sessions = if ui_session.is_some() {
-                Some(
-                    self.ui_sessions
-                        .lock()
-                        .map_err(|_| PluginError::new("E_INTERNAL", "插件会话锁不可用。"))?,
-                )
-            } else {
-                None
-            };
-            let mut pending = self
-                .pending
-                .lock()
-                .map_err(|_| PluginError::new("E_INTERNAL", "后台请求锁不可用。"))?;
-            if self.stopping.load(Ordering::SeqCst) {
-                return Err(PluginError::new("E_CONTEXT_EXPIRED", "Node 后台已停止。"));
-            }
+            let mut pending = entry.pending.lock().map_err(|_| "后台请求锁不可用。")?;
             if pending.len() >= MAX_PENDING {
-                return Err(PluginError::new("E_RATE_LIMITED", "后台并发调用过多。"));
+                return Err("后台并发调用过多。".into());
             }
-            if let Some((host, identity, allow_open)) = ui_session {
-                let sessions = ui_sessions.as_mut().expect("UI session lock acquired");
-                let open = sessions.active.get(&identity.session_id).copied();
-                if sessions.closing.contains_key(&identity.session_id) {
-                    return Err(PluginError::new("E_CONTEXT_EXPIRED", "插件会话已结束。"));
-                }
-                if open.is_none() && !allow_open {
-                    return Err(PluginError::new(
-                        "E_CONTEXT_EXPIRED",
-                        "插件会话尚未打开或已结束。",
-                    ));
-                }
-                if open.is_none()
-                    && sessions.active.len() + sessions.closing.len() >= MAX_UI_SESSIONS
-                {
-                    return Err(PluginError::new("E_RATE_LIMITED", "插件界面会话过多。"));
-                }
-                let generation = match open {
-                    Some(generation) => generation,
-                    None => sessions.next_generation.checked_add(1).ok_or_else(|| {
-                        PluginError::new("E_RATE_LIMITED", "插件会话数量已达上限。")
-                    })?,
-                };
-                frame["sessionId"] = Value::String(identity.session_id.clone());
-                frame["uiSession"] = Value::Bool(true);
-                frame["sessionGeneration"] = json!(generation.to_string());
-                if open.is_none() {
-                    frame["openSession"] = Value::Bool(true);
-                }
-                let encoded = encode_frame(&self.auth_token, std::mem::take(&mut frame))
-                    .map_err(|message| PluginError::new("E_TOO_LARGE", message))?;
-                host.authorize(identity, "", &Value::Null)?.check()?;
-                if open.is_none() {
-                    sessions.next_generation = generation;
-                    sessions
-                        .active
-                        .insert(identity.session_id.clone(), generation);
-                }
-                pending.insert(id.clone(), Some(tx));
-                permit.expect("UI channel permit available").send(encoded);
-            } else {
-                pending.insert(id.clone(), Some(tx));
-            }
+            pending.insert(id.clone(), tx);
         }
         let _pending = PendingCall {
-            entry: self.clone(),
-            id,
+            entry: entry.clone(),
+            id: id.clone(),
         };
-        if ui_session.is_none() {
-            send_frame(self, frame)
-                .await
-                .map_err(|message| PluginError::new("E_RUNTIME", message))?;
-        }
+        send_frame(
+            &entry,
+            json!({"kind":"invoke","id":id,"method":method,"params":params}),
+        )
+        .await?;
         drop(gate);
         match timeout(Duration::from_secs(60), rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(PluginError::new("E_CANCELLED", "后台请求已取消。")),
-            Err(_) => Err(PluginError::new("E_TIMEOUT", "后台调用超时。")),
+            Ok(Ok(Ok(value))) => Ok(value),
+            Ok(Ok(Err(error))) => Err(error.message),
+            Ok(Err(_)) => Err("后台请求已取消。".into()),
+            Err(_) => Err("后台调用超时。".into()),
         }
     }
 }
@@ -1007,49 +701,10 @@ struct PendingCall {
     entry: Arc<RuntimeEntry>,
     id: String,
 }
-
-fn validate_runtime_instance(
-    entry: &RuntimeEntry,
-    package_hash: &str,
-    expected_instance: Option<&str>,
-) -> Result<(), String> {
-    if entry.identity.package_hash != package_hash {
-        return Err("插件已更新，请重新打开插件命令。".into());
-    }
-    if expected_instance.is_some_and(|expected| expected != entry.identity.session_id) {
-        return Err("插件后台已重启，请重新搜索。".into());
-    }
-    if entry.stopping.load(Ordering::SeqCst)
-        || entry
-            .status
-            .lock()
-            .map_err(|_| "后台状态锁不可用。")?
-            .status
-            != "running"
-    {
-        return Err("Node 后台当前不可用。".into());
-    }
-    Ok(())
-}
 impl Drop for PendingCall {
     fn drop(&mut self) {
-        if self.entry.pending.lock().is_ok_and(|mut pending| {
-            pending
-                .get_mut(&self.id)
-                .is_some_and(|waiter| waiter.take().is_some())
-        }) {
-            let entry = self.entry.clone();
-            let id = self.id.clone();
-            tauri::async_runtime::spawn(async move {
-                if enqueue_reliably(&entry, json!({"kind":"cancelRequest","id":id}))
-                    .await
-                    .is_ok()
-                {
-                    if let Ok(mut pending) = entry.pending.lock() {
-                        pending.remove(&id);
-                    }
-                }
-            });
+        if let Ok(mut pending) = self.entry.pending.lock() {
+            pending.remove(&self.id);
         }
     }
 }
@@ -1102,13 +757,12 @@ fn finish_entry(app: &tauri::AppHandle, entry: &RuntimeEntry, error: Option<Stri
         return;
     }
     entry.stopping.store(true, Ordering::SeqCst);
-    crate::desktop::stopped(app, &entry.plugin_id);
     plugin_platform::cleanup_session(&app.state::<AppState>(), &entry.identity.session_id);
     if let Ok(mut sender) = entry.sender.lock() {
         sender.take();
     }
     if let Ok(mut pending) = entry.pending.lock() {
-        for waiter in pending.drain().filter_map(|(_, waiter)| waiter) {
+        for (_, waiter) in pending.drain() {
             let _ = waiter.send(Err(PluginError::new(
                 "E_CONTEXT_EXPIRED",
                 "Node 后台已停止。",
@@ -1283,20 +937,6 @@ async fn enqueue_frame(
         .map_err(|_| "后台通道已关闭。".into())
 }
 
-async fn enqueue_reliably(entry: &RuntimeEntry, frame: Value) -> Result<(), String> {
-    let sender = entry
-        .sender
-        .lock()
-        .map_err(|_| "后台通道锁不可用。")?
-        .clone()
-        .ok_or("后台通道未就绪。")?;
-    let frame = encode_frame(&entry.auth_token, frame)?;
-    sender
-        .send(frame)
-        .await
-        .map_err(|_| "后台通道已关闭。".into())
-}
-
 async fn writer_loop<W: AsyncWrite + Unpin>(mut writer: W, mut receiver: mpsc::Receiver<String>) {
     while let Some(frame) = receiver.recv().await {
         if writer.write_all(frame.as_bytes()).await.is_err() {
@@ -1375,13 +1015,12 @@ async fn reader_loop<R: AsyncRead + Unpin + Send + 'static>(
                     .get("id")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                if let Some(waiter) = entry.pending.lock().ok().and_then(|mut pending| {
-                    let waiter = pending.get_mut(id)?.take();
-                    if waiter.is_some() {
-                        pending.remove(id);
-                    }
-                    waiter
-                }) {
+                if let Some(waiter) = entry
+                    .pending
+                    .lock()
+                    .ok()
+                    .and_then(|mut pending| pending.remove(id))
+                {
                     let result = if message.get("ok").and_then(Value::as_bool) == Some(true) {
                         let value = message.get("result").cloned().unwrap_or(Value::Null);
                         if serde_json::to_vec(&value)
@@ -1680,343 +1319,6 @@ pub async fn restart_plugin_runtime(
 mod tests {
     use super::*;
 
-    fn runtime_entry(session_id: &str) -> (Arc<RuntimeEntry>, mpsc::Receiver<String>) {
-        let manifest: plugin::ManifestV1 = serde_json::from_value(json!({
-            "manifestVersion":3,
-            "id":"dev.example.runtime",
-            "name":"Runtime fixture",
-            "version":"1.0.0",
-            "engines":{"qtools":"*","node":"*"},
-            "backend":"index.mjs",
-            "contributes":{"commands":[{"id":"run","title":"Run","keywords":[],"mode":"action"}]}
-        }))
-        .unwrap();
-        let (sender, receiver) = mpsc::channel(1);
-        let entry = Arc::new(RuntimeEntry {
-            plugin_id: manifest.id.clone(),
-            identity: Identity {
-                plugin_id: manifest.id.clone(),
-                session_id: session_id.into(),
-                package_hash: "same-package".into(),
-                declared_permissions: Vec::new(),
-            },
-            manifest,
-            activation: Mutex::new(plugin::Activation {
-                session_id: "ui-last-activation".into(),
-                activation_id: None,
-                command_id: "run".into(),
-                invocation: "search".into(),
-                query: String::new(),
-                context: None,
-                theme: "system".into(),
-                accent_color: "#5b8def".into(),
-            }),
-            auth_token: "fixture-secret".into(),
-            root: PathBuf::new(),
-            entry_path: PathBuf::new(),
-            data_path: PathBuf::new(),
-            status: Mutex::new(StatusData {
-                status: "running".into(),
-                pid: None,
-                last_error: None,
-                started_at: Some(now()),
-            }),
-            sender: Mutex::new(Some(sender)),
-            pending: Mutex::new(HashMap::new()),
-            ui_sessions: Mutex::new(UiSessions::default()),
-            sequence: AtomicU64::new(0),
-            process: Mutex::new(None),
-            workers: Mutex::new(Vec::new()),
-            dispatch_gate: tokio::sync::Mutex::new(()),
-            finish_gate: Mutex::new(()),
-            stopping: AtomicBool::new(false),
-            finished: AtomicBool::new(false),
-        });
-        (entry, receiver)
-    }
-
-    async fn wait_until(mut ready: impl FnMut() -> bool) {
-        timeout(Duration::from_secs(2), async {
-            while !ready() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn cancelled_request_retains_its_bounded_slot_until_cancellation_is_enqueued() {
-        let (entry, mut receiver) = runtime_entry("node-first");
-        assert!(entry.try_send(json!({"kind":"occupied"})));
-        let (waiter, response) = oneshot::channel();
-        entry
-            .pending
-            .lock()
-            .unwrap()
-            .insert("cancelled".into(), Some(waiter));
-        drop(PendingCall {
-            entry: entry.clone(),
-            id: "cancelled".into(),
-        });
-        assert!(response.await.is_err());
-        assert!(entry
-            .pending
-            .lock()
-            .unwrap()
-            .get("cancelled")
-            .unwrap()
-            .is_none());
-        drop(PendingCall {
-            entry: entry.clone(),
-            id: "cancelled".into(),
-        });
-        assert_eq!(entry.pending.lock().unwrap().len(), 1);
-        for index in 1..MAX_PENDING {
-            entry
-                .pending
-                .lock()
-                .unwrap()
-                .insert(format!("waiting-{index}"), None);
-        }
-        let error = entry
-            .call(json!({"kind":"invoke"}), None, None)
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, "E_RATE_LIMITED");
-        let occupied: Value = serde_json::from_str(&receiver.recv().await.unwrap()).unwrap();
-        assert_eq!(occupied["kind"], "occupied");
-        let cancel: Value = serde_json::from_str(
-            &timeout(Duration::from_secs(2), receiver.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(cancel["kind"], "cancelRequest");
-        assert_eq!(cancel["id"], "cancelled");
-        assert_eq!(cancel["auth"], "fixture-secret");
-        wait_until(|| !entry.pending.lock().unwrap().contains_key("cancelled")).await;
-        assert_eq!(entry.pending.lock().unwrap().len(), MAX_PENDING - 1);
-    }
-
-    #[tokio::test]
-    async fn session_cancellation_waits_for_full_transport_and_releases_only_its_generation() {
-        let manager = PluginRuntimeManager::new();
-        let (entry, mut receiver) = runtime_entry("node-first");
-        entry
-            .ui_sessions
-            .lock()
-            .unwrap()
-            .active
-            .insert("ui-closing".into(), 7);
-        entry
-            .ui_sessions
-            .lock()
-            .unwrap()
-            .active
-            .insert("ui-other".into(), 8);
-        manager
-            .entries
-            .lock()
-            .unwrap()
-            .insert(entry.plugin_id.clone(), entry.clone());
-        assert!(entry.try_send(json!({"kind":"occupied"})));
-        manager.cancel_session("ui-closing");
-        manager.cancel_session("ui-closing");
-        {
-            let sessions = entry.ui_sessions.lock().unwrap();
-            assert!(!sessions.active.contains_key("ui-closing"));
-            assert_eq!(sessions.closing.get("ui-closing"), Some(&7));
-            assert_eq!(sessions.active.get("ui-other"), Some(&8));
-        }
-        receiver.recv().await.unwrap();
-        let cancel: Value = serde_json::from_str(
-            &timeout(Duration::from_secs(2), receiver.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(cancel["kind"], "cancelSession");
-        assert_eq!(cancel["sessionId"], "ui-closing");
-        assert_eq!(cancel["sessionGeneration"], "7");
-        wait_until(|| entry.ui_sessions.lock().unwrap().closing.is_empty()).await;
-        assert!(receiver.try_recv().is_err());
-        assert_eq!(
-            entry.ui_sessions.lock().unwrap().active.get("ui-other"),
-            Some(&8)
-        );
-    }
-
-    #[tokio::test]
-    async fn ui_calls_open_once_and_cannot_reopen_after_host_session_ends() {
-        let manager = PluginRuntimeManager::new();
-        let (entry, mut receiver) = runtime_entry("node-first");
-        let directory = tempfile::tempdir().unwrap();
-        let host =
-            crate::plugin_host::PluginHost::new(directory.path().to_path_buf(), vec![]).unwrap();
-        let identity = Identity {
-            plugin_id: entry.plugin_id.clone(),
-            session_id: "ui-current".into(),
-            package_hash: "same-package".into(),
-            declared_permissions: Vec::new(),
-        };
-        manager
-            .entries
-            .lock()
-            .unwrap()
-            .insert(entry.plugin_id.clone(), entry.clone());
-        for expected_open in [true, false] {
-            let call = entry.call(
-                json!({"kind":"invoke","method":"probe"}),
-                None,
-                Some((&host, &identity, true)),
-            );
-            let respond = async {
-                let frame: Value = serde_json::from_str(&receiver.recv().await.unwrap()).unwrap();
-                assert_eq!(frame["sessionId"], "ui-current");
-                assert_eq!(frame["uiSession"], true);
-                assert_eq!(frame["sessionGeneration"], "1");
-                assert_eq!(
-                    frame["openSession"].as_bool().unwrap_or(false),
-                    expected_open
-                );
-                let id = frame["id"].as_str().unwrap();
-                entry
-                    .pending
-                    .lock()
-                    .unwrap()
-                    .remove(id)
-                    .unwrap()
-                    .unwrap()
-                    .send(Ok(json!(true)))
-                    .unwrap();
-            };
-            let (result, ()) = tokio::join!(call, respond);
-            assert_eq!(result.unwrap(), json!(true));
-        }
-        host.end_session(&identity.session_id);
-        manager.cancel_session(&identity.session_id);
-        let closed: Value = serde_json::from_str(
-            &timeout(Duration::from_secs(2), receiver.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(closed["kind"], "cancelSession");
-        assert_eq!(closed["sessionId"], "ui-current");
-        assert_eq!(closed["sessionGeneration"], "1");
-        let error = entry
-            .clone()
-            .call(
-                json!({"kind":"invoke","method":"probe"}),
-                None,
-                Some((&host, &identity, true)),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, "E_CONTEXT_EXPIRED");
-        assert!(entry.ui_sessions.lock().unwrap().active.is_empty());
-        assert!(receiver.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn same_package_restart_and_reenable_reject_previous_runtime_instances() {
-        let manager = PluginRuntimeManager::new();
-        let (original, _) = runtime_entry("node-original");
-        manager
-            .entries
-            .lock()
-            .unwrap()
-            .insert(original.plugin_id.clone(), original.clone());
-        assert_eq!(
-            manager
-                .current_instance(&original.plugin_id, "same-package")
-                .unwrap(),
-            "node-original"
-        );
-        let mut previous = original;
-        for session_id in ["node-restarted", "node-reenabled"] {
-            previous.stopping.store(true, Ordering::SeqCst);
-            previous.status.lock().unwrap().status = "stopped".into();
-            assert!(manager
-                .current_instance(&previous.plugin_id, "same-package")
-                .is_err());
-            let mutation = manager.begin_mutation(&previous.plugin_id).await.unwrap();
-            assert!(manager
-                .current_instance(&previous.plugin_id, "same-package")
-                .is_err());
-            drop(mutation);
-            let (replacement, mut receiver) = runtime_entry(session_id);
-            manager
-                .entries
-                .lock()
-                .unwrap()
-                .insert(replacement.plugin_id.clone(), replacement.clone());
-            assert_eq!(
-                manager
-                    .current_instance(&replacement.plugin_id, "same-package")
-                    .unwrap(),
-                session_id
-            );
-            let error = manager
-                .invoke_existing_internal(
-                    &replacement.plugin_id,
-                    "same-package",
-                    Some(&previous.identity.session_id),
-                    "search",
-                    json!({}),
-                )
-                .await
-                .unwrap_err();
-            assert!(error.contains("后台已重启"));
-            assert!(receiver.try_recv().is_err());
-            assert!(manager
-                .current_instance(&replacement.plugin_id, "different-package")
-                .is_err());
-            previous = replacement;
-        }
-    }
-
-    #[tokio::test]
-    async fn existing_invocations_use_the_runtime_identity_not_the_last_ui_activation() {
-        let manager = PluginRuntimeManager::new();
-        let (entry, mut receiver) = runtime_entry("node-current");
-        manager
-            .entries
-            .lock()
-            .unwrap()
-            .insert(entry.plugin_id.clone(), entry.clone());
-        let invocation = manager.invoke_existing_internal(
-            &entry.plugin_id,
-            "same-package",
-            Some("node-current"),
-            "search",
-            json!({"query":"test"}),
-        );
-        let respond = async {
-            let frame: Value = serde_json::from_str(&receiver.recv().await.unwrap()).unwrap();
-            assert_eq!(frame["sessionId"], "node-current");
-            assert_eq!(frame["params"]["query"], "test");
-            let id = frame["id"].as_str().unwrap();
-            entry
-                .pending
-                .lock()
-                .unwrap()
-                .remove(id)
-                .unwrap()
-                .unwrap()
-                .send(Ok(json!("done")))
-                .unwrap();
-        };
-        let (result, ()) = tokio::join!(invocation, respond);
-        assert_eq!(result.unwrap(), json!("done"));
-        assert!(entry.pending.lock().unwrap().is_empty());
-        assert!(receiver.try_recv().is_err());
-    }
-
     #[tokio::test]
     async fn frames_are_bounded_even_without_a_newline() {
         let bytes = vec![b'x'; MAX_FRAME + 1];
@@ -2046,16 +1348,6 @@ mod tests {
         assert!(manager.begin_mutation("dev.example.plugin").await.is_err());
         assert!(manager.check_start_allowed("dev.example.other").is_ok());
         drop(mutation);
-        assert!(manager.check_start_allowed("dev.example.plugin").is_ok());
-    }
-
-    #[test]
-    fn update_failure_allows_plugin_runtimes_to_start_again() {
-        let manager = PluginRuntimeManager::new();
-        manager.shutdown.store(true, Ordering::SeqCst);
-
-        manager.resume_after_update_failure();
-
         assert!(manager.check_start_allowed("dev.example.plugin").is_ok());
     }
 

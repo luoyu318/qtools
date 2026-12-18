@@ -1,0 +1,24 @@
+{
+  "version": "0.9.2",
+  "notes": "Qtools 0.9.2 修复便携版在较长目录路径下首次启动迁移旧数据时闪退，并优化插件包预检与安装流程。",
+  "pub_date": "2026-12-18T14:00:53.482Z",
+  "qtools": {
+    "schemaVersion": 1,
+    "channel": "stable",
+    "sequence": 12
+  },
+  "platforms": {
+    "windows-x86_64-nsis": {
+      "url": "https://gitee.com/luoyu318/qtools/releases/download/v0.9.2/Qtools_0.9.2_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTVE8xSGlEZlJVU1ljd2hTS0x0R0h1MVNJWFJ4b2FoM1BpV0VpZms0M0lMQTNOaVVacW1kakQ5UnBZODJNdjlndVhOZ0pUUzV4UHNLb0gvcVpnRllYRnhwWTNGTjQycXc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NjAyNDUzCWZpbGU6UXRvb2xzXzAuOS4yX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjkuMgpXWWRmbXAvbDRTV0lKdk1LcDQzbi92aTNveVU5K0hhNE9ydDhkZGhnWjhIaTI3MjFWZ3lhN1o3WE9lbml3RFRqZEdEWEVQS01scFh1Y3ZxZklXdzZCZz09Cg==",
+      "bytes": 29472855,
+      "sha256": "45136d5717f5feb5bbf0eb8ffac52776dd133638336f022887948a96ce49d317"
+    },
+    "windows-x86_64-portable": {
+      "url": "https://gitee.com/luoyu318/qtools/releases/download/v0.9.2/Qtools-0.9.2-portable-win-x64.zip",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTVE8xSGlEZlJVU1pGRzRZNHNlaU50bU9KUjZEcTRSalNRd2lIM2xtVExabHVocHI4MWFPcUZueTlXL2JYQVA4YVpJWm9HUDFldXYyU0prdkszeDZCbXBwdEVNRmhPVFFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NjAyNDUzCWZpbGU6UXRvb2xzLTAuOS4yLXBvcnRhYmxlLXdpbi14NjQuemlwCXZlcnNpb246MC45LjIKeXVXaVZGUjY0a290cmRzTC9FK0xjK3hJQjlNNTdjNklBWEZpbTFzdm5vMTRueUs0VWxxck9kSFlrQlkxZVE0RzN1T3BET0F1Y0ozZWYyQUkzUmwzQkE9PQo=",
+      "bytes": 44535256,
+      "sha256": "c95325556335eaebf2dd8f114f0ba85f3e639e934849106ccdc1f98ad353736d"
+    }
+  }
+}

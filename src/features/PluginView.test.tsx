@@ -158,15 +158,13 @@ describe('PluginView header interactions and lifecycle', () => {
       pluginPort: null as MemoryPort | null,
       statePort: null as MemoryPort | null,
       escapeToHost: false,
-      detachToHost: false,
       protocol: 'qtools.plugin/1',
     };
     framePostMessage.mockImplementation((...args: unknown[]) => {
-      const [message, , ports] = args as [{ type?: string; protocol?: string; escapeToHost?: boolean; detachToHost?: boolean }, unknown, MemoryPort[]];
+      const [message, , ports] = args as [{ type?: string; protocol?: string; escapeToHost?: boolean }, unknown, MemoryPort[]];
       if (message?.type === 'qtools:state-init') {
         runtime.statePort = ports[0];
         runtime.escapeToHost = message.escapeToHost === true;
-        runtime.detachToHost = message.detachToHost === true;
         ports[0].onmessage = ({ data }) => {
           const request = data as { id: string; method: string; state?: unknown };
           runtime.stateCalls.push(request);
@@ -248,76 +246,6 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
-  it('delivers reactivation to the existing iframe without reloading it', async () => {
-    const runtime = simulateRuntime();
-    await mount(); await becomeReady();
-    const iframe = container.querySelector('iframe');
-    const activation = {
-      ...launch.activation,
-      activationId: 'activation-next',
-      invocation: 'shortcut' as const,
-      query: 'shortcut query',
-    };
-    await act(async () => { api.listeners.get('plugin-reactivated')?.(activation); });
-    expect(container.querySelector('iframe')).toBe(iframe);
-    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.activate', payload: activation }));
-  });
-
-  it('refreshes the latest activation when the plugin window regains focus', async () => {
-    const runtime = simulateRuntime();
-    await mount(); await becomeReady();
-    const activation = { ...launch.activation, activationId: 'activation-focused', query: 'latest query' };
-    api.request.mockImplementation(async (method: string) => method === 'get_plugin_session_launch'
-      ? { ...launch, activation } : undefined);
-    await act(async () => { api.listeners.get('tauri://focus')?.({}); });
-    expect(runtime.hostEvents).toContainEqual(expect.objectContaining({ event: 'host.activate', payload: activation }));
-  });
-
-  it('does not deliver a duplicate activation or one belonging to another session', async () => {
-    const runtime = simulateRuntime();
-    const activation = { ...launch.activation, activationId: 'activation-existing' };
-    await mount(false, false, { ...launch, activation }); await becomeReady();
-    const initialCount = runtime.hostEvents.filter(message => message.event === 'host.activate').length;
-    await act(async () => { api.listeners.get('plugin-reactivated')?.(activation); });
-    await act(async () => {
-      api.listeners.get('plugin-reactivated')?.({ ...activation, sessionId: 'other-session', activationId: 'unrelated' });
-    });
-    expect(runtime.hostEvents.filter(message => message.event === 'host.activate')).toHaveLength(initialCount);
-  });
-
-  it('ignores a stale focus refresh after receiving a newer activation event', async () => {
-    const runtime = simulateRuntime();
-    await mount(); await becomeReady();
-    let completeRefresh: (value: PluginLaunch) => void = () => {};
-    api.request.mockImplementation((method: string) => method === 'get_plugin_session_launch'
-      ? new Promise<PluginLaunch>(resolve => { completeRefresh = resolve; }) : Promise.resolve());
-    await act(async () => { api.listeners.get('tauri://focus')?.({}); });
-    const activation = { ...launch.activation, activationId: 'activation-newest', query: 'new input' };
-    await act(async () => { api.listeners.get('plugin-reactivated')?.(activation); });
-    await act(async () => {
-      completeRefresh({ ...launch, activation: { ...launch.activation, activationId: 'activation-stale' } });
-    });
-    const activations = runtime.hostEvents.filter(message => message.event === 'host.activate');
-    expect(activations.at(-1)?.payload).toEqual(activation);
-    expect(activations.some(message => (message.payload as { activationId?: string }).activationId === 'activation-stale')).toBe(false);
-  });
-
-  it('uses an activation received during startup instead of an older launch response', async () => {
-    const runtime = simulateRuntime();
-    let completeRefresh: (value: PluginLaunch) => void = () => {};
-    api.request.mockImplementation((method: string) => method === 'get_plugin_session_launch'
-      ? new Promise<PluginLaunch>(resolve => { completeRefresh = resolve; }) : Promise.resolve());
-    await mount(); await loadFrame();
-    const activation = { ...launch.activation, activationId: 'activation-during-startup', query: 'latest input' };
-    await act(async () => { api.listeners.get('plugin-reactivated')?.(activation); });
-    await act(async () => {
-      completeRefresh({ ...launch, activation: { ...launch.activation, activationId: 'activation-before-startup' } });
-    });
-    const activations = runtime.hostEvents.filter(message => message.event === 'host.activate');
-    expect(activations).toHaveLength(1);
-    expect(activations[0].payload).toEqual(activation);
-  });
-
   it('returns legacy permission compatibility status without consent or grant writes', async () => {
     const runtime = simulateRuntime();
     const result = { available: true, enforced: false, unrestricted: true, granted: true, grants: [] };
@@ -377,8 +305,6 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(container.querySelector('[aria-label="Node 后台状态"]')?.textContent).toContain('运行中 · PID 4321');
     expect(button('独立窗口')).toBeUndefined();
     expect(api.request).toHaveBeenCalledWith('plugin_session_ready', { sessionId: launch.activation.sessionId });
-    expect(await pressDetachKey()).toBe(false);
-    expect(onError).not.toHaveBeenCalled();
     await press(button('返回搜索'));
     expect(onBack).toHaveBeenCalledOnce();
     expect(api.request).toHaveBeenCalledWith('end_plugin_session', { sessionId: launch.activation.sessionId });
@@ -642,11 +568,6 @@ describe('PluginView header interactions and lifecycle', () => {
   const header = () => container.querySelector<HTMLElement>('.plugin-header')!;
   const button = (name: string) => [...container.querySelectorAll<HTMLButtonElement>('button')]
     .find(element => element.getAttribute('aria-label') === name || element.textContent?.trim() === name)!;
-  const pressDetachKey = async (options: KeyboardEventInit = {}) => {
-    const event = new KeyboardEvent('keydown', { key: 'd', code: 'KeyD', ctrlKey: true, bubbles: true, cancelable: true, ...options });
-    await act(async () => { document.activeElement!.dispatchEvent(event); });
-    return event.defaultPrevented;
-  };
   const press = async (element: Element, options: MouseEventInit = {}) => {
     await act(async () => {
       element.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, ...options }));
@@ -918,7 +839,7 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(detach.classList.contains('icon-button')).toBe(true);
     expect(detach.textContent?.trim()).toBe('');
     expect(detach.getAttribute('aria-label')).toBe('独立窗口');
-    expect(detach.title).toBe('独立窗口（Ctrl+D）');
+    expect(detach.title).toBe('独立窗口');
     expect(detach.getAttribute('aria-busy')).toBe('false');
     expect(detach.querySelector('.lucide-arrow-up-right')).not.toBeNull();
     expect(detach.disabled).toBe(true);
@@ -1113,7 +1034,6 @@ describe('PluginView header interactions and lifecycle', () => {
     const runtime = simulateRuntime();
     await mount();
     await becomeReady();
-    expect(runtime.detachToHost).toBe(true);
     const detach = button('独立窗口');
     expect(detach.disabled).toBe(false);
     await press(detach.querySelector('svg')!);
@@ -1131,68 +1051,6 @@ describe('PluginView header interactions and lifecycle', () => {
     expect(container.querySelector('iframe')).not.toBeNull();
     expect(container.querySelector('.plugin-moving')).not.toBeNull();
     expect(api.request.mock.calls.some(([name]) => name === 'end_plugin_session')).toBe(false);
-  });
-
-  it.each([{ ctrlKey: true }, { ctrlKey: false, metaKey: true }])('transfers the view once from a focused header button with %o', async options => {
-    const runtime = simulateRuntime();
-    await mount(); await becomeReady();
-    button('返回搜索').focus();
-    expect(document.activeElement).toBe(button('返回搜索'));
-    expect(await pressDetachKey(options)).toBe(true);
-    expect(api.request).toHaveBeenCalledWith('open_plugin_window', { sessionId: launch.activation.sessionId, viewState: runtime.snapshot });
-    await pressDetachKey(options);
-    await act(async () => { runtime.statePort!.postMessage({ event: 'runtime.detach' }); });
-    expect(runtime.stateCalls.map(call => call.method)).toEqual(['ready', 'snapshot']);
-    expect(api.request.mock.calls.filter(([command]) => command === 'open_plugin_window')).toHaveLength(1);
-  });
-
-  it('ignores detach until the plugin reports ready', async () => {
-    await mount(); await loadFrame();
-    expect(button('独立窗口').disabled).toBe(true);
-    expect(await pressDetachKey()).toBe(false);
-    expect(api.request.mock.calls.some(([command]) => command === 'open_plugin_window')).toBe(false);
-    expect(onError).not.toHaveBeenCalled();
-  });
-
-  it('ignores detach during composition and host dialogs and for modified or repeated keys', async () => {
-    const runtime = simulateRuntime();
-    await mount(); await becomeReady();
-    for (const options of [
-      { altKey: true }, { shiftKey: true }, { metaKey: true }, { ctrlKey: false }, { key: 'f', code: 'KeyF' },
-      { isComposing: true }, { keyCode: 229 }, { repeat: true },
-    ]) {
-      await pressDetachKey(options);
-      expect(runtime.stateCalls.map(call => call.method), JSON.stringify(options)).toEqual(['ready']);
-    }
-    await act(async () => { document.dispatchEvent(new CustomEvent('qtools:host-dialog-visibility', { detail: true })); });
-    await pressDetachKey();
-    await act(async () => { runtime.statePort!.postMessage({ event: 'runtime.detach' }); });
-    expect(runtime.stateCalls.map(call => call.method)).toEqual(['ready']);
-    expect(api.request.mock.calls.some(([command]) => command === 'open_plugin_window')).toBe(false);
-    expect(onError).not.toHaveBeenCalled();
-  });
-
-  it('ignores both host and frame detach shortcuts after switching to an independent window', async () => {
-    const runtime = simulateRuntime();
-    await mount(true); await becomeReady();
-    expect(runtime.detachToHost).toBe(false);
-    expect(await pressDetachKey()).toBe(false);
-    await act(async () => { runtime.statePort!.postMessage({ event: 'runtime.detach' }); });
-    expect(runtime.stateCalls.map(call => call.method)).toEqual(['ready']);
-    expect(api.request.mock.calls.some(([command]) => command === 'open_plugin_window')).toBe(false);
-  });
-
-  it('opens the independent window from the iframe shortcut through the same state transfer', async () => {
-    const runtime = simulateRuntime();
-    await mount();
-    await becomeReady();
-    expect(runtime.detachToHost).toBe(true);
-    await act(async () => { runtime.statePort!.postMessage({ event: 'runtime.detach' }); });
-    await vi.waitFor(() => {
-      expect(api.request).toHaveBeenCalledWith('open_plugin_window', { sessionId: launch.activation.sessionId, viewState: runtime.snapshot });
-    });
-    expect(runtime.stateCalls.map(call => call.method)).toEqual(['ready', 'snapshot']);
-    expect(api.request.mock.calls.filter(([method]) => method === 'open_plugin_window')).toHaveLength(1);
   });
 
   it('moves a development plugin through the header action with its current input state', async () => {

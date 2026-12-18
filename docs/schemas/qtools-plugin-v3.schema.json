@@ -87,13 +87,6 @@
           "items": {
             "$ref": "#/$defs/command"
           }
-        },
-        "searchProviders": {
-          "type": "array",
-          "maxItems": 8,
-          "items": {
-            "$ref": "#/$defs/searchProvider"
-          }
         }
       }
     },
@@ -191,79 +184,6 @@
             "remember"
           ],
           "default": "center"
-        },
-        "openMode": {
-          "enum": [
-            "embedded",
-            "detached"
-          ]
-        },
-        "closeBehavior": {
-          "enum": [
-            "close",
-            "hideToTray"
-          ]
-        },
-        "opacity": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1
-        },
-        "backdrop": {
-          "enum": [
-            "none",
-            "blur",
-            "acrylic",
-            "mica"
-          ]
-        },
-        "shape": {
-          "type": "object",
-          "required": [
-            "type"
-          ],
-          "properties": {
-            "type": {
-              "enum": [
-                "rect",
-                "roundedRect",
-                "ellipse",
-                "polygon"
-              ]
-            },
-            "unit": {
-              "enum": [
-                "px",
-                "ratio"
-              ]
-            },
-            "radius": {
-              "type": "number",
-              "minimum": 0
-            },
-            "points": {
-              "type": "array",
-              "minItems": 3,
-              "maxItems": 512,
-              "items": {
-                "type": "object",
-                "required": [
-                  "x",
-                  "y"
-                ],
-                "properties": {
-                  "x": {
-                    "type": "number",
-                    "minimum": 0
-                  },
-                  "y": {
-                    "type": "number",
-                    "minimum": 0
-                  }
-                }
-              }
-            }
-          }
         }
       },
       "allOf": [
@@ -333,187 +253,6 @@
         }
       }
     },
-    "tray": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "icon": {
-          "$ref": "#/$defs/packagePath"
-        },
-        "tooltip": {
-          "type": "string",
-          "maxLength": 128
-        },
-        "click": {
-          "type": "object",
-          "required": [
-            "type"
-          ],
-          "properties": {
-            "type": {
-              "enum": [
-                "show",
-                "command",
-                "event"
-              ]
-            },
-            "id": {
-              "type": "string"
-            },
-            "commandId": {
-              "type": "string"
-            }
-          }
-        },
-        "doubleClick": {
-          "type": "object",
-          "required": [
-            "type"
-          ],
-          "properties": {
-            "type": {
-              "enum": [
-                "show",
-                "command",
-                "event"
-              ]
-            },
-            "id": {
-              "type": "string"
-            },
-            "commandId": {
-              "type": "string"
-            }
-          }
-        },
-        "menu": {
-          "type": "array",
-          "maxItems": 64,
-          "items": {
-            "oneOf": [
-              {
-                "type": "object",
-                "required": [
-                  "type"
-                ],
-                "properties": {
-                  "type": {
-                    "const": "separator"
-                  }
-                }
-              },
-              {
-                "type": "object",
-                "required": [
-                  "type",
-                  "id",
-                  "label"
-                ],
-                "properties": {
-                  "type": {
-                    "enum": [
-                      "show",
-                      "command",
-                      "event"
-                    ]
-                  },
-                  "id": {
-                    "type": "string"
-                  },
-                  "commandId": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  },
-                  "enabled": {
-                    "type": "boolean"
-                  },
-                  "checked": {
-                    "type": "boolean"
-                  }
-                }
-              },
-              {
-                "type": "object",
-                "required": [
-                  "type",
-                  "id",
-                  "label",
-                  "items"
-                ],
-                "properties": {
-                  "type": {
-                    "const": "submenu"
-                  },
-                  "id": {
-                    "type": "string"
-                  },
-                  "label": {
-                    "type": "string"
-                  },
-                  "enabled": {
-                    "type": "boolean"
-                  },
-                  "items": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 63,
-                    "items": {
-                      "oneOf": [
-                        {
-                          "type": "object",
-                          "required": [
-                            "type"
-                          ],
-                          "properties": {
-                            "type": {
-                              "const": "separator"
-                            }
-                          }
-                        },
-                        {
-                          "type": "object",
-                          "required": [
-                            "type",
-                            "id",
-                            "label"
-                          ],
-                          "properties": {
-                            "type": {
-                              "enum": [
-                                "show",
-                                "command",
-                                "event"
-                              ]
-                            },
-                            "id": {
-                              "type": "string"
-                            },
-                            "commandId": {
-                              "type": "string"
-                            },
-                            "label": {
-                              "type": "string"
-                            },
-                            "enabled": {
-                              "type": "boolean"
-                            },
-                            "checked": {
-                              "type": "boolean"
-                            }
-                          }
-                        }
-                      ]
-                    }
-                  }
-                }
-              }
-            ]
-          }
-        }
-      }
-    },
     "resources": {
       "type": "array",
       "maxItems": 64,
@@ -566,20 +305,6 @@
         },
         "accepts": {
           "$ref": "#/$defs/acceptedContext"
-        },
-        "openMode": {
-          "enum": [
-            "embedded",
-            "detached"
-          ]
-        },
-        "mode": {
-          "enum": [
-            "view",
-            "action",
-            "background"
-          ],
-          "default": "view"
         }
       }
     },
@@ -604,61 +329,13 @@
           "items": {
             "type": "string",
             "maxLength": 16,
-            "pattern": "^\\*$|^\\.[a-zA-Z0-9][a-zA-Z0-9._+-]*$"
+            "pattern": "^\\.[a-zA-Z0-9][a-zA-Z0-9._+-]*$"
           }
         },
         "image": {
           "type": "boolean"
-        },
-        "directory": {
-          "type": "boolean"
-        },
-        "multiple": {
-          "type": "boolean"
-        },
-        "maxItems": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 64
-        },
-        "patterns": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 8,
-          "uniqueItems": true,
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256,
-            "pattern": "^(?![\\s\\S]*\\(\\?)(?![\\s\\S]*\\\\[0-9k])[\\s\\S]+$",
-            "description": "At most 256 UTF-8 bytes, with no special groups, look-around or backreferences. JSON Schema counts Unicode characters, not bytes. The CLI preflights a JavaScript Unicode RegExp-compatible subset, also accepting Rust \\A, \\z and \\x{...} escapes; the Rust host remains authoritative for regex syntax and compilation limits."
-          }
         }
-      },
-      "allOf": [
-        {
-          "if": {
-            "required": [
-              "maxItems"
-            ],
-            "properties": {
-              "maxItems": {
-                "minimum": 2
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "multiple"
-            ],
-            "properties": {
-              "multiple": {
-                "const": true
-              }
-            }
-          }
-        }
-      ]
+      }
     },
     "permission": {
       "type": "object",
@@ -694,10 +371,7 @@
             "fs.delete",
             "fs.watch",
             "fs.network",
-            "process.execute",
-            "system.theme",
-            "system.paths",
-            "system.apps"
+            "process.execute"
           ]
         },
         "reason": {
@@ -706,105 +380,9 @@
           "maxLength": 200
         }
       }
-    },
-    "searchProvider": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "title"
-      ],
-      "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 48,
-          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
-        },
-        "title": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "keywords": {
-          "type": "array",
-          "maxItems": 8,
-          "uniqueItems": true,
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 32,
-            "pattern": "^\\S+$"
-          }
-        },
-        "patterns": {
-          "type": "array",
-          "maxItems": 8,
-          "uniqueItems": true,
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256,
-            "pattern": "^(?![\\s\\S]*\\(\\?)(?![\\s\\S]*\\\\[0-9k])[\\s\\S]+$",
-            "description": "At most 256 UTF-8 bytes, with no special groups, look-around or backreferences. JSON Schema counts Unicode characters, not bytes. The CLI preflights a JavaScript Unicode RegExp-compatible subset, also accepting Rust \\A, \\z and \\x{...} escapes; the Rust host remains authoritative for regex syntax and compilation limits."
-          }
-        }
-      },
-      "anyOf": [
-        {
-          "required": [
-            "keywords"
-          ],
-          "properties": {
-            "keywords": {
-              "minItems": 1
-            }
-          }
-        },
-        {
-          "required": [
-            "patterns"
-          ],
-          "properties": {
-            "patterns": {
-              "minItems": 1
-            }
-          }
-        }
-      ]
     }
   },
   "allOf": [
-    {
-      "if": {
-        "properties": {
-          "contributes": {
-            "properties": {
-              "commands": {
-                "contains": {
-                  "required": [
-                    "mode"
-                  ],
-                  "properties": {
-                    "mode": {
-                      "enum": [
-                        "action",
-                        "background"
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      },
-      "then": {
-        "required": [
-          "backend"
-        ]
-      }
-    },
     {
       "anyOf": [
         {
@@ -840,36 +418,6 @@
         "required": [
           "backend"
         ]
-      }
-    },
-    {
-      "if": {
-        "required": [
-          "contributes"
-        ],
-        "properties": {
-          "contributes": {
-            "required": [
-              "searchProviders"
-            ],
-            "properties": {
-              "searchProviders": {
-                "minItems": 1
-              }
-            }
-          }
-        }
-      },
-      "then": {
-        "required": [
-          "backend",
-          "lifecycle"
-        ],
-        "properties": {
-          "lifecycle": {
-            "const": "persistent"
-          }
-        }
       }
     },
     {

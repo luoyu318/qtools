@@ -303,43 +303,6 @@ it('keeps local installation preview over the same plugin details and restores f
   expect(document.activeElement).toBe(container.querySelector('input[type="file"]'));
 });
 
-it('saves plugin and command preferences separately and can recover a hidden window', async () => {
-  const commands = ['main','small'].map(id => ({id, title: id, keywords: [id]}));
-  let prefs = {};
-  api.request.mockImplementation(async (method: string, payload) => {
-    if (method === 'list_plugins') return [{ ...installed, commands }];
-    if (method !== 'desktop_control') return [];
-    if (payload.actionName === 'save') prefs = payload.value;
-    return { prefs, tray: true, windows: [{command:'main',visible:false,hit:{mode:'normal'}}] };
-  });
-  await act(async () => root.render(<PluginManager notify={notify} />));
-  await click(container.querySelector<HTMLButtonElement>(`[aria-label="查看${installed.name}详情"]`)!);
-  const change = async (label: string, value: string) => {
-    const el = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
-    await act(async () => { el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); });
-  };
-  await change('默认打开方式', 'detached');
-  await change('打开方式 small', 'embedded');
-  expect(prefs).toEqual({openMode:'detached', commands:{small:'embedded'}});
-  expect(container.textContent).toContain('已隐藏');
-  await click(Array.from(container.querySelectorAll('button')).find(el => el.textContent === '恢复可操作窗口')!);
-  expect(api.request).toHaveBeenCalledWith('desktop_control', {actionName:'recover', pluginId:installed.id, value:null});
-});
-
-it('keeps plugin details open when Escape cancels command shortcut recording', async () => {
-  const commandPlugin = { ...installed, commands: [{ id: 'main', title: '打开工具', keywords: ['tool'] }] };
-  api.request.mockImplementation(async (method: string) => method === 'list_plugins' ? [commandPlugin] : []);
-  await act(async () => root.render(<PluginManager notify={notify} />));
-  await click(container.querySelector<HTMLButtonElement>(`[aria-label="查看${installed.name}详情"]`)!);
-  await settleFocus();
-  const recorder = container.querySelector<HTMLButtonElement>('[aria-label="打开工具的全局快捷键"]')!;
-  await click(recorder); recorder.focus();
-  expect((await press('Escape')).defaultPrevented).toBe(true);
-  expect(recorder.getAttribute('aria-pressed')).toBe('false');
-  expect(container.querySelector('.plugin-detail-page')).not.toBeNull();
-  expect(api.request.mock.calls.some(([method]) => method === 'set_plugin_shortcut')).toBe(false);
-});
-
 it('contains keyboard focus in the preview and uses Escape to dismiss it without leaving plugin details', async () => {
   mockPackages(true);
   await act(async () => root.render(<PluginManager notify={notify} />));

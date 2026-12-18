@@ -1,8 +1,6 @@
 # 工具链与清单
 
-本快照核对 Qtools、SDK 与 CLI 当前统一为 0.9.2；宿主提供 Node 24.13.0，开发 CLI 需要 Node >=20。技能附带 `assets/tooling/qtools-plugin-sdk-0.9.2.tgz` 和 `assets/tooling/qtools-plugin-0.9.2.tgz`，版本与 SHA-256 见 [分发清单](../assets/tooling/bundle.json)。平台组件按统一版本同步；插件清单中的最低宿主兼容版本按实际 API 单独填写。不要假定这些包已在公共 registry 发布。
-
-当前开发工作区的工具包还校验 v2/v3 上下文规则 `directory/multiple/maxItems/patterns`、v3 命令 `mode` 与 `contributes.searchProviders`。无界面 action/background 需 backend；动态搜索还需 `lifecycle:'persistent'`，提供者不能超过 8 项。CLI 静态校验通过不表示旧同版本安装包已包含宿主实现；新增功能的最低发行版本尚待发布验收，不能提高既有插件历史兼容下限冒充支持。接口边界见 [当前源码新增能力](host-apis.md#当前源码新增能力)。
+本快照核对 Qtools、SDK 与 CLI 当前统一为 0.7.0；宿主提供 Node 24.13.0，开发 CLI 需要 Node >=20。技能附带 `assets/tooling/qtools-plugin-sdk-0.7.0.tgz` 和 `assets/tooling/qtools-plugin-0.7.0.tgz`，版本与 SHA-256 见 [分发清单](../assets/tooling/bundle.json)。平台组件按统一版本同步；插件清单中的最低宿主兼容版本按实际 API 单独填写。不要假定这些包已在公共 registry 发布。
 
 既有 Qtools-Plugins 七款 UI 插件仍使用 manifest v2、协议 `qtools.plugin/2`、本地 0.2.0 SDK/CLI，最低宿主 `>=0.2.0, <1.0.0`。维护时使用项目自己的 lockfile、tooling 和脚本。新建面向 0.4.x 的插件使用下面的 v3 工具链；需要旧宿主支持时先确认真实能力，不擅自提高最低版本。
 
@@ -24,8 +22,8 @@ npm run plugin -- init ..\my-plugin --template hybrid --id dev.example.my-plugin
 $skillRoot = (Resolve-Path './qtools-plugin-dev').Path
 $toolRoot = Join-Path (Get-Location) 'qtools-dev-tools'
 $projectRoot = Join-Path (Get-Location) 'my-plugin'
-$sdkPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-sdk-0.9.2.tgz').Replace('\', '/')
-$cliPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-0.9.2.tgz').Replace('\', '/')
+$sdkPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-sdk-0.7.0.tgz').Replace('\', '/')
+$cliPackage = (Join-Path $skillRoot 'assets/tooling/qtools-plugin-0.7.0.tgz').Replace('\', '/')
 npm install --prefix "$toolRoot" --ignore-scripts --no-audit --no-fund "$sdkPackage" "$cliPackage"
 $pluginCli = Join-Path $toolRoot 'node_modules/qtools-plugin/bin/qtools-plugin.mjs'
 node "$pluginCli" init "$projectRoot" --template hybrid --id dev.example.my-plugin
@@ -33,7 +31,7 @@ node "$pluginCli" init "$projectRoot" --template hybrid --id dev.example.my-plug
 # 源码包自带工具包，以相对 file: 依赖移交。
 New-Item -ItemType Directory -Force (Join-Path $projectRoot 'tooling') | Out-Null
 Copy-Item -LiteralPath $sdkPackage, $cliPackage -Destination (Join-Path $projectRoot 'tooling')
-npm --prefix "$projectRoot" pkg set "dependencies.@qtools/plugin-sdk=file:tooling/qtools-plugin-sdk-0.9.2.tgz" "devDependencies.qtools-plugin=file:tooling/qtools-plugin-0.9.2.tgz"
+npm --prefix "$projectRoot" pkg set "dependencies.@qtools/plugin-sdk=file:tooling/qtools-plugin-sdk-0.7.0.tgz" "devDependencies.qtools-plugin=file:tooling/qtools-plugin-0.7.0.tgz"
 npm --prefix "$projectRoot" pkg set "scripts.build=qtools-plugin build ." "scripts.validate=qtools-plugin validate . --host-version 0.4.2" "scripts.dev=qtools-plugin dev ." "scripts.pack=qtools-plugin pack . --host-version 0.4.2"
 npm install --prefix "$projectRoot" --ignore-scripts --no-audit --no-fund
 npm run --prefix "$projectRoot" build
@@ -53,7 +51,7 @@ Get-FileHash -Algorithm SHA256 "$projectRoot/dev.example.my-plugin-0.1.0.qplugin
 
 静态 UI 的 `development.entry` 通常为 `src/index.html`；保存源码后宿主重载并重新激活当前命令和测试输入。清单和后台变更也会重建会话；激活处理器应考虑重复执行的副作用。React/Vue 项目先执行 `npm install`、`npm run dev`，保持开发服务终端运行，再导入、运行。模板使用 Vite 7，开发机需 Node 20.19+ 或 22.12+；默认回环地址为 `http://127.0.0.1:5173/`。修改端口时同时更新 manifest 的开发入口与 Vite server/HMR 配置。HMR 通常保留会话和编辑状态。
 
-按 [自动化调试教程](automated-debugging.md) 将 `$projectRoot` 设为插件目录的绝对路径。AI agent 使用 `qtools-plugin session status --project "$projectRoot" --json` 读取当前会话，再调用 run/logs/inspect/action/screenshot。`qtools-plugin dev . --host --watch --json` 也只连接已有活动会话，由源码宿主负责监听；没有会话时先在开发者中心运行项目。它不会启动其他宿主。旧快照会话的 watch 仍构建并加载成功快照，失败时保留上一成功代次，且不自动运行命令。普通 `dev` 为浏览器 mock 预览，不能证明真实宿主 API 或 Node 生命周期。
+AI agent 使用 `qtools-plugin session status --project . --json` 读取当前会话，再调用 run/logs/inspect/action/screenshot。`qtools-plugin dev . --host --watch --json` 也只连接已有活动会话，由源码宿主负责监听；没有会话时先在开发者中心运行项目。它不会启动其他宿主。旧快照会话的 watch 仍构建并加载成功快照，失败时保留上一成功代次，且不自动运行命令。普通 `dev` 为浏览器 mock 预览，不能证明真实宿主 API 或 Node 生命周期。
 
 ### 同 ID 开发项目
 

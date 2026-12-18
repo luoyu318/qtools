@@ -8,7 +8,6 @@ use std::{
 mod win {
     use super::*;
     use std::ffi::c_void;
-    use std::os::windows::ffi::OsStringExt;
     use windows::{
         core::{Interface, PCWSTR},
         Win32::{
@@ -42,15 +41,6 @@ mod win {
         fn CloseClipboard() -> i32;
         fn IsClipboardFormatAvailable(format: u32) -> i32;
         fn GetClipboardData(format: u32) -> *mut c_void;
-    }
-    #[link(name = "shell32")]
-    unsafe extern "system" {
-        fn DragQueryFileW(
-            drop: *mut c_void,
-            file_index: u32,
-            file_name: *mut u16,
-            buffer_size: u32,
-        ) -> u32;
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -478,54 +468,6 @@ mod win {
         }
     }
 
-    pub fn clipboard_files() -> Result<Option<Vec<PathBuf>>, String> {
-        const CF_HDROP: u32 = 15;
-        const MAX_CLIPBOARD_FILES: u32 = 64;
-        unsafe {
-            if OpenClipboard(std::ptr::null_mut()) == 0 {
-                return Err("剪贴板正被其他程序使用，请重试粘贴。".into());
-            }
-            let result = (|| {
-                if IsClipboardFormatAvailable(CF_HDROP) == 0 {
-                    return Ok(None);
-                }
-                let drop = GetClipboardData(CF_HDROP);
-                if drop.is_null() {
-                    return Err("无法读取剪贴板中的文件，请重新复制后粘贴。".into());
-                }
-                let count = DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0);
-                if count == 0 {
-                    return Err("剪贴板中没有可用的文件或目录。".into());
-                }
-                if count > MAX_CLIPBOARD_FILES {
-                    return Err("一次最多粘贴 64 个文件或目录。".into());
-                }
-                let mut paths = Vec::with_capacity(count as usize);
-                for index in 0..count {
-                    let length = DragQueryFileW(drop, index, std::ptr::null_mut(), 0);
-                    if length == 0 || length > 32_767 {
-                        return Err("剪贴板中的文件路径无效。".into());
-                    }
-                    let mut value = vec![0_u16; length as usize + 1];
-                    let written =
-                        DragQueryFileW(drop, index, value.as_mut_ptr(), value.len() as u32);
-                    if written != length {
-                        return Err("无法读取剪贴板中的文件路径。".into());
-                    }
-                    let path =
-                        PathBuf::from(std::ffi::OsString::from_wide(&value[..length as usize]));
-                    if !path.is_absolute() {
-                        return Err("剪贴板中的文件路径无效。".into());
-                    }
-                    paths.push(path);
-                }
-                Ok(Some(paths))
-            })();
-            let _ = CloseClipboard();
-            result
-        }
-    }
-
     pub fn autostart(enabled: bool) -> Result<(), String> {
         use windows::Win32::System::Registry::*;
         unsafe {
@@ -569,8 +511,7 @@ mod win {
 
 #[cfg(windows)]
 pub use win::{
-    autostart, clipboard_files, clipboard_text, extract_icon, launch, scan, shortcut_target,
-    ComApartment,
+    autostart, clipboard_text, extract_icon, launch, scan, shortcut_target, ComApartment,
 };
 
 /// A cache file can remain after an interrupted write. Existence alone must

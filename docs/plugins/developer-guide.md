@@ -1,6 +1,6 @@
 # Qtools 插件开发指南
 
-适用：当前 Qtools 开发版本 / Windows；插件 CLI 0.9.2，SDK 0.9.2，宿主内置 Node 24.13.0。新插件使用 manifest v3，支持浏览器 UI、独立 Node 后台和无界面后台。v1/v2 插件继续加载；在 0.4.x 宿主中它们的 `permissions` 仅保留为能力说明，不再触发授权或限制调用。维护仍兼容 0.2.x 的插件时保留旧宿主的真实兼容路径。开发者中心的新建、源码直载和框架热更新属于当前开发版本，已发布的 0.4.1 不包含这些入口。
+适用：当前 Qtools 开发版本 / Windows；插件 CLI 0.7.0，SDK 0.7.0，宿主内置 Node 24.13.0。新插件使用 manifest v3，支持浏览器 UI、独立 Node 后台和无界面后台。v1/v2 插件继续加载；在 0.4.x 宿主中它们的 `permissions` 仅保留为能力说明，不再触发授权或限制调用。维护仍兼容 0.2.x 的插件时保留旧宿主的真实兼容路径。开发者中心的新建、源码直载和框架热更新属于当前开发版本，已发布的 0.4.1 不包含这些入口。
 
 Agent 开发使用仓库内的 [qtools-plugin-dev 技能](../../skills/qtools-plugin-dev/SKILL.md)。完整目录包含可独立使用的 SDK/CLI tarball、类型、Schema、工作区约定与验证说明，随 Git 和源码归档分发，不需要单独发行附件。主仓库维护者通过 [技能同步与检查](../../skills/qtools-plugin-dev/references/maintaining.md) 刷新资源；仓库同步命令不会自动覆盖已安装的技能副本，用户明确要求更新时应先备份完整目录并保留自定义内容。
 
@@ -10,11 +10,11 @@ Agent 开发使用仓库内的 [qtools-plugin-dev 技能](../../skills/qtools-pl
 
 ```powershell
 npm run plugin -- init ../my-plugin --id dev.example.my-plugin --template hybrid
-$sdkPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-sdk-0.9.2.tgz).Path
-$cliPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-0.9.2.tgz).Path
+$sdkPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-sdk-0.7.0.tgz).Path
+$cliPackage = (Resolve-Path .\skills\qtools-plugin-dev\assets\tooling\qtools-plugin-0.7.0.tgz).Path
 New-Item -ItemType Directory -Force ..\my-plugin\tooling | Out-Null
 Copy-Item -LiteralPath $sdkPackage, $cliPackage -Destination ..\my-plugin\tooling
-npm --prefix ..\my-plugin pkg set "dependencies.@qtools/plugin-sdk=file:tooling/qtools-plugin-sdk-0.9.2.tgz" "devDependencies.qtools-plugin=file:tooling/qtools-plugin-0.9.2.tgz"
+npm --prefix ..\my-plugin pkg set "dependencies.@qtools/plugin-sdk=file:tooling/qtools-plugin-sdk-0.7.0.tgz" "devDependencies.qtools-plugin=file:tooling/qtools-plugin-0.7.0.tgz"
 npm --prefix ..\my-plugin pkg set "scripts.build=qtools-plugin build ." "scripts.validate=qtools-plugin validate . --host-version 0.4.2" "scripts.dev=qtools-plugin dev ." "scripts.pack=qtools-plugin pack . --host-version 0.4.2"
 npm install --prefix ..\my-plugin --ignore-scripts --no-audit --no-fund
 npm run plugin -- build ../my-plugin
@@ -22,7 +22,7 @@ npm run plugin -- validate ../my-plugin --host-version 0.4.2
 npm run plugin -- pack ../my-plugin --out ../my-plugin.qplugin --host-version 0.4.2
 ```
 
-`--template ui` 创建静态 UI，`react` / `vue` 创建 Vite 框架项目，`hybrid` 创建 UI + Node，`node` 创建持久后台。init 只接受空目录；旧插件不重新 init。可用 `--manifest-version 2` 创建旧版静态 UI；框架和 Node 模板需要 v3。CLI 0.9.2 和 SDK 0.9.2 可通过本地 npm pack 生成的压缩包安装；同时指定两个本地依赖后再安装，避免 npm 提前从公共 registry 查找尚未发布的包。
+`--template ui` 创建静态 UI，`react` / `vue` 创建 Vite 框架项目，`hybrid` 创建 UI + Node，`node` 创建持久后台。init 只接受空目录；旧插件不重新 init。可用 `--manifest-version 2` 创建旧版静态 UI；框架和 Node 模板需要 v3。CLI 0.7.0 和 SDK 0.7.0 可通过本地 npm pack 生成的压缩包安装；同时指定两个本地依赖后再安装，避免 npm 提前从公共 registry 查找尚未发布的包。
 
 若希望在插件目录运行模板生成的 npm scripts，可切换到项目目录再执行：
 
@@ -58,7 +58,7 @@ React/Vue 项目先在项目目录执行 `npm install`、`npm run dev`，保持�
 
 框架项目将 `development.entry` 设为本机开发服务地址，例如 `http://127.0.0.1:5173/`。此字段也可在项目详情编辑。入口必须是项目内安全的 HTML 相对路径，或无凭据、无片段的回环 HTTP 地址；不需要先生成 `dist/` 才能运行开发项目。`development` 仅属于源码扩展，CLI 打包时校验并移除它，正式包继续使用严格清单合同，项目源文件保持原样。
 
-开发项目与数据按项目隔离，不作为正式插件安装。移除登记会保留源码和开发数据。需要独立窗口时，点击运行界面右上角的「独立窗口」或按 `Ctrl+D`（macOS 为 `⌘D`），由同一个宿主迁移当前插件。脚本在窗口迁移后应重新查询当前视图，再执行 UI 操作或截图。桌面包自带 Node 和 CLI，插件自己的框架构建依赖、生产 npm 依赖仍需在开发机安装。
+开发项目与数据按项目隔离，不作为正式插件安装。移除登记会保留源码和开发数据。需要独立窗口时，点击运行界面右上角的「独立窗口」，由同一个宿主迁移当前插件；使用 `qtools.state.register` 保存和恢复有限 JSON 编辑状态。脚本在窗口迁移后应重新查询当前视图，再执行 UI 操作或截图。桌面包自带 Node 和 CLI，插件自己的框架构建依赖、生产 npm 依赖仍需在开发机安装。
 
 ### 正式版与开发版共存
 
@@ -78,16 +78,15 @@ React/Vue 项目先在项目目录执行 `npm install`、`npm run dev`，保持�
 
 ### CLI 与 AI agent
 
-先在开发者中心运行项目，再从插件根目录连接同一个真实宿主会话。参见 [Agent 自动化调试教程](../../skills/qtools-plugin-dev/references/automated-debugging.md)。
+先在开发者中心运行项目，再让终端或 AI agent 连接同一个真实宿主会话：
 
 ```powershell
-$projectRoot = (Resolve-Path .).Path
-qtools-plugin session status --project "$projectRoot" --json
-qtools-plugin session run main --project "$projectRoot" --text "示例输入" --json
-qtools-plugin session logs --project "$projectRoot" --json
-qtools-plugin session inspect --project "$projectRoot" --json
-qtools-plugin session screenshot --project "$projectRoot" --out artifacts/plugin.png --json
-qtools-plugin session stop --project "$projectRoot" --json
+qtools-plugin session status --project . --json
+qtools-plugin session run main --project . --text "示例输入" --json
+qtools-plugin session logs --project . --json
+qtools-plugin session inspect --project . --json
+qtools-plugin session screenshot --project . --out artifacts/plugin.png --json
+qtools-plugin session stop --project . --json
 ```
 
 `project.loaded` 表示真实宿主已校验并挂载项目，插件握手后报告 `view.ready` 或 `runtime.ready`。截图和有限 UI 操作必须绑定当前 generation，旧目标会被拒绝。Node-only 插件不提供 UI 截图。`--json` 输出机器可读结果，诊断写入标准错误。
@@ -117,10 +116,6 @@ qtools-plugin session stop --project "$projectRoot" --json
 
 entry 是可选 HTML 路径；backend 是 .mjs、.cjs 或 .js 模块。二者至少存在一个。无界面插件可省略 entry，并使用空 commands。on-demand 按需运行，persistent 随启用的宿主保持后台；后者必须有 backend。关闭或移动 UI 不等于停止后台。停用、更新、卸载和退出 Qtools 会结束后台及其管理的后代进程。
 
-Qtools 0.8.0 新增 manifest v3 的 `view`、`action`、`background` 命令模式、Node `commands.register()` 与用户管理的全局快捷键；无界面命令不打开后台状态页。精确输入合同、运行限制和未实现的选区/回填能力见[命令模式与全局快捷键](command-actions.md)。
-
-持久 Node 后台可在 `contributes.searchProviders` 声明关键词或正则，并通过 `qtools.search.registerProvider()` 向主搜索提供动态结果。关键词支持前缀匹配；提供者也可返回不执行的 `completion` 文本候选，供命令模式回填。注册、结果上限、查询代次取消、60 秒单次令牌与后台实例隔离，以及执行任务的独立生命周期，见[动态搜索提供者](dynamic-search.md)。动态搜索需要 Qtools 0.8.0。
-
 capabilities 是 `{id,reason}` 数组，说明真实用途。缺少声明不会阻止调用。面板显示声明与实际观察到的 Qtools API 使用；Node 直接 fs、网络、原生模块和子进程的内部行为不能据此完整审计。
 
 resources 指定随包资源目录/文件，例如外部程序、模型或 native 依赖。backend 所在顶层目录、package.json、lockfile、LICENSE/NOTICE 和递归生产依赖会纳入包；开发依赖不交付。Node 按正常 package.json 的 type/exports 和 CJS/ESM 规则加载。依赖中的 workspace 链接会在打包时物化为文件；包内其他符号链接被拒绝。
@@ -130,8 +125,6 @@ resources 指定随包资源目录/文件，例如外部程序、模型或 nativ
 正式包 Schema：[v1](../schemas/qtools-plugin-v1.schema.json)、[v2](../schemas/qtools-plugin-v2.schema.json)、[v3](../schemas/qtools-plugin-v3.schema.json)。这些 Schema 描述发行合同，不包含源码专用的 `development` 扩展。CLI 和 Rust 另外验证入口、引擎、重复 ID 和资源存在性；开发者中心与 CLI 单独校验源码入口并在发布前剥离开发配置。
 
 ## 独立窗口与自绘标题栏
-
-内嵌插件就绪后，`Ctrl+D`（macOS 为 `⌘D`）在插件输入框和宿主标题栏都可用。输入法正在组字或宿主对话框打开时不会切换窗口。插件已在独立窗口中运行时，该组合键由插件自行处理。自定义编辑器可通过 `qtools.state.register` 保存和恢复有限的 JSON 编辑状态。
 
 Qtools 0.4.2 起，具有 UI 入口的 v2/v3 插件可以选择宿主标题栏或自绘标题栏。省略 `window` 或使用 `"frame": "host"` 时，独立窗口继续使用宿主外框与窗口按钮；`"frame": "custom"` 让插件铺满独立窗口客户区，自行绘制标题栏、边框和按钮。此配置只影响独立窗口，插件在主窗口内运行时仍保留宿主返回、调试和独立窗口入口。纯后台插件与 v1 不支持该配置。
 
@@ -154,7 +147,7 @@ Qtools 0.4.2 起，具有 UI 入口的 v2/v3 插件可以选择宿主标题栏�
 
 阴影由操作系统绘制，宿主外框保持铺满客户区，不为阴影恢复页面外边距。自绘插件可按需要显式配置 `shadow:true` 或 `shadow:false`，原生阴影的实际外观由操作系统决定。
 
-SDK 0.9.2 提供 `qtools.window`。先判断宿主方法支持，再按当前窗口状态启用控件：
+SDK 0.7.0 提供 `qtools.window`。先判断宿主方法支持，再按当前窗口状态启用控件：
 
 ```js
 const capabilities = await qtools.capabilities();
@@ -208,28 +201,6 @@ qtools.on('host.dispose', offDrop);
 
 ## UI 与后台通信
 
-### 超级面板输入与重复激活
-
-当前开发宿主支持在命令的 `accepts` 声明 `textMimeTypes`、`fileExtensions`、`image`、`directory`、`multiple`、`maxItems` 和 `patterns`。新增规则需要 manifest v2/v3。`directory` 与 `multiple` 默认关闭；文件、目录输入最多 64 项，`maxItems` 不得超出该上限，超过 1 时必须同时启用 `multiple`。文件扩展名包含前导点，按大小写不敏感匹配，`*` 匹配任意文件；目录必须显式启用。`patterns` 仅匹配文本，接受 1–8 个不超过 256 字节的简单正则表达式，不支持 `(?` 扩展、回溯引用与环视。声明 `textMimeTypes` 时需同时命中 MIME 和任意一项正则；只声明 `patterns` 时可按内容直接匹配文本。
-
-在主搜索框粘贴图片、粘贴从资源管理器复制的文件或目录，或拖入真实磁盘文件、目录后，宿主按实际类型展示候选命令。粘贴图片仅接受不超过 5 MiB 的 PNG、JPEG、GIF、BMP、WebP，宿主会验证 Base64 和格式签名，不进行完整图像解码；业务仍需处理图片解码错误。文件匹配按扩展名进行，不保证文件内容与扩展名一致，每个文件不超过 256 MiB。Windows 文件粘贴由宿主读取原生剪贴板路径并转换成短期上下文令牌；前端只收到令牌和文件名，不接受页面直接提交路径。路径只在用户确认某个候选命令后交付；取消、窗口隐藏和输入切换后应重新粘贴或拖入。磁盘文件通过 `activation.context.items` 中的 `ref` 交付，使用 `qtools.context.readChunks(ref)` 读取；目录项为 `{ kind: 'directory', name, path, size: null }`，目录不递归枚举，业务可交给 Node 或已有 `qtools.fs` 接口。该输入与插件页面内的 `ui.onFileDragDrop` 是不同入口，后者继续交付用户实际拖入的路径，不自动创建引用。
-
-再次执行已在独立窗口运行的同一 UI 命令时，宿主保留 iframe、会话与未保存编辑状态，通过 `host.activate` 交付新的 `query`、`context` 和可选的 `activationId`；Node 后台对应收到 `onActivate`。旧文件引用随输入替换失效，需重新获取本次 `context`。迁移或握手中的窗口会在就绪后读取最新激活，不重放所有中间输入。`qtools.ready()` 用于等待初始激活或读取当前激活，不是重复激活订阅；请在等待前注册 `qtools.on('host.activate', handler)`。兼容旧宿主时将 `activationId` 视为可选，不从其内容推导顺序。
-
-主搜索框也会识别已存在的绝对目录路径（含空格的路径可用引号括起），并提供“在资源管理器中打开”的候选。目录在显示和执行时都必须仍然是有效目录。命令模式不显示目录直达候选。
-
-激活处理器应保留未提交的编辑状态，并防止旧异步结果覆盖新输入，例如：
-
-```js
-let requestId = 0;
-qtools.on('host.activate', async activation => {
-  const currentRequest = ++requestId;
-  const result = await qtools.backend.invoke('calculate', { text: activation.query });
-  if (currentRequest !== requestId) return;
-  document.querySelector('#result').textContent = JSON.stringify(result);
-});
-```
-
 UI 使用普通 SDK 脚本或 `@qtools/plugin-sdk/browser`：
 
 ```js
@@ -262,8 +233,6 @@ CommonJS：`const { qtools } = require('@qtools/plugin-sdk/node')`，与 ESM 导
 
 Node/UI 共用 storage、clipboard、notifications、dialog、shell 等名称。精确类型见 [浏览器 SDK](../../packages/plugin-sdk/index.d.ts) 与 [Node SDK](../../packages/plugin-sdk/node.d.ts)，用 qtools.capabilities() 判断宿主实现的方法，不用 capabilities 声明充当可用性检查。
 
-当前开发宿主新增 `storage.keys/has/getMany/getUsage` 与 `system.getTheme/getPaths/getInstalledApps`；分页、配额及应用索引边界见[只读存储与系统信息](storage-system.md)。
-
 ```js
 await qtools.storage.set('preferences', { compact: true });
 await qtools.notifications.show({ title: '完成', message: '导出已完成' });
@@ -273,12 +242,6 @@ const name = await qtools.dialog.prompt({ title: '文件名', defaultValue: 'rep
 ```
 
 这些是插件业务对话框。取消分别返回 false/null/null；它们不申请权限。超时、取消与会话结束后处理资源清理，不把取消 Promise 当成已完成系统操作的回滚。
-
-### 网络与宿主托管凭据
-
-UI 使用 `qtools.network.request/upload/download` 发起宿主网络请求。Node SDK 没有 `network` 或 `credentials` 类型包装，但可通过通用 `qtools.request('network.request', { url, credentialId, responseEncoding: 'utf8' })` 调用相同宿主接口，返回 `{ status, headers, data, encoding }`，不返回浏览器 `Response`。普通 Node 联网也可直接使用 `fetch`、`net` 等原生 API；原生请求不会自动使用宿主保存的凭据。
-
-`credentialId` 必须对应已由宿主配置的凭据。宿主把凭据绑定到插件 ID、当前包哈希和精确 HTTPS origin，只在请求时注入预配置的请求头；包或开发运行身份变化后须重新配置。跨 origin 重定向会清除自定义请求头，防止凭据头被转发到其他来源。插件没有创建、列举、删除或读取凭据原文的 API，也没有 `credentials.request()`。此能力不需要额外的 grant 申请，仍受会话生命周期、目标绑定和请求资源上限约束。
 
 ### 选择文件、目录与真实路径
 
@@ -317,8 +280,6 @@ qtools.backend.handle('chooseDirectory', async () => {
 
 `selectPaths` 只返回路径，不创建资源引用，也不会发送 `host.context`。原有 `qtools.context.selectFiles({})` / `selectImage({})` 继续返回文件上下文，`items` 仅包含 `{ref,name,size,mimeType}`，不含真实路径，适合配合 `context.readFile/readChunks` 读取内容。
 
-Node SDK 提供 `context.selectFiles/selectImage`，但没有 `readFile/readChunks/closeFile/writeFile` 包装；Node 如需读取自己选择的引用，可用通用 `qtools.request('context.readFile', { ref, offset, length })` 逐块读取，读到 EOF 后引用会释放。提前停止读取时，调用 `qtools.request('context.closeFile', { ref })` 释放引用。由 UI 激活输入的文件引用有单独的归属规则：同插件、同包哈希的 Node 后台可按会话合同读取该激活引用；其他插件、已升级包或不相关 UI 会话不能复用。处理一般本机文件时优先使用 `selectPaths` 后调用 Node `fs`，不需要显式管理引用和分块。
-
 ### 保存文件
 
 UI 保存接口返回 `{ref,name,path}`，其中 `path` 是真实保存路径；使用 qtools.context.writeFile(ref, Uint8Array/ArrayBuffer/字节迭代器) 写入时按 64 KiB 分块、最多 256 MiB，支持临时写入、版本冲突与取消清理。Node 保存接口提供真实 `{path,name}`，直接用 fs.createWriteStream 或外部程序写入，大文件不经过 UI base64 桥接。用户取消保存选择器时，两端均返回 `null`。
@@ -351,12 +312,10 @@ Node 与混合模板的源码后台验收使用 `node scripts/verify-developer-b
 桌面联调优先使用「设置 → 开发者」新建或导入项目并在当前宿主运行。AI agent 可在插件运行时执行：
 
 ```powershell
-# 在 Qtools 仓库根目录执行，按实际位置替换插件路径
-$projectRoot = (Resolve-Path ../my-plugin).Path
-npm run plugin -- session status --project "$projectRoot"
-npm run plugin -- session run main --project "$projectRoot" --text "测试输入"
-npm run plugin -- session logs --project "$projectRoot" --follow
-npm run plugin -- session screenshot --project "$projectRoot" --out .qtools/dev/current.png
+npm run plugin -- session status --project .
+npm run plugin -- session run main --project . --text "测试输入"
+npm run plugin -- session logs --project . --follow
+npm run plugin -- session screenshot --project . --out .qtools/dev/current.png
 ```
 
 CLI 可查看状态和日志、触发命令、检查界面、执行限定的 CSS 目标操作并保存当前界面截图。真实 API、文件、网络和 Node 行为以宿主实际实现为准；截图与日志只应保存必要内容，不要记录用户数据正文、凭据或完整环境变量。开发交付应包含源码、README、归档位置、SHA-256、最低版本、能力说明、已执行验证和准确的未验证范围。
