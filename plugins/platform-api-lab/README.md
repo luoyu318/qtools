@@ -26,9 +26,9 @@
 ```powershell
 npm run test --prefix plugins/platform-api-lab
 npm run plugin -- build plugins/platform-api-lab
-npm run plugin -- validate plugins/platform-api-lab --host-version 0.9.1
-npm run plugin -- pack plugins/platform-api-lab --out plugins/platform-api-lab/platform-api-lab.qplugin --host-version 0.9.1
-npm run plugin -- validate plugins/platform-api-lab/platform-api-lab.qplugin --host-version 0.9.1
+npm run plugin -- validate plugins/platform-api-lab --host-version 0.9.2
+npm run plugin -- pack plugins/platform-api-lab --out plugins/platform-api-lab/platform-api-lab.qplugin --host-version 0.9.2
+npm run plugin -- validate plugins/platform-api-lab/platform-api-lab.qplugin --host-version 0.9.2
 ```
 
 该测试包只使用 `lab.*` 存储键，不访问网络、不写入插件数据目录文件，也不改变系统剪贴板，除非用户亲自执行动态搜索结果。

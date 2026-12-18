@@ -1123,12 +1123,75 @@ pub(crate) const V2_PERMISSIONS: &[&str] = &[
 ];
 
 pub fn inspect(bytes: &[u8], host_version: &str) -> Result<InspectedPackage, String> {
-    let package = validate_package(bytes, host_version)?;
+    if bytes.is_empty() || bytes.len() > MAX_PACKAGE_BYTES {
+        return Err("插件包不能超过 256 MiB。".into());
+    }
+    let mut archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| format!("无法读取 .qplugin 压缩包：{e}"))?;
+    if archive.len() == 0 || archive.len() > MAX_FILES {
+        return Err(format!("插件包文件数必须在 1 到 {MAX_FILES} 之间。"));
+    }
+    let mut files = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut unpacked_bytes = 0_u64;
+    let mut manifest_bytes = None;
+    for index in 0..archive.len() {
+        let mut file = archive
+            .by_index(index)
+            .map_err(|e| format!("无法读取插件包文件：{e}"))?;
+        let raw_name = file.name().to_owned();
+        if file.is_symlink() {
+            return Err("插件包不能包含符号链接。".into());
+        }
+        let trimmed_name = raw_name.trim_end_matches('/');
+        validate_package_path(trimmed_name)?;
+        let folded = trimmed_name.to_ascii_lowercase();
+        if !seen.insert(folded) {
+            return Err(format!("插件包包含重复或大小写冲突的路径：{trimmed_name}"));
+        }
+        let enclosed = file
+            .enclosed_name()
+            .ok_or_else(|| format!("插件包路径不安全：{trimmed_name}"))?;
+        if enclosed
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(format!("插件包路径不安全：{trimmed_name}"));
+        }
+        if file.is_dir() {
+            continue;
+        }
+        if file.size() > MAX_FILE_BYTES {
+            return Err(format!("插件包单个文件超过 256 MiB：{trimmed_name}"));
+        }
+        unpacked_bytes = unpacked_bytes.saturating_add(file.size());
+        if unpacked_bytes > MAX_UNPACKED_BYTES {
+            return Err("插件包解压后不能超过 1 GiB。".into());
+        }
+        files.insert(trimmed_name.to_string(), PathBuf::from(trimmed_name));
+        if trimmed_name == "manifest.json" {
+            if file.size() > 128 * 1024 {
+                return Err("插件清单不能超过 128 KB。".into());
+            }
+            let expected_size = file.size();
+            let mut content = Vec::with_capacity(expected_size as usize);
+            file.read_to_end(&mut content)
+                .map_err(|e| format!("读取插件清单失败：{e}"))?;
+            if content.len() as u64 != expected_size {
+                return Err("插件清单大小不匹配。".into());
+            }
+            manifest_bytes = Some(content);
+        }
+    }
+    let manifest_bytes = manifest_bytes.ok_or("插件包缺少 manifest.json")?;
+    let manifest: ManifestV1 =
+        serde_json::from_slice(&manifest_bytes).map_err(|e| format!("插件清单格式无效：{e}"))?;
+    validate_manifest(&manifest, Some(host_version), &files)?;
     Ok(InspectedPackage {
-        manifest: package.manifest,
-        package_hash: package.package_hash,
+        manifest,
+        package_hash: format!("{:x}", Sha256::digest(bytes)),
         compressed_bytes: bytes.len(),
-        unpacked_bytes: package.unpacked_bytes,
+        unpacked_bytes,
         existing: None,
     })
 }

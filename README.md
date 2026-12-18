@@ -15,12 +15,12 @@
 
 ## 下载
 
-**Windows x64 · v0.9.1**　[更新说明](docs/releases/v0.9.1.md) · [发行页与 SHA-256 校验值](https://gitee.com/luoyu318/qtools/releases/tag/v0.9.1)
+**Windows x64 · v0.9.2**　[更新说明](docs/releases/v0.9.2.md) · [发行页与 SHA-256 校验值](https://gitee.com/luoyu318/qtools/releases/tag/v0.9.2)
 
 | 下载 | 启动方式 |
 | --- | --- |
-| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.9.1/Qtools_0.9.1_x64-setup.exe) | 双击安装包，按提示完成安装。 |
-| [便携版 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.9.1/Qtools-0.9.1-portable-win-x64.zip) | 完整解压到可写目录，运行 `qtools.exe`。数据保存在同目录的 `data/` 中。 |
+| [安装版 EXE](https://gitee.com/luoyu318/qtools/releases/download/v0.9.2/Qtools_0.9.2_x64-setup.exe) | 双击安装包，按提示完成安装。 |
+| [便携版 ZIP](https://gitee.com/luoyu318/qtools/releases/download/v0.9.2/Qtools-0.9.2-portable-win-x64.zip) | 完整解压到可写目录，运行 `qtools.exe`。数据保存在同目录的 `data/` 中。 |
 
 运行需要 WebView2。两个版本都内置插件运行环境，截图中的插件可[按需安装](#插件扩展)。
 

@@ -246,11 +246,76 @@ fn error(value: impl std::fmt::Display) -> String {
     value.to_string()
 }
 
+#[cfg(windows)]
+fn filesystem_path(path: &Path) -> PathBuf {
+    use std::path::{Component, Prefix};
+
+    if !path.is_absolute() {
+        return path.to_owned();
+    }
+    // Extended-length paths bypass Win32 normalization, so rebuild the path
+    // with canonical separators and without `.` or `..` components first.
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            Component::RootDir => normalized.push(r"\"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normalized.components().count() > 1 {
+                    normalized.pop();
+                }
+            }
+            Component::Normal(part) => normalized.push(part),
+        }
+    }
+    let mut components = normalized.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return normalized;
+    };
+    match prefix.kind() {
+        Prefix::Disk(_) => {
+            let mut extended = std::ffi::OsString::from(r"\\?\");
+            extended.push(normalized.as_os_str());
+            PathBuf::from(extended)
+        }
+        Prefix::UNC(server, share) => {
+            let mut extended = std::ffi::OsString::from(r"\\?\UNC\");
+            extended.push(server);
+            extended.push(r"\");
+            extended.push(share);
+            for component in components.filter(|component| !matches!(component, Component::RootDir))
+            {
+                extended.push(r"\");
+                extended.push(component.as_os_str());
+            }
+            PathBuf::from(extended)
+        }
+        _ => normalized,
+    }
+}
+
+#[cfg(not(windows))]
+fn filesystem_path(path: &Path) -> PathBuf {
+    path.to_owned()
+}
+
 fn copy_missing_tree(source: &Path, destination: &Path) -> Result<(), String> {
+    let source = filesystem_path(source);
+    let destination = filesystem_path(destination);
+    copy_missing_tree_inner(&source, &destination)
+}
+
+fn copy_missing_tree_inner(source: &Path, destination: &Path) -> Result<(), String> {
     let metadata = match fs::symlink_metadata(source) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.to_string()),
+        Err(error) => {
+            return Err(format!(
+                "读取迁移源目录 {} 失败：{error}",
+                source.display()
+            ));
+        }
     };
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Ok(());
@@ -264,29 +329,59 @@ fn copy_missing_tree(source: &Path, destination: &Path) -> Result<(), String> {
         }
         Ok(_) => {}
         Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(destination).map_err(error)?;
+            fs::create_dir_all(destination).map_err(|failure| {
+                format!("创建迁移目录 {} 失败：{failure}", destination.display())
+            })?;
         }
-        Err(error) => return Err(error.to_string()),
+        Err(error) => {
+            return Err(format!(
+                "读取迁移目标目录 {} 失败：{error}",
+                destination.display()
+            ));
+        }
     }
-    for item in fs::read_dir(source).map_err(error)? {
-        let item = item.map_err(error)?;
+    for item in fs::read_dir(source)
+        .map_err(|failure| format!("读取迁移源目录 {} 失败：{failure}", source.display()))?
+    {
+        let item = item
+            .map_err(|failure| format!("读取迁移源条目 {} 失败：{failure}", source.display()))?;
         let source_path = item.path();
         let destination_path = destination.join(item.file_name());
-        let metadata = fs::symlink_metadata(&source_path).map_err(error)?;
+        let metadata = fs::symlink_metadata(&source_path).map_err(|failure| {
+            format!("读取迁移源条目 {} 失败：{failure}", source_path.display())
+        })?;
         if metadata.file_type().is_symlink() {
             continue;
         }
         if metadata.is_dir() {
-            copy_missing_tree(&source_path, &destination_path)?;
+            copy_missing_tree_inner(&source_path, &destination_path)?;
         } else if metadata.is_file() && !destination_path.exists() {
-            let mut target = tempfile::NamedTempFile::new_in(destination).map_err(error)?;
-            let mut source = fs::File::open(&source_path).map_err(error)?;
-            std::io::copy(&mut source, &mut target).map_err(error)?;
-            target.as_file().sync_all().map_err(error)?;
+            let mut target = tempfile::NamedTempFile::new_in(destination).map_err(|failure| {
+                format!("在迁移目录 {} 创建临时文件失败：{failure}", destination.display())
+            })?;
+            let mut source = fs::File::open(&source_path).map_err(|failure| {
+                format!("打开迁移源文件 {} 失败：{failure}", source_path.display())
+            })?;
+            std::io::copy(&mut source, &mut target).map_err(|failure| {
+                format!(
+                    "复制迁移文件 {} → {} 失败：{failure}",
+                    source_path.display(),
+                    destination_path.display()
+                )
+            })?;
+            target.as_file().sync_all().map_err(|failure| {
+                format!("同步迁移文件 {} 失败：{failure}", destination_path.display())
+            })?;
             match target.persist_noclobber(&destination_path) {
                 Ok(_) => {}
                 Err(failure) if failure.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(failure) => return Err(failure.error.to_string()),
+                Err(failure) => {
+                    return Err(format!(
+                        "提交迁移文件 {} 失败：{}",
+                        destination_path.display(),
+                        failure.error
+                    ));
+                }
             }
         }
     }
@@ -294,6 +389,22 @@ fn copy_missing_tree(source: &Path, destination: &Path) -> Result<(), String> {
 }
 
 fn copy_missing_plugin_directories(
+    source: &Path,
+    destination: &Path,
+    source_database: &storage::Database,
+    destination_database: &storage::Database,
+) -> Result<(), String> {
+    let source = filesystem_path(source);
+    let destination = filesystem_path(destination);
+    copy_missing_plugin_directories_inner(
+        &source,
+        &destination,
+        source_database,
+        destination_database,
+    )
+}
+
+fn copy_missing_plugin_directories_inner(
     source: &Path,
     destination: &Path,
     source_database: &storage::Database,
@@ -368,7 +479,7 @@ fn copy_missing_plugin_directories(
             continue;
         }
         let staging = tempfile::tempdir_in(destination).map_err(error)?;
-        copy_missing_tree(&source_path, staging.path())?;
+        copy_missing_tree_inner(&source_path, staging.path())?;
         let backup = if destination_exists {
             // Keep unregistered leftovers intact instead of registering the
             // legacy manifest against unrelated or partially copied files.
@@ -407,7 +518,8 @@ fn migrate_portable_profile(
     if database.legacy_profile_migrated()? || !old_database_path.is_file() || old_data == new_data {
         return Ok(false);
     }
-    let mut source = storage::Database::snapshot(&old_database_path)?;
+    let mut source = storage::Database::snapshot(&old_database_path)
+        .map_err(|failure| format!("旧版数据库快照失败：{failure}"))?;
     // Copy plugin assets and caches first. If the database merge fails, these
     // copies are safe to retry because existing destination files are kept.
     let old_plugins = old_data.join("plugins");
@@ -415,26 +527,33 @@ fn migrate_portable_profile(
         // Recover interrupted installs in an isolated copy so the legacy
         // profile remains available if importing the database fails.
         let snapshot = tempfile::tempdir_in(new_data).map_err(error)?;
-        copy_missing_tree(&old_plugins, snapshot.path())?;
-        plugin_install::recover(snapshot.path(), &source)?;
+        copy_missing_tree(&old_plugins, snapshot.path())
+            .map_err(|failure| format!("旧版插件目录复制失败：{failure}"))?;
+        plugin_install::recover(snapshot.path(), &source)
+            .map_err(|failure| format!("旧版插件安装恢复失败：{failure}"))?;
         copy_missing_plugin_directories(
             snapshot.path(),
             &new_data.join("plugins"),
             &source,
             database,
-        )?;
+        )
+        .map_err(|failure| format!("旧版插件目录导入失败：{failure}"))?;
     }
     for directory in ["plugin-data", "plugin-host"] {
-        copy_missing_tree(&old_data.join(directory), &new_data.join(directory))?;
+        copy_missing_tree(&old_data.join(directory), &new_data.join(directory))
+            .map_err(|failure| format!("旧版 {directory} 目录复制失败：{failure}"))?;
     }
     for directory in ["icons", "plugin-repositories"] {
-        copy_missing_tree(&old_cache.join(directory), &new_cache.join(directory))?;
+        copy_missing_tree(&old_cache.join(directory), &new_cache.join(directory))
+            .map_err(|failure| format!("旧版缓存 {directory} 目录复制失败：{failure}"))?;
     }
-    database.merge_legacy_profile(
-        &mut source,
-        &old_cache.join("icons"),
-        &new_cache.join("icons"),
-    )
+    database
+        .merge_legacy_profile(
+            &mut source,
+            &old_cache.join("icons"),
+            &new_cache.join("icons"),
+        )
+        .map_err(|failure| format!("旧版数据库合并失败：{failure}"))
 }
 
 fn bind_plugin_asset_server() -> Result<(TcpListener, u16), String> {
@@ -5044,5 +5163,28 @@ mod window_size_tests {
             ),
             (300.0, 200.0)
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_path_tests {
+    use super::*;
+
+    #[test]
+    fn migration_copy_supports_destinations_beyond_max_path() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        std::fs::create_dir_all(source.join("nested")).unwrap();
+        std::fs::write(source.join("nested/payload.txt"), b"long-path-ok").unwrap();
+
+        let mut destination = root.path().join("destination");
+        while destination.to_string_lossy().len() < 280 {
+            destination.push("long-path-segment");
+        }
+
+        copy_missing_tree(&source, &destination).unwrap();
+        let copied =
+            std::fs::read(filesystem_path(&destination).join("nested/payload.txt")).unwrap();
+        assert_eq!(copied, b"long-path-ok");
     }
 }
