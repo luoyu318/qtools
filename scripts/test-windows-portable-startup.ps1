@@ -8,6 +8,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $testRoot = Join-Path (Split-Path -Parent $PSScriptRoot) '.test-data'
 $testDirectory = Join-Path $testRoot ('portable-startup-' + [guid]::NewGuid().ToString('N'))
+$debugListener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+$debugListener.Start()
+$debugPort = ([Net.IPEndPoint]$debugListener.LocalEndpoint).Port
+$debugListener.Stop()
+$debuggerEndpoint = "http://127.0.0.1:$debugPort/json"
 $evidencePath = Join-Path $testDirectory 'startup-evidence.json'
 $savedEnvironment = @{}
 $failure = $null
@@ -82,6 +87,8 @@ function Invoke-Startup([string]$name, [string]$executable, [string]$workingDire
         stdout = Join-Path $testDirectory "$name.stdout.log"
         stderr = Join-Path $testDirectory "$name.stderr.log"
         frontendReady = $false
+        frontendReadySource = $null
+        cdpPageUrl = $null
         webviewProfileExists = $false
         stopped = $false
         exitCode = $null
@@ -112,7 +119,63 @@ function Invoke-Startup([string]$name, [string]$executable, [string]$workingDire
 
             if (Test-Path -LiteralPath $run.stderr) {
                 $log = Get-Content -LiteralPath $run.stderr -Raw
-                $run.frontendReady = $null -ne $log -and $log.Contains('Qtools startup: frontend ready')
+                if ($null -ne $log -and $log.Contains('Qtools startup: frontend ready')) {
+                    $run.frontendReady = $true
+                    $run.frontendReadySource = 'debug-log'
+                }
+            }
+            if (!$run.frontendReady -and $run.webviewProfileExists) {
+                try {
+                    $targets = @(Invoke-RestMethod $debuggerEndpoint -TimeoutSec 2)
+                    $page = $targets |
+                        Where-Object { $_.type -eq 'page' -and $_.url -like 'http://tauri.localhost/*' } |
+                        Select-Object -First 1
+                    if ($page) {
+                        $run.cdpPageUrl = $page.url
+                        $socket = [System.Net.WebSockets.ClientWebSocket]::new()
+                        try {
+                            $socket.ConnectAsync(
+                                [Uri]$page.webSocketDebuggerUrl,
+                                [Threading.CancellationToken]::None
+                            ).GetAwaiter().GetResult() | Out-Null
+                            $message = @{
+                                id = 1
+                                method = 'Runtime.evaluate'
+                                params = @{
+                                    expression = 'Boolean(document.querySelector(".search-input")) && !document.querySelector(".startup-state")'
+                                    returnByValue = $true
+                                }
+                            } | ConvertTo-Json -Compress -Depth 6
+                            $bytes = [Text.Encoding]::UTF8.GetBytes($message)
+                            $socket.SendAsync(
+                                [ArraySegment[byte]]::new($bytes),
+                                [System.Net.WebSockets.WebSocketMessageType]::Text,
+                                $true,
+                                [Threading.CancellationToken]::None
+                            ).GetAwaiter().GetResult() | Out-Null
+                            $buffer = New-Object byte[] 65536
+                            $builder = New-Object Text.StringBuilder
+                            do {
+                                $response = $socket.ReceiveAsync(
+                                    [ArraySegment[byte]]::new($buffer),
+                                    [Threading.CancellationToken]::None
+                                ).GetAwaiter().GetResult()
+                                [void]$builder.Append(
+                                    [Text.Encoding]::UTF8.GetString($buffer, 0, $response.Count)
+                                )
+                            } while (!$response.EndOfMessage)
+                            $reply = $builder.ToString() | ConvertFrom-Json
+                            if ($reply.result.result.value -eq $true) {
+                                $run.frontendReady = $true
+                                $run.frontendReadySource = 'release-cdp'
+                            }
+                        } finally {
+                            $socket.Dispose()
+                        }
+                    }
+                } catch {
+                    # Retry until the timeout; WebView2 debugging starts asynchronously.
+                }
             }
             $run.webviewProfileExists = Test-Path -LiteralPath $webviewProfile -PathType Container
             if ($run.frontendReady -and $run.webviewProfileExists) {
@@ -190,11 +253,17 @@ try {
         'QTOOLS_TEST_DATA_DIR',
         'QTOOLS_CACHE_DIR',
         'QTOOLS_UPDATE_TRANSACTION',
-        'QTOOLS_UPDATE_VERSION'
+        'QTOOLS_UPDATE_VERSION',
+        'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'
     )) {
         $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
         Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
     }
+    $debugArguments = "--remote-debugging-port=$debugPort"
+    if (![string]::IsNullOrWhiteSpace($savedEnvironment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'])) {
+        $debugArguments = "$($savedEnvironment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']) $debugArguments"
+    }
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $debugArguments
 
     Invoke-Startup 'first-start' $executable $packageDirectory
     Assert-BaselineProcessesUnchanged
