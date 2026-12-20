@@ -1,0 +1,89 @@
+{
+  "release": "v0.4.0",
+  "userAuthorized": true,
+  "deleted": [
+    {
+      "id": 4076141,
+      "name": "Qtools_0.4.0_x64-setup.exe",
+      "bytes": 27702393
+    },
+    {
+      "id": 4076146,
+      "name": "Qtools-0.4.0-portable-win-x64.zip",
+      "bytes": 41788613
+    }
+  ],
+  "retained": [
+    {
+      "id": 4076151,
+      "name": "Qtools-0.4.0-plugins.zip",
+      "size": 76234
+    },
+    {
+      "id": 4076153,
+      "name": "base64.qplugin",
+      "size": 6714
+    },
+    {
+      "id": 4076154,
+      "name": "file-batch.qplugin",
+      "size": 9697
+    },
+    {
+      "id": 4076155,
+      "name": "native-tool.qplugin",
+      "size": 9743
+    },
+    {
+      "id": 4076156,
+      "name": "network.qplugin",
+      "size": 9563
+    },
+    {
+      "id": 4076157,
+      "name": "node-workbench.qplugin",
+      "size": 29164
+    },
+    {
+      "id": 4076160,
+      "name": "preferences.qplugin",
+      "size": 9341
+    },
+    {
+      "id": 4076161,
+      "name": "sync.qplugin",
+      "size": 9683
+    },
+    {
+      "id": 4076162,
+      "name": "qtools-plugin-sdk-0.4.0.tgz",
+      "size": 13009
+    },
+    {
+      "id": 4076163,
+      "name": "qtools-plugin-0.4.0.tgz",
+      "size": 18538
+    },
+    {
+      "id": 4076164,
+      "name": "qtools-plugin-dev-0.4.0.zip",
+      "size": 47398
+    },
+    {
+      "id": 4076166,
+      "name": "node-workbench-source-0.4.0.zip",
+      "size": 14753
+    },
+    {
+      "id": 4076167,
+      "name": "SHA256SUMS.txt",
+      "size": 1330
+    },
+    {
+      "id": 4076168,
+      "name": "build-info.json",
+      "size": 3651
+    }
+  ],
+  "verifiedAt": "2026-12-20T05:45:37.905Z"
+}

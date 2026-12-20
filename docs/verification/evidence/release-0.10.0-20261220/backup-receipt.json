@@ -1,0 +1,20 @@
+[
+  {
+    "id": 4076141,
+    "name": "Qtools_0.4.0_x64-setup.exe",
+    "bytes": 27702393,
+    "sha256": "49b7e229dac1f2efcc11b09c39fc6d7f75ec249d2b642c19ca91b5520c9c17fc"
+  },
+  {
+    "id": 4076146,
+    "name": "Qtools-0.4.0-portable-win-x64.zip",
+    "bytes": 41788613,
+    "sha256": "e9d40c4d845d5588c433fa77124134bda511848b0e8fe230efc77ad8ca448c2a"
+  },
+  {
+    "id": 4076167,
+    "name": "SHA256SUMS.txt",
+    "bytes": 1330,
+    "sha256": "6b7e858041a99b699153365ee052f8b96816833d80a98b43872aa26bb33c5ff0"
+  }
+]

@@ -1,0 +1,44 @@
+{
+  "releaseId": 1482719,
+  "version": "0.10.0",
+  "tag": "v0.10.0",
+  "commit": "5ab64aab456a62ed39bb9215b039533f9e4a82e6",
+  "prerelease": false,
+  "draft": "not exposed by Gitee API",
+  "url": "https://gitee.com/luoyu318/qtools/releases/tag/v0.10.0",
+  "updateManifest": "https://gitee.com/luoyu318/qtools/raw/updates/stable.json",
+  "updateSequence": 13,
+  "verifiedAt": "2026-12-20T05:46:37.032Z",
+  "attachments": [
+    {
+      "id": 4246549,
+      "name": "Qtools_0.10.0_x64-setup.exe",
+      "size": 29461341,
+      "uploader": {
+        "id": 1227864,
+        "login": "luoyu318",
+        "name": "洛羽",
+        "avatar_url": "https://foruda.gitee.com/avatar/1782118392605454322/1227864_luoyu318_1782118392.png",
+        "url": "https://gitee.com/api/v5/users/luoyu318",
+        "html_url": "https://gitee.com/luoyu318",
+        "remark": ""
+      },
+      "browser_download_url": "https://gitee.com/luoyu318/qtools/releases/download/v0.10.0/Qtools_0.10.0_x64-setup.exe"
+    },
+    {
+      "id": 4246553,
+      "name": "Qtools-0.10.0-portable-win-x64.zip",
+      "size": 44538682,
+      "uploader": {
+        "id": 1227864,
+        "login": "luoyu318",
+        "name": "洛羽",
+        "avatar_url": "https://foruda.gitee.com/avatar/1782118392605454322/1227864_luoyu318_1782118392.png",
+        "url": "https://gitee.com/api/v5/users/luoyu318",
+        "html_url": "https://gitee.com/luoyu318",
+        "remark": ""
+      },
+      "browser_download_url": "https://gitee.com/luoyu318/qtools/releases/download/v0.10.0/Qtools-0.10.0-portable-win-x64.zip"
+    }
+  ]
+}

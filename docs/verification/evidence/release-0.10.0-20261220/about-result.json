@@ -1,0 +1,43 @@
+{
+  "port": 10358,
+  "evidenceDirectory": "D:\\Workspace\\Tauri\\Qtools\\releases\\0.10.0\\acceptance\\about-release",
+  "checks": {},
+  "startedAt": "2026-12-20T05:37:05.965Z",
+  "executable": "D:\\Workspace\\Tauri\\Qtools\\src-tauri\\target\\release\\qtools.exe",
+  "exeSha256": "b136f875dccc17f144ace76addcc348b89e5d48897dbf968bb9cba83f10bd3c7",
+  "hostPids": [
+    19760
+  ],
+  "page": {
+    "text": "数据与关于\n\n你的设置、历史和插件数据保存在本机。\n\nQtools\n版本 0.10.0\n\n想到，即可到达。\n\nGitee 开源仓库\n查看源代码、提交问题或了解项目更新。\n在 Gitee 查看\nGitHub 开源仓库\n在 GitHub 查看源代码、提交问题或关注项目。\n在 GitHub 查看\n历史记录\n只保存已执行入口的使用次数与时间，不保存原始搜索词。\n清空记录\n本地数据\n设置、快捷入口、使用记录和插件数据保存在本机 SQLite 数据库。\n本地优先\n版本与更新\n0.10.0 · 安装版\n从 Gitee 检查稳定版更新，安装前会向你确认。\n检查更新\n退出 Qtools\n退出后全局快捷键和托盘入口将停止工作。\n退出",
+    "links": [
+      {
+        "text": "在 Gitee 查看",
+        "icon": true,
+        "enabled": true
+      },
+      {
+        "text": "在 GitHub 查看",
+        "icon": true,
+        "enabled": true
+      }
+    ],
+    "overflow": false
+  },
+  "calls": [
+    {
+      "command": "open_project_repository",
+      "args": {
+        "platform": "github"
+      }
+    },
+    {
+      "command": "open_project_repository",
+      "args": {}
+    }
+  ],
+  "nativeLaunchesSucceeded": true,
+  "ok": true,
+  "completedAt": "2026-12-20T05:37:13.611Z",
+  "cleanup": "Owned isolated host process tree stopped"
+}

@@ -1,0 +1,20 @@
+{
+  "packages": [
+    {
+      "bytes": 29461341,
+      "name": "Qtools_0.10.0_x64-setup.exe",
+      "sha256": "8c4eb5698a61f3130534e083aa1c703b1bef853774dde4a719ffc7e00a54f4a3"
+    },
+    {
+      "bytes": 44538682,
+      "name": "Qtools-0.10.0-portable-win-x64.zip",
+      "sha256": "67e25c43e8dc079280a2aa5f40391b6e7d7613ddb7bed1031d4ec5126fe2bddf"
+    }
+  ],
+  "applicationSha256": "b136f875dccc17f144ace76addcc348b89e5d48897dbf968bb9cba83f10bd3c7",
+  "builtAt": "2026-12-20T05:40:33.7979035Z",
+  "platform": "Windows x64",
+  "sourceCommit": "5ab64aab456a62ed39bb9215b039533f9e4a82e6",
+  "portableRoot": "D:\\Workspace\\Tauri\\Qtools\\releases\\0.10.0\\portable\\Qtools-0.10.0-win-x64",
+  "version": "0.10.0"
+}

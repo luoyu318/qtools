@@ -1,0 +1,47 @@
+{
+  "startedAt": "2026-12-20T13:41:07.4701949+08:00",
+  "packageZip": "D:\\Workspace\\Tauri\\Qtools\\releases\\0.10.0\\Qtools-0.10.0-portable-win-x64.zip",
+  "sha256": "67e25c43e8dc079280a2aa5f40391b6e7d7613ddb7bed1031d4ec5126fe2bddf",
+  "existingDataDirectory": "",
+  "directory": "D:\\Workspace\\Tauri\\Qtools\\.test-data\\portable-startup-d1515bbf8cb6472b98afd1e5b98159c7",
+  "executable": "D:\\Workspace\\Tauri\\Qtools\\.test-data\\portable-startup-d1515bbf8cb6472b98afd1e5b98159c7\\package\\Qtools-0.10.0-win-x64\\qtools.exe",
+  "baselineProcesses": [
+    {
+      "id": 25712,
+      "path": "D:\\Software\\Qtools\\qtools.exe",
+      "startedAt": "2026-12-20T03:36:57.0703382Z"
+    }
+  ],
+  "protectedProcessesUnchanged": true,
+  "runs": [
+    {
+      "name": "first-start",
+      "processId": 8816,
+      "stdout": "D:\\Workspace\\Tauri\\Qtools\\.test-data\\portable-startup-d1515bbf8cb6472b98afd1e5b98159c7\\first-start.stdout.log",
+      "stderr": "D:\\Workspace\\Tauri\\Qtools\\.test-data\\portable-startup-d1515bbf8cb6472b98afd1e5b98159c7\\first-start.stderr.log",
+      "frontendReady": true,
+      "frontendReadySource": "release-cdp",
+      "cdpPageUrl": "http://tauri.localhost/",
+      "webviewProfileExists": true,
+      "stopped": true,
+      "exitCode": -1,
+      "elapsedSeconds": 29.38
+    },
+    {
+      "name": "same-path-restart",
+      "processId": 32276,
+      "stdout": "D:\\Workspace\\Tauri\\Qtools\\.test-data\\portable-startup-d1515bbf8cb6472b98afd1e5b98159c7\\same-path-restart.stdout.log",
+      "stderr": "D:\\Workspace\\Tauri\\Qtools\\.test-data\\portable-startup-d1515bbf8cb6472b98afd1e5b98159c7\\same-path-restart.stderr.log",
+      "frontendReady": true,
+      "frontendReadySource": "release-cdp",
+      "cdpPageUrl": "http://tauri.localhost/",
+      "webviewProfileExists": true,
+      "stopped": true,
+      "exitCode": -1,
+      "elapsedSeconds": 3.33
+    }
+  ],
+  "success": true,
+  "error": null,
+  "finishedAt": "2026-12-20T13:41:40.7179189+08:00"
+}

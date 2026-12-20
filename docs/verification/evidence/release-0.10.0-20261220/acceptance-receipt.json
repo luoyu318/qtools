@@ -1,0 +1,36 @@
+{
+  "version": "0.10.0",
+  "sourceCommit": "5ab64aab456a62ed39bb9215b039533f9e4a82e6",
+  "acceptance": {
+    "about": true,
+    "acceptedApplicationMatchesPackage": true,
+    "portableStartup": true,
+    "existingHostUnchanged": true,
+    "frontend": 485,
+    "pluginSdkCli": 118,
+    "rustPassed": 347,
+    "rustIgnored": 5,
+    "distributedSkill": true,
+    "installedSkillVersion": "0.10.0",
+    "installedSkillBackup": "C:/Users/34454/.agents/skill-backups/qtools-plugin-dev-20261220-133518"
+  },
+  "publication": {
+    "status": "published",
+    "releaseId": 1482719,
+    "prerelease": false,
+    "stableVersion": "0.10.0",
+    "stableSequence": 13,
+    "url": "https://gitee.com/luoyu318/qtools/releases/tag/v0.10.0",
+    "verifiedAt": "2026-12-20T05:46:37.032Z",
+    "quotaCleanup": {
+      "version": "0.4.0",
+      "assetIds": [
+        4076141,
+        4076146
+      ],
+      "userAuthorized": true,
+      "backupVerified": true
+    }
+  },
+  "recordedAt": "2026-12-20T05:47:24.243Z"
+}
