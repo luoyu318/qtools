@@ -14,3 +14,7 @@
 证据：[验收回执](evidence/release-0.10.0-20261220/acceptance-receipt.json)、[关于页结果](evidence/release-0.10.0-20261220/about-result.json)、[截图](evidence/release-0.10.0-20261220/about-page.png)、[便携启动结果](evidence/release-0.10.0-20261220/startup-evidence.json)、[构建信息](evidence/release-0.10.0-20261220/build-info.json)、[发布回执](evidence/release-0.10.0-20261220/release-receipt.json)、[旧附件备份校验](evidence/release-0.10.0-20261220/backup-receipt.json)、[授权清理回执](evidence/release-0.10.0-20261220/cleanup-receipt.json)。
 
 GitHub 插件仓库在线安装未列为本次通过项，按用户决定由用户自行验证。
+
+## GitHub Release 同步发布
+
+2026-12-20 按用户要求同步至公开的 [GitHub v0.10.0 Release](https://github.com/luoyu318/qtools/releases/tag/v0.10.0)。沿用已验收的源标签、安装版与便携版文件，发布说明包含源提交和文件哈希；两个附件的 GitHub 服务端 SHA256、字节数及匿名公开下载 SHA256 均与 Gitee 发布包一致。发布状态为正式版且已标记为 Latest；现有应用稳定更新源仍为 Gitee。详见 [GitHub 发布回执](evidence/release-0.10.0-20261220/github-release-receipt.json)。

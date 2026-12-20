@@ -1,0 +1,28 @@
+{
+  "version": "0.10.0",
+  "sourceCommit": "5ab64aab456a62ed39bb9215b039533f9e4a82e6",
+  "releaseId": 489749462,
+  "url": "https://github.com/luoyu318/qtools/releases/tag/v0.10.0",
+  "draft": false,
+  "prerelease": false,
+  "publishedAt": "2026-12-20T05:57:17Z",
+  "verifiedAt": "2026-12-20T05:57:53.867Z",
+  "assets": [
+    {
+      "browser_download_url": "https://github.com/luoyu318/qtools/releases/download/v0.10.0/Qtools_0.10.0_x64-setup.exe",
+      "digest": "sha256:8c4eb5698a61f3130534e083aa1c703b1bef853774dde4a719ffc7e00a54f4a3",
+      "name": "Qtools_0.10.0_x64-setup.exe",
+      "size": 29461341,
+      "sha256": "8c4eb5698a61f3130534e083aa1c703b1bef853774dde4a719ffc7e00a54f4a3",
+      "anonymousDownloadVerified": true
+    },
+    {
+      "browser_download_url": "https://github.com/luoyu318/qtools/releases/download/v0.10.0/Qtools-0.10.0-portable-win-x64.zip",
+      "digest": "sha256:67e25c43e8dc079280a2aa5f40391b6e7d7613ddb7bed1031d4ec5126fe2bddf",
+      "name": "Qtools-0.10.0-portable-win-x64.zip",
+      "size": 44538682,
+      "sha256": "67e25c43e8dc079280a2aa5f40391b6e7d7613ddb7bed1031d4ec5126fe2bddf",
+      "anonymousDownloadVerified": true
+    }
+  ]
+}
