@@ -1,0 +1,136 @@
+{
+  "port": 10328,
+  "evidenceDirectory": "D:\\Workspace\\Tauri\\Qtools\\.test-data\\internal-window-native-1797743489818",
+  "checks": {
+    "isolated install and running backend": {
+      "passed": true,
+      "details": {
+        "runtime": {
+          "pluginId": "dev.qtools.timer-tool",
+          "status": "running",
+          "pid": 29960,
+          "lastError": null,
+          "startedAt": 1797743493195
+        },
+        "version": "0.2.2"
+      }
+    },
+    "internal shortcut binding rejected, public binding remains usable": {
+      "passed": true,
+      "details": {
+        "bound": [
+          {
+            "pluginId": "dev.qtools.timer-tool",
+            "commandId": "main",
+            "shortcut": "Ctrl+Alt+Shift+F12",
+            "active": true,
+            "error": null
+          }
+        ],
+        "cleared": []
+      }
+    },
+    "host cannot spoof shortcut invocation to open internal command": {
+      "passed": true,
+      "details": [
+        "Error: {\"exceptionId\":2,\"text\":\"Uncaught (in promise)\",\"lineNumber\":0,\"columnNumber\":0,\"exception\":{\"type\":\"string\",\"value\":\"内部子窗只能由插件打开。\"}}",
+        "Error: {\"exceptionId\":3,\"text\":\"Uncaught (in promise)\",\"lineNumber\":0,\"columnNumber\":0,\"exception\":{\"type\":\"string\",\"value\":\"内部子窗只能由插件打开。\"}}"
+      ]
+    },
+    "main opens and plugin backend creates separate internal window": {
+      "passed": true,
+      "details": {
+        "main": "32209e65a5bf84e7",
+        "child": "c91fb7983da6d2fb"
+      }
+    },
+    "repeat plugin open reuses same child session": {
+      "passed": true,
+      "details": [
+        "c91fb7983da6d2fb",
+        "32209e65a5bf84e7"
+      ]
+    },
+    "pin and unpin reach native window state": {
+      "passed": true,
+      "details": {
+        "pinned": {
+          "alwaysOnTop": true,
+          "backdrop": "acrylic",
+          "fallbackReason": "",
+          "focused": true,
+          "frame": "custom",
+          "height": 300,
+          "hitTest": {
+            "mode": "normal"
+          },
+          "maximizable": true,
+          "maximized": false,
+          "minimized": false,
+          "mode": "detached",
+          "opacity": 1,
+          "resizable": true,
+          "safeMode": false,
+          "scaleFactor": 1.25,
+          "shadow": false,
+          "shape": {
+            "type": "rect"
+          },
+          "supportsRegions": true,
+          "transparent": true,
+          "visible": true,
+          "width": 470.4,
+          "x": 976,
+          "y": 460
+        },
+        "unpinned": {
+          "alwaysOnTop": false,
+          "backdrop": "acrylic",
+          "fallbackReason": "",
+          "focused": true,
+          "frame": "custom",
+          "height": 300,
+          "hitTest": {
+            "mode": "normal"
+          },
+          "maximizable": true,
+          "maximized": false,
+          "minimized": false,
+          "mode": "detached",
+          "opacity": 1,
+          "resizable": true,
+          "safeMode": false,
+          "scaleFactor": 1.25,
+          "shadow": false,
+          "shape": {
+            "type": "rect"
+          },
+          "supportsRegions": true,
+          "transparent": true,
+          "visible": true,
+          "width": 470.4,
+          "x": 976,
+          "y": 460
+        }
+      }
+    },
+    "real focus changes drive native opacity": {
+      "passed": false,
+      "error": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n1 !== 0.55\n"
+    }
+  },
+  "startedAt": "2026-12-20T05:11:29.826Z",
+  "executable": "D:\\Workspace\\Tauri\\Qtools\\src-tauri\\target\\debug\\qtools.exe",
+  "exeSha256": "9158d73477581df3a77ad99ce30d450b73df56e7c99e3ba4a60ee872aca2cf26",
+  "packageSha256": "f651867737c54ab5b6686c61e0c3bb920692298d4be40a262be09006076a3b6f",
+  "hostPids": [
+    14884
+  ],
+  "sessions": {
+    "main": "32209e65a5bf84e7",
+    "child": "c91fb7983da6d2fb"
+  },
+  "error": "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n1 !== 0.55\n\n    at file:///D:/Workspace/Tauri/Qtools/scripts/verify-internal-plugin-windows.mjs:192:42\n    at async step (file:///D:/Workspace/Tauri/Qtools/scripts/verify-internal-plugin-windows.mjs:144:74)\n    at async file:///D:/Workspace/Tauri/Qtools/scripts/verify-internal-plugin-windows.mjs:188:2",
+  "completedAt": "2026-12-20T05:11:39.732Z",
+  "cleanup": "Only owned isolated host process trees were stopped"
+}

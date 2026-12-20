@@ -73,6 +73,7 @@ v3.properties.engines.properties.node = { type: 'string', minLength: 1, maxLengt
 v3.properties.capabilities = { type: 'array', maxItems: 128, items: { type: 'object', additionalProperties: false, required: ['id', 'reason'], properties: { id: { type: 'string', pattern: '^[a-zA-Z][a-zA-Z0-9._-]{0,95}$' }, reason: { type: 'string', minLength: 1, maxLength: 200 } } } };
 const openMode = { enum: ['embedded','detached'] };
 v3.$defs.command.properties.openMode = openMode;
+v3.$defs.command.properties.internal = {type: "boolean", default: false, description: "Plugin-owned auxiliary detached view; excluded from launcher. Requires updated host."};
 Object.assign(v3.properties.window.properties, {
   openMode, closeBehavior: {enum:['close','hideToTray']}, opacity:{type:'number',minimum:0,maximum:1},
   backdrop:{enum:['none','blur','acrylic','mica']},

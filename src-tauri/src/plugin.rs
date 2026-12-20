@@ -162,6 +162,9 @@ fn command_mode<'de, D: serde::Deserializer<'de>>(
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginCommand {
+    /// Plugin-owned auxiliary view; never indexed by the launcher.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_mode: Option<String>,
 
@@ -958,6 +961,14 @@ pub(crate) fn validate_manifest(
     let mut folded_ids = HashSet::new();
     for command in commands {
         let id = command.id.as_str();
+        if command.internal
+            && (manifest.manifest_version != 3
+                || command.mode.unwrap_or_default() != CommandMode::View
+                || command.open_mode.as_deref() != Some("detached")
+                || command.accepts.is_some())
+        {
+            return Err("内部子窗必须是 v3 detached view，且不能接收选区上下文。".into());
+        }
         if let Some(mode) = command.mode {
             if manifest.manifest_version != 3 {
                 return Err("命令 mode 需要 manifestVersion 3。".into());
@@ -1291,6 +1302,13 @@ pub fn descriptor(
 }
 
 pub fn command_entries(plugins: &[InstalledPlugin]) -> Vec<Entry> {
+    command_entries_with_internal(plugins)
+        .into_iter()
+        .filter(|entry| !entry.hidden)
+        .collect()
+}
+
+pub(crate) fn command_entries_with_internal(plugins: &[InstalledPlugin]) -> Vec<Entry> {
     plugins
         .iter()
         .filter(|plugin| plugin.descriptor.enabled)
@@ -1317,7 +1335,7 @@ pub fn command_entries(plugins: &[InstalledPlugin]) -> Vec<Entry> {
                     },
                     icon: plugin.descriptor.icon.clone(),
                     aliases: command.keywords.clone(),
-                    hidden: false,
+                    hidden: command.internal,
                 })
         })
         .collect()
@@ -1341,7 +1359,9 @@ pub fn accepting_commands(
                 .contributes
                 .commands
                 .iter()
-                .filter(move |command| command.accepts.as_ref().is_some_and(matches))
+                .filter(move |command| {
+                    !command.internal && command.accepts.as_ref().is_some_and(matches)
+                })
                 .map(|command| Entry {
                     id: format!("plugin:{}/{}", plugin.manifest.id, command.id),
                     title: command.title.clone(),
@@ -1355,7 +1375,7 @@ pub fn accepting_commands(
                     },
                     icon: plugin.descriptor.icon.clone(),
                     aliases: command.keywords.clone(),
-                    hidden: false,
+                    hidden: command.internal,
                 })
         })
         .collect()
@@ -1749,6 +1769,38 @@ mod tests {
             inject_state_bridge(doctype_only, "0123456789abcdef"),
             format!("<!doctype html>{assets}<main>Content</main>")
         );
+    }
+
+    #[test]
+    fn internal_windows_are_not_launcher_or_context_entries() {
+        let mut manifest: ManifestV1 =
+            serde_json::from_str(&v3_manifest("dist/index.html", None)).unwrap();
+        let main: PluginCommand = serde_json::from_value(
+            serde_json::json!({"id":"main","title":"Main","keywords":["main"]}),
+        )
+        .unwrap();
+        manifest.contributes.commands.push(main.clone());
+        let mut child = main;
+        child.id = "compact".into();
+        child.internal = true;
+        child.open_mode = Some("detached".into());
+        child.accepts = None;
+        manifest.contributes.commands.push(child);
+        let files = HashMap::from([(
+            "dist/index.html".to_owned(),
+            PathBuf::from("dist/index.html"),
+        )]);
+        validate_manifest(&manifest, Some("0.9.2"), &files).unwrap();
+        let installed = InstalledPlugin {
+            descriptor: descriptor(manifest.clone(), "test".into(), true, vec![]),
+            manifest: manifest.clone(),
+        };
+        assert_eq!(command_entries(&[installed.clone()]).len(), 1);
+        let all = command_entries_with_internal(&[installed]);
+        assert_eq!(all.len(), 2);
+        assert!(all[1].hidden);
+        manifest.contributes.commands[1].open_mode = Some("embedded".into());
+        assert!(validate_manifest(&manifest, Some("0.9.2"), &files).is_err());
     }
 
     #[test]

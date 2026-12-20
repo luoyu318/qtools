@@ -119,6 +119,13 @@ fn validate_conflict(
     Ok(shortcut)
 }
 
+fn validate_shortcut_command(command: &plugin::PluginCommand) -> Result<(), String> {
+    if command.internal {
+        return Err("内部子窗不能绑定全局快捷键。".into());
+    }
+    Ok(())
+}
+
 fn retain_existing(bindings: &mut Vec<Binding>, plugins: &[plugin::InstalledPlugin]) {
     bindings.retain(|binding| {
         plugins.iter().any(|installed| {
@@ -128,7 +135,7 @@ fn retain_existing(bindings: &mut Vec<Binding>, plugins: &[plugin::InstalledPlug
                     .contributes
                     .commands
                     .iter()
-                    .any(|command| command.id == binding.command_id)
+                    .any(|command| command.id == binding.command_id && !command.internal)
         })
     });
 }
@@ -293,14 +300,11 @@ pub(crate) fn set_plugin_shortcut(
         .iter()
         .find(|installed| installed.manifest.id == plugin_id)
         .ok_or("插件未安装。")?;
-    if !installed
-        .manifest
-        .contributes
-        .commands
-        .iter()
-        .any(|command| command.id == command_id)
-    {
-        return Err("插件命令不存在。".into());
+    let command = installed.manifest.contributes.commands.iter()
+        .find(|command| command.id == command_id)
+        .ok_or("插件命令不存在。")?;
+    if shortcut.is_some() {
+        validate_shortcut_command(command)?;
     }
     let mut bindings = database.plugin_shortcuts()?;
     let mut active = state
@@ -481,5 +485,34 @@ mod tests {
             &previous,
             &binding("dev.test.two", "run", "Ctrl+Alt+K")
         ));
+    }
+}
+
+#[cfg(test)]
+mod internal_shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn internal_commands_reject_new_bindings_and_drop_old_bindings() {
+        let manifest: plugin::ManifestV1 = serde_json::from_value(serde_json::json!({
+            "manifestVersion": 3, "id": "dev.test.internal", "name": "Test",
+            "version": "1.0.0", "description": "", "publisher": "Test",
+            "entry": "index.html", "engines": {"qtools": ">=0.9.2"},
+            "contributes": {"commands": [
+                {"id": "main", "title": "Main", "keywords": []},
+                {"id": "child", "title": "Child", "keywords": [], "internal": true, "openMode": "detached"}
+            ]}
+        })).unwrap();
+        assert!(validate_shortcut_command(&manifest.contributes.commands[0]).is_ok());
+        assert!(validate_shortcut_command(&manifest.contributes.commands[1]).is_err());
+        let installed = plugin::InstalledPlugin {
+            descriptor: plugin::descriptor(manifest.clone(), "test".into(), true, vec![]), manifest,
+        };
+        let mut bindings: Vec<Binding> = ["main", "child", "removed"].into_iter().map(|command| Binding {
+            plugin_id: "dev.test.internal".into(), command_id: command.into(), shortcut: "Ctrl+Alt+K".into(),
+        }).collect();
+        retain_existing(&mut bindings, &[installed]);
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].command_id, "main");
     }
 }

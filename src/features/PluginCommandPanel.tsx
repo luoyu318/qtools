@@ -82,13 +82,14 @@ export function PluginCommandPanel({ plugin, disabled = false, notify }: { plugi
     void save(commandId, [...modifiers, key].join('+'));
   };
 
+  const commands = plugin.commands.filter(command => !command.internal);
   const busy = disabled || pendingCommand !== null;
   return <section className="plugin-detail-commands" aria-label="插件命令与快捷键">
-    <div className="plugin-command-heading"><h3>可用命令</h3>{plugin.commands.length > 0 && desktop && <button type="button" className="text-button" disabled={busy} onClick={() => void load()}>刷新快捷键</button>}</div>
-    {plugin.commands.length > 0 && <p className="plugin-command-help">点击录制后按下组合键立即保存，Esc 取消。停用插件会释放快捷键并保留绑定；重新启用时自动注册。</p>}
-    {!desktop && plugin.commands.length > 0 && <p className="plugin-command-help">全局快捷键需要在 Qtools 桌面版中配置。</p>}
+    <div className="plugin-command-heading"><h3>可用命令</h3>{commands.length > 0 && desktop && <button type="button" className="text-button" disabled={busy} onClick={() => void load()}>刷新快捷键</button>}</div>
+    {commands.length > 0 && <p className="plugin-command-help">点击录制后按下组合键立即保存，Esc 取消。停用插件会释放快捷键并保留绑定；重新启用时自动注册。</p>}
+    {!desktop && commands.length > 0 && <p className="plugin-command-help">全局快捷键需要在 Qtools 桌面版中配置。</p>}
     {loadError && <p className="plugin-command-error" role="alert">快捷键状态读取失败：{loadError}</p>}
-    {plugin.commands.length ? plugin.commands.map(command => {
+    {commands.length ? commands.map(command => {
       const binding = bindings.find(item => item.pluginId === plugin.id && item.commandId === command.id);
       const error = commandError?.commandId === command.id ? commandError.message : binding?.error;
       return <div className="plugin-command-setting" key={command.id}>

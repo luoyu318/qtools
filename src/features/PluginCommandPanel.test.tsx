@@ -120,3 +120,12 @@ it('releases event subscriptions and ignores an in-flight response when unmounte
   await act(async () => finishLoad([binding]));
   expect(notify).not.toHaveBeenCalled();
 });
+
+it('keeps internal child commands out of global shortcut controls', async () => {
+  await mount({ ...plugin, commands: [...plugin.commands, { id: 'child', title: 'Internal child', keywords: [], internal: true }] });
+  expect(container.textContent).not.toContain('Internal child');
+  expect(recorder()).not.toBeNull();
+  await mount({ ...plugin, commands: [{ id: 'child', title: 'Internal child', keywords: [], internal: true }] });
+  expect(container.textContent).toContain('此插件没有注册可搜索命令');
+  expect(container.querySelector('[data-shortcut-recording]')).toBeNull();
+});

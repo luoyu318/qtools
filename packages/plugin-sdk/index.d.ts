@@ -7,7 +7,7 @@ export type PermissionId = 'context.text' | 'context.image' | 'context.files.sel
 /** @deprecated Legacy compatibility metadata; it does not create or enforce authorization. */
 export type Lifetime = 'once' | 'session' | 'persistent';
 export interface Permission { id: PermissionId; reason: string }
-export interface Command { openMode?: OpenMode; id: string; title: string; description?: string; keywords: string[]; /** Optional v3 mode; defaults to view. */ mode?: 'view' | 'action' | 'background'; accepts?: { textMimeTypes?: string[]; fileExtensions?: string[]; image?: boolean; directory?: boolean; multiple?: boolean; maxItems?: number; patterns?: string[] } }
+export interface Command { /** Internal auxiliary detached view, omitted from launcher. Requires updated host. */ internal?: boolean; openMode?: OpenMode; id: string; title: string; description?: string; keywords: string[]; /** Optional v3 mode; defaults to view. */ mode?: 'view' | 'action' | 'background'; accepts?: { textMimeTypes?: string[]; fileExtensions?: string[]; image?: boolean; directory?: boolean; multiple?: boolean; maxItems?: number; patterns?: string[] } }
 export interface SearchProviderContribution { id: string; title: string; keywords?: string[]; patterns?: string[] }
 export interface DataCompatibility { version: number; compatibleVersions?: number[] }
 /** Independent-window configuration; requires a UI entry and Qtools >=0.4.2. Dimensions are logical pixels. */

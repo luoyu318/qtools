@@ -2166,7 +2166,34 @@ async fn start_plugin_session(
     window: WebviewWindow,
     input: plugin::StartSessionInput,
 ) -> Result<plugin::PluginLaunch, String> {
-    let launch = prepare_plugin_session(&app, &window, input)?;
+    start_plugin_session_from(app, window, input, PluginLaunchSource::Host).await
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PluginLaunchSource {
+    Host,
+    Plugin,
+}
+
+impl PluginLaunchSource {
+    fn validate(self, command: &plugin::PluginCommand) -> Result<(), String> {
+        if command.internal && !matches!(self, Self::Plugin) {
+            return Err("内部子窗只能由插件打开。".into());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn start_plugin_session_from(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    input: plugin::StartSessionInput,
+    source: PluginLaunchSource,
+) -> Result<plugin::PluginLaunch, String> {
+    if window.label() != "main" {
+        return Err("只能从主窗口启动插件。".into());
+    }
+    let launch = prepare_plugin_session_from(&app, &window, input, source)?;
     if launch.runtime.manifest.backend.is_some() {
         if let Err(message) = plugin_runtime::activate(
             &app,
@@ -2197,17 +2224,6 @@ async fn start_plugin_session(
     Ok(launch)
 }
 
-fn prepare_plugin_session(
-    app: &tauri::AppHandle,
-    window: &WebviewWindow,
-    input: plugin::StartSessionInput,
-) -> Result<plugin::PluginLaunch, String> {
-    if window.label() != "main" {
-        return Err("只能从主窗口启动插件。".into());
-    }
-    prepare_plugin_session_for_window(app, window, input)
-}
-
 pub(crate) fn prepare_dev_plugin_session(
     app: &tauri::AppHandle,
     window: &WebviewWindow,
@@ -2235,6 +2251,15 @@ pub(crate) fn prepare_plugin_session_for_window(
     app: &tauri::AppHandle,
     window: &WebviewWindow,
     input: plugin::StartSessionInput,
+) -> Result<plugin::PluginLaunch, String> {
+    prepare_plugin_session_from(app, window, input, PluginLaunchSource::Host)
+}
+
+fn prepare_plugin_session_from(
+    app: &tauri::AppHandle,
+    window: &WebviewWindow,
+    input: plugin::StartSessionInput,
+    source: PluginLaunchSource,
 ) -> Result<plugin::PluginLaunch, String> {
     if input.query.len() > 1024
         || !matches!(
@@ -2280,12 +2305,13 @@ pub(crate) fn prepare_plugin_session_for_window(
             return Err("此命令不接受当前上下文。".into());
         }
     }
-    let mut entry = plugin::command_entries(std::slice::from_ref(installed))
+    let mut entry = plugin::command_entries_with_internal(std::slice::from_ref(installed))
         .into_iter()
         .find(|entry| entry.id == format!("plugin:{}/{}", input.plugin_id, input.command_id))
         .ok_or("插件命令当前不可用。")?;
     database.apply_states(std::slice::from_mut(&mut entry))?;
-    if entry.hidden {
+    source.validate(command)?;
+    if entry.hidden && !command.internal {
         return Err("此插件命令已在设置中隐藏。".into());
     }
     let runtime = match dev::projects::resolve_runtime(app, installed)? {
@@ -5186,5 +5212,23 @@ mod windows_path_tests {
         let copied =
             std::fs::read(filesystem_path(&destination).join("nested/payload.txt")).unwrap();
         assert_eq!(copied, b"long-path-ok");
+    }
+}
+
+#[cfg(test)]
+mod internal_launch_tests {
+    use super::*;
+
+    #[test]
+    fn internal_launch_requires_plugin_source_instead_of_invocation_label() {
+        let mut command: plugin::PluginCommand = serde_json::from_value(serde_json::json!({
+            "id": "child", "title": "Child", "keywords": [],
+            "internal": true, "openMode": "detached"
+        })).unwrap();
+        assert!(PluginLaunchSource::Host.validate(&command).is_err());
+        assert!(PluginLaunchSource::Plugin.validate(&command).is_ok());
+        command.internal = false;
+        assert!(PluginLaunchSource::Host.validate(&command).is_ok());
+        assert!(PluginLaunchSource::Plugin.validate(&command).is_ok());
     }
 }

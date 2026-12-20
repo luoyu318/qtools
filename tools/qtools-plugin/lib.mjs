@@ -213,7 +213,8 @@ export function validateManifest(manifest, fileNames, hostVersion = HOST_VERSION
   }
   unique(commands.map(command => command?.id), 'commands');
   for (const command of commands) {
-    fields(command, ['id', 'title', 'description', 'keywords', 'accepts', ...(v3 ? ['mode', 'openMode'] : [])], 'command');
+    fields(command, ['id', 'title', 'description', 'keywords', 'accepts', ...(v3 ? ['mode', 'openMode', 'internal'] : [])], 'command');
+    if (command.internal !== undefined && (typeof command.internal !== 'boolean' || (command.internal && (command.openMode !== 'detached' || (command.mode ?? 'view') !== 'view' || command.accepts !== undefined)))) fail('Internal windows require detached view without accepts');
     if (command.openMode !== undefined && (!['embedded','detached'].includes(command.openMode) || (command.mode ?? 'view') !== 'view')) fail('Invalid command openMode');
     if (command.mode !== undefined) {
       if (!['view', 'action', 'background'].includes(command.mode)) fail('Invalid command mode.');

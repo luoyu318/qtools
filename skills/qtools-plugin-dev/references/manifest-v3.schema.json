@@ -573,6 +573,11 @@
             "detached"
           ]
         },
+        "internal": {
+          "type": "boolean",
+          "default": false,
+          "description": "Plugin-owned auxiliary detached view; excluded from launcher. Requires updated host."
+        },
         "mode": {
           "enum": [
             "view",

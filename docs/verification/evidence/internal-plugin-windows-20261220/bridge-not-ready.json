@@ -1,0 +1,20 @@
+{
+  "port": 10328,
+  "evidenceDirectory": "D:\\Workspace\\Tauri\\Qtools\\.test-data\\internal-window-native-1797743477855",
+  "checks": {
+    "isolated install and running backend": {
+      "passed": false,
+      "error": "Error: {\"exceptionId\":1,\"text\":\"Uncaught\",\"lineNumber\":0,\"columnNumber\":27,\"scriptId\":\"7\",\"stackTrace\":{\"callFrames\":[{\"functionName\":\"\",\"scriptId\":\"7\",\"url\":\"\",\"lineNumber\":0,\"columnNumber\":27}]},\"exception\":{\"type\":\"object\",\"subtype\":\"error\",\"className\":\"TypeError\",\"description\":\"TypeError: Cannot read properties of undefined (reading 'invoke')\\n    at <anonymous>:1:28\",\"objectId\":\"-8888322946228725249"
+    }
+  },
+  "startedAt": "2026-12-20T05:11:17.862Z",
+  "executable": "D:\\Workspace\\Tauri\\Qtools\\src-tauri\\target\\debug\\qtools.exe",
+  "exeSha256": "9158d73477581df3a77ad99ce30d450b73df56e7c99e3ba4a60ee872aca2cf26",
+  "packageSha256": "f651867737c54ab5b6686c61e0c3bb920692298d4be40a262be09006076a3b6f",
+  "hostPids": [
+    33060
+  ],
+  "error": "Error: {\"exceptionId\":1,\"text\":\"Uncaught\",\"lineNumber\":0,\"columnNumber\":27,\"scriptId\":\"7\",\"stackTrace\":{\"callFrames\":[{\"functionName\":\"\",\"scriptId\":\"7\",\"url\":\"\",\"lineNumber\":0,\"columnNumber\":27}]},\"exception\":{\"type\":\"object\",\"subtype\":\"error\",\"className\":\"TypeError\",\"description\":\"TypeError: Cannot read properties of undefined (reading 'invoke')\\n    at <anonymous>:1:28\",\"objectId\":\"-8888322946228725249\n    at Object.evaluate (file:///D:/Workspace/Tauri/Qtools/scripts/verify-internal-plugin-windows.mjs:55:39)\n    at async file:///D:/Workspace/Tauri/Qtools/scripts/verify-internal-plugin-windows.mjs:160:80\n    at async step (file:///D:/Workspace/Tauri/Qtools/scripts/verify-internal-plugin-windows.mjs:144:74)\n    at async file:///D:/Workspace/Tauri/Qtools/scripts/verify-internal-plugin-windows.mjs:159:2",
+  "completedAt": "2026-12-20T05:11:22.232Z",
+  "cleanup": "Only owned isolated host process trees were stopped"
+}

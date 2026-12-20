@@ -369,6 +369,7 @@ fn read_project(path: &Path) -> Result<DevProject, String> {
         manifest.lifecycle = Some("on-demand".into());
         if manifest.contributes.commands.is_empty() {
             manifest.contributes.commands.push(plugin::PluginCommand {
+                internal: false,
                 open_mode: None,
                 id: "main".into(),
                 mode: None,

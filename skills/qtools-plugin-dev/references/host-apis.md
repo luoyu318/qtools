@@ -134,3 +134,7 @@ qtools.on('host.dispose', () => { unregisterState(); /* 释放业务资源 */ })
 在 ready 前注册，并防止首次激活或异步偏好加载覆盖恢复值/用户编辑。快照为有限 JSON，宿主封装总上限 256 KiB，按 UTF-8 字节留余量；不要迁移秘密、函数、DOM、句柄或活跃任务。宿主验证自定义版本相等，不提供任意旧快照的自动转换。`data.version/compatibleVersions` 是另一个持久存储合同；插件自己迁移并测试。
 
 UI 收到 host.suspend/resume/dispose，暂停昂贵任务并清理监听、定时器和引用；不要把 UI 关闭或隐藏当作 Node 停止。Node 的 on-demand 在需要时启动，persistent 后台随宿主启用保持；停用、更新、卸载或退出时宿主结束后台及管理的后代进程。onStop 只是受停止时限约束的清理机会，持久数据应在正常操作中可靠写入，不能依赖退出时无限等待。
+
+### 内部子窗（当前开发构建）
+
+v3 `contributes.commands` 中可声明 `internal: true, openMode: "detached"` 的 view 命令，不得声明 `accepts`。该入口不进入启动器或选区菜单；后台通过现有 `qtools.window.show({commandId})` 创建或聚焦该插件的子窗，与主窗保持独立会话和窗口状态。子窗使用相同插件身份、后台和数据，关闭 UI 不停止持久后台。该能力需要包含本次改动的宿主，已发布的旧 0.9.2 不包含。

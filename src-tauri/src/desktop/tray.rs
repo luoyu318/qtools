@@ -124,7 +124,7 @@ fn run(app: &AppHandle, id: &str, c: &str) {
         {
             return;
         }
-        match crate::start_plugin_session(app.clone(), main.clone(), input).await {
+        match crate::start_plugin_session_from(app.clone(), main.clone(), input, crate::PluginLaunchSource::Plugin).await {
             Ok(l) => {
                 if let Err(e) = launch(app.clone(), main, &l).await {
                     eprintln!("{e}")

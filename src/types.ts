@@ -139,7 +139,7 @@ export interface PluginAcceptedContext {
   directory?: boolean; multiple?: boolean; maxItems?: number; patterns?: string[];
 }
 export type PluginCommandMode = 'view' | 'action' | 'background';
-export interface PluginCommand { id: string; title: string; description?: string; keywords: string[]; accepts?: PluginAcceptedContext; mode?: PluginCommandMode }
+export interface PluginCommand { internal?: boolean; id: string; title: string; description?: string; keywords: string[]; accepts?: PluginAcceptedContext; mode?: PluginCommandMode }
 export interface PluginDataCompatibility { version: number; compatibleVersions?: number[] }
 export type PluginWindowFrame = 'host' | 'custom';
 export interface PluginWindowOptions {

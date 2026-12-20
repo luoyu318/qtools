@@ -1,0 +1,246 @@
+{
+  "port": 10328,
+  "evidenceDirectory": "D:\\Workspace\\Tauri\\Qtools\\.test-data\\internal-window-native-1797743596576",
+  "checks": {
+    "isolated install and running backend": {
+      "passed": true,
+      "details": {
+        "runtime": {
+          "pluginId": "dev.qtools.timer-tool",
+          "status": "running",
+          "pid": 3004,
+          "lastError": null,
+          "startedAt": 1797743600082
+        },
+        "version": "0.2.2"
+      }
+    },
+    "internal shortcut binding rejected, public binding remains usable": {
+      "passed": true,
+      "details": {
+        "bound": [
+          {
+            "pluginId": "dev.qtools.timer-tool",
+            "commandId": "main",
+            "shortcut": "Ctrl+Alt+Shift+F12",
+            "active": true,
+            "error": null
+          }
+        ],
+        "cleared": []
+      }
+    },
+    "host cannot spoof shortcut invocation to open internal command": {
+      "passed": true,
+      "details": [
+        "Error: {\"exceptionId\":2,\"text\":\"Uncaught (in promise)\",\"lineNumber\":0,\"columnNumber\":0,\"exception\":{\"type\":\"string\",\"value\":\"内部子窗只能由插件打开。\"}}",
+        "Error: {\"exceptionId\":3,\"text\":\"Uncaught (in promise)\",\"lineNumber\":0,\"columnNumber\":0,\"exception\":{\"type\":\"string\",\"value\":\"内部子窗只能由插件打开。\"}}"
+      ]
+    },
+    "main opens and plugin backend creates separate internal window": {
+      "passed": true,
+      "details": {
+        "main": "2eacba5a76b5c32e",
+        "child": "129bdecbe0ed206d"
+      }
+    },
+    "repeat plugin open reuses same child session": {
+      "passed": true,
+      "details": [
+        "129bdecbe0ed206d",
+        "2eacba5a76b5c32e"
+      ]
+    },
+    "pin and unpin reach native window state": {
+      "passed": true,
+      "details": {
+        "pinned": {
+          "alwaysOnTop": true,
+          "backdrop": "acrylic",
+          "fallbackReason": "",
+          "focused": true,
+          "frame": "custom",
+          "height": 300,
+          "hitTest": {
+            "mode": "normal"
+          },
+          "maximizable": true,
+          "maximized": false,
+          "minimized": false,
+          "mode": "detached",
+          "opacity": 1,
+          "resizable": true,
+          "safeMode": false,
+          "scaleFactor": 1.25,
+          "shadow": false,
+          "shape": {
+            "type": "rect"
+          },
+          "supportsRegions": true,
+          "transparent": true,
+          "visible": true,
+          "width": 470.4,
+          "x": 976,
+          "y": 460
+        },
+        "unpinned": {
+          "alwaysOnTop": false,
+          "backdrop": "acrylic",
+          "fallbackReason": "",
+          "focused": true,
+          "frame": "custom",
+          "height": 300,
+          "hitTest": {
+            "mode": "normal"
+          },
+          "maximizable": true,
+          "maximized": false,
+          "minimized": false,
+          "mode": "detached",
+          "opacity": 1,
+          "resizable": true,
+          "safeMode": false,
+          "scaleFactor": 1.25,
+          "shadow": false,
+          "shape": {
+            "type": "rect"
+          },
+          "supportsRegions": true,
+          "transparent": true,
+          "visible": true,
+          "width": 470.4,
+          "x": 976,
+          "y": 460
+        }
+      }
+    },
+    "real focus changes drive native opacity": {
+      "passed": true,
+      "details": {
+        "focused": {
+          "alwaysOnTop": false,
+          "backdrop": "acrylic",
+          "fallbackReason": "",
+          "focused": true,
+          "frame": "custom",
+          "height": 300,
+          "hitTest": {
+            "mode": "normal"
+          },
+          "maximizable": true,
+          "maximized": false,
+          "minimized": false,
+          "mode": "detached",
+          "opacity": 1,
+          "resizable": true,
+          "safeMode": false,
+          "scaleFactor": 1.25,
+          "shadow": false,
+          "shape": {
+            "type": "rect"
+          },
+          "supportsRegions": true,
+          "transparent": true,
+          "visible": true,
+          "width": 470.4,
+          "x": 976,
+          "y": 460
+        },
+        "blurred": {
+          "alwaysOnTop": false,
+          "backdrop": "acrylic",
+          "fallbackReason": "",
+          "focused": false,
+          "frame": "custom",
+          "height": 300,
+          "hitTest": {
+            "mode": "normal"
+          },
+          "maximizable": true,
+          "maximized": false,
+          "minimized": false,
+          "mode": "detached",
+          "opacity": 0.55,
+          "resizable": true,
+          "safeMode": false,
+          "scaleFactor": 1.25,
+          "shadow": false,
+          "shape": {
+            "type": "rect"
+          },
+          "supportsRegions": true,
+          "transparent": true,
+          "visible": true,
+          "width": 470.4,
+          "x": 976,
+          "y": 460
+        },
+        "refocused": {
+          "alwaysOnTop": false,
+          "backdrop": "acrylic",
+          "fallbackReason": "",
+          "focused": true,
+          "frame": "custom",
+          "height": 300,
+          "hitTest": {
+            "mode": "normal"
+          },
+          "maximizable": true,
+          "maximized": false,
+          "minimized": false,
+          "mode": "detached",
+          "opacity": 1,
+          "resizable": true,
+          "safeMode": false,
+          "scaleFactor": 1.25,
+          "shadow": false,
+          "shape": {
+            "type": "rect"
+          },
+          "supportsRegions": true,
+          "transparent": true,
+          "visible": true,
+          "width": 470.4,
+          "x": 976,
+          "y": 460
+        }
+      }
+    },
+    "launcher application and command searches omit internal command": {
+      "passed": true,
+      "details": {
+        "定时提醒": "定时提醒\n快捷键未注册：HotKey already registered: HotKey { mods: Modifiers(ALT), key: Space, id: 65598 }。可从托盘打开并修改快捷键。",
+        "浮窗": "快捷键未注册：HotKey already registered: HotKey { mods: Modifiers(ALT), key: Space, id: 65598 }。可从托盘打开并修改快捷键。",
+        ":": "命令模式\n空格输入 · ↑↓ 预览补全 · Enter 填入或执行 · Esc 退出\n定时提醒\n定时提醒 · 打开定时提醒完整视图\n打开\n快捷键未注册：HotKey already registered: HotKey { mods: Modifiers(ALT), key: Space, id: 65598 }。可从托盘打开并修改快捷键。"
+      }
+    },
+    "restart drops seeded legacy internal shortcut from registry and database": {
+      "passed": true,
+      "details": {
+        "seed": [
+          {
+            "pluginId": "dev.qtools.timer-tool",
+            "commandId": "compact",
+            "shortcut": "Ctrl+Alt+Shift+F11"
+          }
+        ],
+        "after": "[]"
+      }
+    }
+  },
+  "startedAt": "2026-12-20T05:13:16.584Z",
+  "executable": "D:\\Workspace\\Tauri\\Qtools\\src-tauri\\target\\debug\\qtools.exe",
+  "exeSha256": "9158d73477581df3a77ad99ce30d450b73df56e7c99e3ba4a60ee872aca2cf26",
+  "packageSha256": "f651867737c54ab5b6686c61e0c3bb920692298d4be40a262be09006076a3b6f",
+  "hostPids": [
+    23780,
+    3812
+  ],
+  "sessions": {
+    "main": "2eacba5a76b5c32e",
+    "child": "129bdecbe0ed206d"
+  },
+  "ok": true,
+  "completedAt": "2026-12-20T05:13:36.313Z",
+  "cleanup": "Only owned isolated host process trees were stopped"
+}

@@ -125,6 +125,7 @@ async fn dispatch(app: &tauri::AppHandle, binding: Binding) -> Result<(), String
             .ok_or("插件命令不存在。")?
     };
 
+    crate::PluginLaunchSource::Host.validate(&command)?;
     match command.mode.unwrap_or_default() {
         plugin::CommandMode::View => {
             let window = app

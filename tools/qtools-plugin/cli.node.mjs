@@ -927,3 +927,16 @@ test('v3 desktop declarations validate launch, tray references and shapes', () =
     assert.throws(() => validateManifest({...base,tray},files,'0.8.3'));
   }
 });
+
+ test('internal child view declarations roundtrip and reject invalid modes', async t => {
+   const root = await temporary(t);
+   assert.equal((await execute(['init', root, '--id', 'dev.example.internal', '--name', 'Internal'])).code, 0);
+   const file = path.join(root, 'manifest.json');
+   const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+   manifest.contributes.commands.push({id:'compact',title:'Compact',keywords:['compact'],openMode:'detached',internal:true});
+   await fs.writeFile(file, JSON.stringify(manifest));
+   assert.equal((await execute(['validate',root,'--host-version','0.9.2'])).code, 0);
+   manifest.contributes.commands[1].openMode = 'embedded';
+   await fs.writeFile(file, JSON.stringify(manifest));
+   assert.notEqual((await execute(['validate',root,'--host-version','0.9.2'])).code, 0);
+ });
