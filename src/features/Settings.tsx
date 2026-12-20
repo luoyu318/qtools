@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { ArrowLeft, Check, ChevronRight, Code2, Command, Database, Folder, Keyboard, LoaderCircle, Palette, Plus, Puzzle, RefreshCw, Search, Settings2, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, Code2, Command, Database, Folder, Github, Keyboard, LoaderCircle, Palette, Plus, Puzzle, RefreshCw, Search, Settings2, Trash2, X } from 'lucide-react';
 import { AppIcon } from '../components/AppIcon';
 import { BrandLogo } from '../components/BrandLogo';
 import { GiteeIcon } from '../components/GiteeIcon';
@@ -294,6 +294,7 @@ export function SettingsView({ bootstrap, notify, onBack }: {
       {page === 'about' && <>
         <div className="about-brand"><BrandLogo large /><h2>Qtools</h2><span>版本 {bootstrap.version}</span><p>想到，即可到达。</p></div>
         <Row title="Gitee 开源仓库" description="查看源代码、提交问题或了解项目更新。"><button className="button small about-repository-link" type="button" onClick={() => void request('open_project_repository').catch(error => notify(errorText(error)))}><GiteeIcon />在 Gitee 查看<ChevronRight size={13} /></button></Row>
+        <Row title="GitHub 开源仓库" description="在 GitHub 查看源代码、提交问题或关注项目。"><button className="button small about-repository-link" type="button" onClick={() => void request('open_project_repository', { platform: 'github' }).catch(error => notify(errorText(error)))}><Github size={15} />在 GitHub 查看<ChevronRight size={13} /></button></Row>
         <Row title="历史记录" description="只保存已执行入口的使用次数与时间，不保存原始搜索词。"><button className="button small" onClick={() => setConfirmClear(true)}><Trash2 size={14} />清空记录</button></Row>
         <Row title="本地数据" description="设置、快捷入口、使用记录和插件数据保存在本机 SQLite 数据库。"><span className="badge"><Check size={12} />本地优先</span></Row>
         <UpdatePanel status={updateStatus} busy={updateBusy} installRequested={installRequested} onUpdate={update} />

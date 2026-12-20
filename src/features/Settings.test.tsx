@@ -100,7 +100,7 @@ describe('Settings shortcut drag integration', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it('opens the fixed Gitee project repository from the About page', async () => {
+  it('opens the fixed Gitee and GitHub project repositories from the About page', async () => {
     api.request.mockImplementation(async (command: string) => {
       if (command === 'list_entries') return [];
       if (command === 'open_project_repository') return undefined;
@@ -111,6 +111,8 @@ describe('Settings shortcut drag integration', () => {
     expect(container.querySelector('.about-repository-link svg')).not.toBeNull();
     await click(button('在 Gitee 查看'));
     expect(api.request).toHaveBeenCalledWith('open_project_repository');
+    await click(button('在 GitHub 查看'));
+    expect(api.request).toHaveBeenCalledWith('open_project_repository', { platform: 'github' });
   });
 
   it('shows real download progress and lets the user cancel while download_update is pending', async () => {

@@ -1569,15 +1569,20 @@ fn open_everything_download(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_project_repository(window: WebviewWindow) -> Result<(), String> {
+fn open_project_repository(window: WebviewWindow, platform: Option<String>) -> Result<(), String> {
     host(&window)?;
+    let url = match platform.as_deref().unwrap_or("gitee") {
+        "gitee" => "https://gitee.com/luoyu318/qtools",
+        "github" => "https://github.com/luoyu318/qtools",
+        _ => return Err("不支持的项目仓库平台。".into()),
+    };
     #[cfg(windows)]
     {
-        return platform::launch("https://gitee.com/luoyu318/qtools");
+        return platform::launch(url);
     }
     #[cfg(not(windows))]
     {
-        Err("Gitee 仓库链接仅支持 Windows 桌面版。".into())
+        Err("项目仓库链接仅支持 Windows 桌面版。".into())
     }
 }
 

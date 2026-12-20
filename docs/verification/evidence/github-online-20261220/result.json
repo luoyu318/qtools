@@ -1,0 +1,27 @@
+{
+  "port": 10348,
+  "evidenceDirectory": "D:\\Workspace\\Tauri\\Qtools\\.test-data\\github-online-1797744097003",
+  "checks": {},
+  "startedAt": "2026-12-20T05:21:37.011Z",
+  "executable": "D:\\Workspace\\Tauri\\Qtools\\src-tauri\\target\\debug\\qtools.exe",
+  "exeSha256": "f50b4e999dbd32c7ccaf8fdacbaa22206bf66a67c64d75c994a5df77247f7342",
+  "hostPids": [
+    4568
+  ],
+  "repositoryUrl": "https://github.com/luoyu318/qtools-plugins",
+  "snapshot": {
+    "repository": {
+      "url": "https://github.com/luoyu318/qtools-plugins",
+      "platform": "github",
+      "owner": "luoyu318",
+      "name": "qtools-plugins"
+    },
+    "plugins": [],
+    "checkedAt": null,
+    "warnings": [],
+    "lastError": "仓库访问受限或接口额度不足；目前仅支持无需登录的公开仓库，请稍后重试。"
+  },
+  "error": "Error: 仓库访问受限或接口额度不足；目前仅支持无需登录的公开仓库，请稍后重试。\n    at file:///D:/Workspace/Tauri/Qtools/scripts/verify-github-repository-online.mjs:179:30",
+  "completedAt": "2026-12-20T05:21:44.557Z",
+  "cleanup": "Owned isolated host process tree stopped"
+}

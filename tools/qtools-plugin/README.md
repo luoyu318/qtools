@@ -4,7 +4,7 @@ Qtools 插件的项目模板、源码联调和发行包工具。推荐在桌面�
 
 仓库内使用 `npm run plugin -- <command>`；安装 CLI 后使用 `qtools-plugin`。CLI 要求 Node >=20，不依赖 PowerShell。
 
-也可将 SDK 与 CLI 的本地 npm 压缩包一起安装到仓库外的项目：`npm install --save-dev <qtools-plugin-sdk-0.9.2.tgz> <qtools-plugin-0.9.2.tgz>`，再使用 `npx --no-install qtools-plugin`。SDK 是显式依赖，模板生成不依赖 checkout 的目录结构。压缩包不代表已经发布到公共 registry。
+也可将 SDK 与 CLI 的本地 npm 压缩包一起安装到仓库外的项目：`npm install --save-dev <qtools-plugin-sdk-0.10.0.tgz> <qtools-plugin-0.10.0.tgz>`，再使用 `npx --no-install qtools-plugin`。SDK 是显式依赖，模板生成不依赖 checkout 的目录结构。压缩包不代表已经发布到公共 registry。
 
 ```text
 npm run plugin -- init ../my-plugin --id dev.example.my-plugin --template ui
@@ -23,7 +23,7 @@ npm run plugin -- pack ../my-plugin --out ../my-plugin.qplugin
 
 `init --template ui|react|vue|node|hybrid` 分别创建静态 UI、React、Vue、持久 Node 后台、UI + Node 后台项目，默认 manifest v3。只接受空目录，不覆盖已有项目。静态 UI 也支持 `--manifest-version 2`。
 
-CLI 0.9.2 支持 Qtools 0.4.2 的可选 `window` 清单配置。`window.frame` 省略或设为 `host` 使用宿主标题栏，`custom` 让独立窗口由插件自绘；嵌入主窗仍有宿主控件。配置仅用于 v2/v3 UI，尺寸与最小最大值会由 CLI 和宿主分别校验。SDK 0.9.2 的 `qtools.window` 提供窗口控制，`qtools.ui.onFileDragDrop` 接收插件视口 CSS 坐标和实际 drop 后的文件路径。示例见 `plugins/window-drop-panel`，精确合同见[开发指南](../../docs/plugins/developer-guide.md#独立窗口与自绘标题栏)。
+CLI 0.10.0 支持 Qtools 0.4.2 的可选 `window` 清单配置。`window.frame` 省略或设为 `host` 使用宿主标题栏，`custom` 让独立窗口由插件自绘；嵌入主窗仍有宿主控件。配置仅用于 v2/v3 UI，尺寸与最小最大值会由 CLI 和宿主分别校验。SDK 0.10.0 的 `qtools.window` 提供窗口控制，`qtools.ui.onFileDragDrop` 接收插件视口 CSS 坐标和实际 drop 后的文件路径。示例见 `plugins/window-drop-panel`，精确合同见[开发指南](../../docs/plugins/developer-guide.md#独立窗口与自绘标题栏)。
 
 - `ui`：可立即导入开发者中心并运行，修改 `src/` 文件后自动刷新，无需先安装前端依赖。
 - `react` / `vue`：在生成目录执行 `npm install`、`npm run dev`，保留开发服务终端，再在开发者中心运行。模板使用 Vite 7，开发机需 Node 20.19+ 或 22.12+。发布前执行 `npm run build`。
